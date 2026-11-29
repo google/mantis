@@ -138,7 +138,7 @@ def _relative_uri(filepath: str, scan_root: str) -> Optional[str]:
 
     # `normpath` resolves interior traversal but cannot fix a path that genuinely
     # escapes the root, and "." means the root itself, which is not a file.
-    if rel in (".", "", "/") or rel.startswith("..") or rel.startswith("/"):
+    if rel in (".", "", "/", "..") or rel.startswith(("../", "/")):
         return None
 
     # Encode everything a path segment may not hold, but never the separator.
