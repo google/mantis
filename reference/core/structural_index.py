@@ -53,6 +53,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 try:
     import fcntl as _fcntl
@@ -1687,7 +1688,7 @@ class StructuralIndex:
         return str(self.manifest.get("status") or "empty")
 
     def _connect(self):
-        return sqlite3.connect(f"file:{self._catalog}?mode=ro", uri=True)
+        return sqlite3.connect(f"file:{quote(str(self._catalog))}?mode=ro", uri=True)
 
     def _rows(self, query: str, params: tuple) -> List[Dict[str, Any]]:
         conn = self._connect()

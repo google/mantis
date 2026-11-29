@@ -47,6 +47,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Optional, Union
+from urllib.parse import quote
 
 from core.llm_gateway import strip_terminal_control
 
@@ -338,7 +339,7 @@ def sessions_store_summary(sessions_db_path: Union[str, Path]) -> dict:
     try:
         import sqlite3
 
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        conn = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=5)
         try:
             row = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
             out["sessions"] = int(row[0] or 0) if row else 0

@@ -330,6 +330,31 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(res["status"], "empty")
 
 
+class UriQuotingTest(unittest.TestCase):
+    def test_state_dir_with_a_hash_in_its_path_opens_the_right_database(self):
+        import sqlite3
+
+        from core.paths import sessions_store_summary
+        from core.structural_index import StructuralIndex
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "a#b"
+            state.mkdir()
+            for name in ("catalog.sqlite", "sessions.db"):
+                conn = sqlite3.connect(state / name)
+                conn.execute("CREATE TABLE sessions (id TEXT)")
+                conn.execute("INSERT INTO sessions VALUES ('session_run_x')")
+                conn.commit()
+                conn.close()
+            conn = StructuralIndex(state)._connect()
+            try:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 1)
+            finally:
+                conn.close()
+            self.assertEqual(sessions_store_summary(state / "sessions.db")["sessions"], 1)
+            self.assertEqual(os.listdir(tmp), ["a#b"])
+
+
 class QueryTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

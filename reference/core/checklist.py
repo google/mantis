@@ -31,6 +31,7 @@ from pathlib import Path
 import re
 import sqlite3
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import quote
 
 from core.depth import DEFAULT_DEPTH, resolve_depth_profile
 from core.environments.staging import get_vetted_staging_files
@@ -466,7 +467,7 @@ def _query_catalog_checklist(
 
     callee_names = sorted(set(_CALLEE_TO_CATEGORY) | _QUALIFIED_ONLY_CALLEES)
     placeholders = ",".join("?" for _ in callee_names)
-    conn = sqlite3.connect(f"file:{catalog_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{quote(str(catalog_path))}?mode=ro", uri=True)
     try:
         cols = {
             str(r[1])
