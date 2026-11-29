@@ -182,6 +182,17 @@ class SurfaceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 adapter.execute("demo", evil_harness, "demo--evil1")
 
+    def test_an_implicit_sandbox_tier_cannot_be_widened(self):
+        base = dict(S.base_tree(WORKFLOW))
+        wf = json.loads(base["workflow.json"])
+        del wf["config"]["sandbox"]
+        base["workflow.json"] = json.dumps(wf)
+        wf["config"]["sandbox"] = {"type": "gvisor"}
+        bad = dict(base, **{"workflow.json": json.dumps(wf)})
+        with self.assertRaises(ValueError) as cm:
+            S.validate_tree(bad, base)
+        self.assertIn("sandbox.type", str(cm.exception))
+
     def test_surface_admits_only_the_three_file_kinds(self):
         wf = json.loads(WORKFLOW.read_text())
         self.assertTrue(S.on_surface("workflow.json", wf))
