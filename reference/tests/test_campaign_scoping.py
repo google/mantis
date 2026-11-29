@@ -916,5 +916,24 @@ class DirectorySliceScopingTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ctrl.audit_code_reads, 1)
 
 
+class WorkspaceReadFallbackScopeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_read_file_fallbacks_do_not_return_a_sibling_campaigns_notes(self):
+        from core.context import RunContext, current_run_context
+        from core.database import record_artifact
+        from tools.research_tools import read_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "k.db")
+            init_db(db)
+            record_artifact(db, "r1", "workspace_file", "notes.md", "SIBLING NOTES",
+                            metadata={"resource": os.path.join(tmp, "b.py")})
+            token = current_run_context.set(RunContext(
+                jail_dir=tmp, db_path=db, run_id="r1", target_file=os.path.join(tmp, "a.py")))
+            try:
+                self.assertNotIn("SIBLING NOTES", await read_file("workspace/notes.md"))
+            finally:
+                current_run_context.reset(token)
+
+
 if __name__ == "__main__":
     unittest.main()
