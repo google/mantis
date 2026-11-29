@@ -358,5 +358,23 @@ class ConsolidatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["tier2_merged"], 1)
 
 
+class AcceptedRiskTest(unittest.TestCase):
+    def test_consolidation_leaves_an_accepted_risk_alone(self):
+        from core.database import consolidate_duplicate_findings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "k.db")
+            init_db(db)
+            for path, title in (("a.py", "SQL injection in login"), ("b.py", "Command injection in runner")):
+                write_findings(db, path, [{"title": title, "description": path, "severity": "HIGH"}], run_id="r1")
+            ids = {r["title"]: r["id"] for r in read_findings(db, run_id="r1")}
+            kept, accepted = ids["SQL injection in login"], ids["Command injection in runner"]
+            update_finding_status_by_id(db, kept, "r1", "confirmed")
+            update_finding_status_by_id(db, accepted, "r1", "accepted_risk")
+            consolidate_duplicate_findings(db, "r1", kept, [accepted])
+            after = {r["id"]: r["status"] for r in read_findings(db, run_id="r1")}
+        self.assertEqual(after[accepted], "accepted_risk")
+
+
 if __name__ == "__main__":
     unittest.main()
