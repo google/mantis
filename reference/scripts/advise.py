@@ -869,7 +869,8 @@ def query_remediation_standalone(
         plan_lines.append("")
 
     confirmed = guidance.get("confirmed_vulnerabilities", [])
-    verified_patches = [c for c in confirmed if c.get("patch_diff")]
+    verified_patches = [c for c in confirmed
+                        if c.get("patch_diff") and str(c.get("patch_status") or "").strip().upper() == "VERIFIED_SECURE"]
     if verified_patches:
         plan_lines.append("## 4. Prior Verified Safe Idioms (Reference Patches)")
         for vp in verified_patches[:2]:
