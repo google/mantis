@@ -174,9 +174,9 @@ async def read_file(filepath: str, start_line: int = 0, end_line: int = 0) -> st
                 # Check campaign_artifacts by exact filepath first (returns documents written via write_file)
                 art = read_artifact(resolved_db, filepath=clean_path, run_id=ctx.run_id, resource=_own_resource(ctx))
                 if art is None and clean_path.startswith("workspace/"):
-                    art = read_artifact(resolved_db, filepath=clean_path.removeprefix("workspace/"), run_id=ctx.run_id)
+                    art = read_artifact(resolved_db, filepath=clean_path.removeprefix("workspace/"), run_id=ctx.run_id, resource=_own_resource(ctx))
                 if art is None:
-                    art = read_artifact(resolved_db, filepath=os.path.basename(clean_path), run_id=ctx.run_id)
+                    art = read_artifact(resolved_db, filepath=os.path.basename(clean_path), run_id=ctx.run_id, resource=_own_resource(ctx))
 
                 # Fallback for structured harness artifacts if no document exists at this exact path
                 if art is None:
@@ -199,7 +199,7 @@ async def read_file(filepath: str, start_line: int = 0, end_line: int = 0) -> st
                     # the way any repository file is, fenced as untrusted.
                     from core.database import artifact_is_imported
                     if artifact_is_imported(resolved_db, filepath=clean_path, run_id=ctx.run_id, resource=_own_resource(ctx)) or \
-                            artifact_is_imported(resolved_db, filepath=clean_path.removeprefix("workspace/"), run_id=ctx.run_id) or \
+                            artifact_is_imported(resolved_db, filepath=clean_path.removeprefix("workspace/"), run_id=ctx.run_id, resource=_own_resource(ctx)) or \
                             (clean_path in ("workspace/kb/THREAT_MODEL.md", "workspace/THREAT_MODEL.md", "THREAT_MODEL.md")
                              and artifact_is_imported(resolved_db, artifact_type="threat_model", run_id=ctx.run_id, resource=_own_resource(ctx))):
                         return wrap_untrusted_content(art, filename=clean_path) + cut_note
