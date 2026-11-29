@@ -650,5 +650,20 @@ class FindingFilepathValidationTests(unittest.TestCase):
         self.assertNotIn("workspace/db_container_pipe_processor.sh", dossier["remediation_summary"])
 
 
+class VerifiedPatchLabelTest(unittest.TestCase):
+    def test_an_unverified_patch_is_not_listed_as_a_prior_verified_one(self):
+        import os
+
+        from scripts.advise import query_remediation_standalone
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "k.db")
+            init_db(db)
+            write_findings(db, "a.py", [{"title": "g", "description": "d", "severity": "HIGH", "filepath": "a.py",
+                                         "line_numbers": [1], "patch_diff": "--- a\n+++ b\n"}], run_id="r")
+            plan = query_remediation_standalone(db, "1")["remediation_summary"]
+        self.assertNotIn("Prior Verified Patch", plan)
+
+
 if __name__ == "__main__":
     unittest.main()
