@@ -104,6 +104,33 @@ class ChecklistBuilderTest(unittest.TestCase):
         checklist = build_slice_audit_checklist(ctx_b)
         self.assertIn("payments/charge.py", checklist)
 
+    def test_lexical_fallback_matches_prisma_unsafe_and_raw_with_literal(self):
+        orm = os.path.join(self.repo, "orm")
+        os.makedirs(orm)
+        Path(orm, "users.ts").write_text(
+            "export async function find(name: string) {\n"
+            "  return prisma.$queryRawUnsafe(`SELECT * FROM users WHERE name = '${name}'`);\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        Path(orm, "views.py").write_text(
+            "def search(name):\n"
+            "    return User.objects.raw(\"SELECT * FROM users WHERE name = '%s'\" % name)\n",
+            encoding="utf-8",
+        )
+        no_index_db = os.path.join(self.root, "empty.db")
+        init_db(no_index_db)
+        ctx = RunContext(
+            jail_dir=self.repo,
+            db_path=no_index_db,
+            target_file=orm,
+            group_targets=(orm,),
+            run_id="r1",
+        )
+        checklist = build_slice_audit_checklist(ctx)
+        self.assertIn("orm/users.ts:2", checklist)
+        self.assertIn("orm/views.py:2", checklist)
+
     def test_callback_injects_checklist_only_into_planner_and_researcher(self):
         from google.adk.models import LlmRequest
 
