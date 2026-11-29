@@ -1684,7 +1684,7 @@ def run_interactive_wizard(workflow_path: str) -> dict:
             break
 
     try:
-        m_choice = input(f"\nSelect model [1-6] (default: {def_m_idx} -> {def_model}): ").strip()
+        m_choice = input(f"\nSelect model [1-{len(model_choices)}] (default: {def_m_idx} -> {def_model}): ").strip()
         m_idx = int(m_choice) if m_choice else def_m_idx
         selected_model = model_choices[m_idx - 1][0]
     except Exception:

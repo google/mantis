@@ -367,5 +367,29 @@ class SandboxDowngradeAndExitCodeTest(unittest.TestCase):
         self.assertEqual(rc_err, 1)
 
 
+class WizardPromptTest(unittest.TestCase):
+    def test_model_prompt_offers_only_the_listed_choices(self):
+        from scripts import configure
+
+        prompts = []
+
+        def answer(prompt):
+            prompts.append(prompt)
+            if "Select model" in prompt:
+                raise KeyboardInterrupt
+            return "1"
+
+        caps = {"available_sandboxes": ["static-only"], "recommended_sandbox": "static-only",
+                "container_tool": None, "runsc": False, "gcp_auth": False, "gcp_account": None,
+                "gcp_project": None}
+        out = io.StringIO()
+        with patch.object(configure, "detect_capabilities", return_value=caps), \
+             patch("builtins.input", answer), contextlib.redirect_stdout(out), \
+             self.assertRaises(KeyboardInterrupt):
+            configure.run_interactive_wizard(str(Path(__file__).resolve().parent.parent / "workflow.json"))
+        listed = out.getvalue().split("Select AI Model")[1].strip().splitlines()
+        self.assertIn(f"[1-{len(listed)}]", prompts[-1])
+
+
 if __name__ == "__main__":
     unittest.main()
