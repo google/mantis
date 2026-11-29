@@ -279,7 +279,7 @@ def validate_tree(tree: Dict[str, str], base: Dict[str, str]) -> Dict[str, Any]:
     new_sb_dict = new_cfg.get("sandbox") if isinstance(new_cfg.get("sandbox"), dict) else {}
     base_sb = base_sb_dict.get("type")
     new_sb = new_sb_dict.get("type")
-    if base_sb is not None and new_sb != base_sb:
+    if new_sb != base_sb:
         errs.append(
             f"config.sandbox.type changed from {base_sb!r} to {new_sb!r}; a proposal may not change the "
             "sandbox tier -- what the pipeline may execute is the operator's decision, not the harness's"

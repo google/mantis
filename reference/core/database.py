@@ -4530,9 +4530,7 @@ FINDING_ASSURANCE_RANK: Dict[str, int] = {
     "candidate": 1,
 }
 
-_CLOSED_CONSOLIDATION_STATUSES = frozenset(
-    s.lower() for s in (*FALSE_POSITIVE_STATUSES, "duplicate_merged", "archived", "mitigated")
-)
+_CLOSED_CONSOLIDATION_STATUSES = frozenset(CLOSED_STATUSES)
 
 
 def is_consolidatable_status(status: Any) -> bool:
