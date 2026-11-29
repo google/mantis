@@ -221,12 +221,20 @@ def find_symbol(name: str, offset: int = 0, filepath: str = "") -> str:
         want = _clean_path(filepath)
         res = idx.resolve_symbol(name, limit=_PAGE_SIZE, offset=offset, filepath=want)
         if not res["results"]:
+            if res["total"]:
+                return (
+                    f"No results at offset={offset}; '{name}' has "
+                    f"{res['total']} definition(s).\n" + _footer(idx)
+                )
             return f"No definition of '{name}' in the structural index.\n" + _footer(idx)
         listing = "\n".join(_symbol_line(r) for r in res["results"])
         shown = len(res["results"])
         head = f"{res['total']} definition(s) of '{name}'"
         if res["total"] > shown:
-            head += f" (showing {offset + 1}-{offset + shown}; pass offset={offset + shown} for more)"
+            head += f" (showing {offset + 1}-{offset + shown}"
+            if offset + shown < res["total"]:
+                head += f"; pass offset={offset + shown} for more"
+            head += ")"
         return (
             head + ":\n"
             + wrap_untrusted_content(listing, filename="structural_index")
