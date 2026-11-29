@@ -331,6 +331,20 @@ class GceHardeningTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("199.36.153.4", ISOLATION_PROBE_SCRIPT)
 
 
+class GceTransportErrorTest(unittest.TestCase):
+    """Guest stderr is not an SSH failure unless ssh or gcloud itself failed."""
+
+    def test_guest_stderr_is_not_a_transport_error(self):
+        from core.environments.gce_env import GceEnvironment
+
+        is_transport = GceEnvironment._is_gce_ssh_transport_error
+        for err in ("User admin was not found", "recv: Connection reset by peer", "Connection timed out"):
+            self.assertFalse(is_transport(1, err), err)
+        self.assertTrue(is_transport(255, "ssh: connect to host 10.0.0.1 port 22: Connection refused"))
+        self.assertTrue(is_transport(255, "kex_exchange_identification: Connection closed by remote host"))
+        self.assertTrue(is_transport(1, "ERROR: (gcloud.compute.ssh) Instance not found"))
+
+
 class GvisorHardeningTest(unittest.IsolatedAsyncioTestCase):
     """gVisor containers validate runtime, drop capabilities, block new privileges, and bound lifetime."""
 

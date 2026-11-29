@@ -460,11 +460,14 @@ class GceEnvironment(BaseEnvironment):
     @staticmethod
     def _is_gce_ssh_transport_error(returncode: int, stderr_text: str) -> bool:
         low = (stderr_text or "").lower()
-        if any(
+        if "error: (gcloud.compute.ssh)" in low:
+            return True
+        # ssh exits 255 for its own failures; any other code is the guest command's.
+        return returncode == 255 and any(
             m in low
             for m in (
-                "error: (gcloud.compute.ssh)",
-                "ssh: connect to host",
+                "ssh:",
+                "gcloud",
                 "kex_exchange_identification",
                 "connection timed out",
                 "connection closed by remote host",
@@ -474,9 +477,7 @@ class GceEnvironment(BaseEnvironment):
                 "failed to connect to backend",
                 "iap tunnel",
             )
-        ):
-            return True
-        return returncode == 255 and ("ssh:" in low or "gcloud" in low)
+        )
 
     async def execute(self, command: str, *, timeout: Optional[float] = None) -> ExecutionResult:
         """Executes a command inside the hardened GCE VM workspace via IAP SSH tunnel."""
