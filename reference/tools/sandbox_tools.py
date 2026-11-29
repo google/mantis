@@ -103,7 +103,7 @@ _SYNTAX_EXC_RE = re.compile(
 _TARGET_UNREACHABLE_RE = re.compile(
     r"(?:connectionrefusederror|econnrefused|connection\s+refused|"
     r"failed\s+to\s+establish\s+a\s+new\s+connection|"
-    r"curl:\s*\((?:7|28)\)\b|"
+    r"curl:\s*\((?:7|28)\)|"
     r"dial\s+tcp\b[^\n]*\b(?:i/o\s+timeout|connection\s+refused))",
     re.I,
 )
