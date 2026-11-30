@@ -1994,8 +1994,10 @@ def update_finding_calibration(
     run_id: str = "",
     scope_path: Optional[str] = None,
     campaign: Optional[str] = None,
-):
-    """Updates per-finding calibration metrics on the canonical 0.1 - 10.0 scale."""
+) -> bool:
+    """Updates per-finding calibration metrics on the canonical 0.1 - 10.0 scale.
+
+    Returns False when no finding this campaign owns has `finding_id`."""
     normalized_score = normalize_mantis_risk_score(mantis_risk_score, min_score=0.1)
     if normalized_score is None:
         normalized_score = 0.1
@@ -2011,6 +2013,7 @@ def update_finding_calibration(
                 priority = ?
             WHERE id = ? AND (run_id = ? OR run_id = ''){own_sql}
         """, (normalized_score, impact_score, likelihood_score, priority, finding_id, run_id, *own_params))
+        return cursor.rowcount > 0
 
 def _terminal_clause_for(status: str) -> str:
     """SQL guard keeping status transitions monotonic.
