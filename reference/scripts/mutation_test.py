@@ -616,7 +616,7 @@ MUTANTS = {
     # unverified finding as a confirmed one.
     'sarif_emits_absolute_host_paths': [
         ('core/sarif.py',
-         '    if rel in (".", "", "/") or rel.startswith("..") or rel.startswith("/"):\n        return None',
+         '    if rel in (".", "", "/", "..") or rel.startswith(("../", "/")):\n        return None',
          '    if False:  # MUTATED: absolute and escaping paths are exported verbatim\n        return None'),
     ],
     'sarif_skips_relativization': [
