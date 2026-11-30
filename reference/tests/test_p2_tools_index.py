@@ -551,6 +551,34 @@ class TestP2StructuralIndexAndChecklist(unittest.IsolatedAsyncioTestCase):
         finally:
             current_run_context.reset(tok)
 
+    def test_find_symbol_paging_stops_at_the_last_page(self):
+        repo = self.tmp / "paged_syms"
+        repo.mkdir()
+        for i in range(25):
+            (repo / f"f{i:02d}.py").write_text("def handle():\n    return 1\n")
+
+        db = str(self.tmp / "paged.db")
+        init_db(db)
+        build_structural_index(str(repo), state_dir_for_db(db, str(repo)), "unknown")
+
+        ctx = RunContext(
+            jail_dir=str(repo),
+            db_path=db,
+            target_file=str(repo),
+            run_id="r_paged",
+        )
+        tok = current_run_context.set(ctx)
+        try:
+            self.assertIn("pass offset=20 for more", st.find_symbol("handle"))
+            last = st.find_symbol("handle", offset=20)
+            self.assertIn("showing 21-25)", last)
+            self.assertNotIn("for more", last)
+            past = st.find_symbol("handle", offset=25)
+            self.assertIn("has 25 definition(s)", past)
+            self.assertNotIn("No definition of", past)
+        finally:
+            current_run_context.reset(tok)
+
     def test_load_parser_logs_warning_once_and_single_file_unavailable_message(self):
         fake_mod = mock.MagicMock()
         fake_mod.get_parser.side_effect = RuntimeError("synthetic grammar failure")
