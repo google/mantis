@@ -976,6 +976,7 @@ class SandboxGateInvariantsTest(IsolatedAsyncioTestCase):
             self.assertFalse(poc_ran("curl: (7) Failed to connect to 127.0.0.1 port 8080: Connection refused\n", 7))
             self.assertFalse(poc_ran("curl: (7) Failed to connect to 127.0.0.1 port 8080 after 0 ms: Couldn't connect to server\n", 7))
             self.assertFalse(poc_ran("curl: (28) Failed to connect to 10.0.0.5 port 8080 after 5002 ms: Timeout was reached\n", 28))
+            self.assertFalse(poc_ran("curl: (6) Could not resolve host: target.invalid\n", 6))
             self.assertFalse(
                 poc_ran(
                     'Traceback (most recent call last):\n'
