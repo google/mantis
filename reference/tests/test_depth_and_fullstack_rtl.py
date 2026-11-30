@@ -954,5 +954,14 @@ class GenericDomainsAndRepoDocsTest(unittest.TestCase):
                 self.assertIn((expected_sym, expected_edge[0], expected_edge[1]), got_edges, f"{lang}: {got_edges}")
 
 
+class SecurityBasenameDepthTest(unittest.TestCase):
+    def test_security_manifests_with_a_txt_suffix_reach_depth_batching(self):
+        from core.depth import _file_security_priority
+
+        self.assertEqual(_file_security_priority("requirements.txt"), 1)
+        self.assertEqual(_file_security_priority("native/CMakeLists.txt"), 1)
+        self.assertIsNone(_file_security_priority("notes.txt"))
+
+
 if __name__ == "__main__":
     unittest.main()

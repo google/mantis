@@ -333,7 +333,7 @@ def _file_security_priority(rel_path: str) -> Optional[int]:
         return None
 
     _, ext = os.path.splitext(name)
-    if ext in _LOW_SECURITY_NOISE_EXTS:
+    if ext in _LOW_SECURITY_NOISE_EXTS and name not in _SECURITY_BASENAMES:
         return None
     if any(d in _LOW_SECURITY_NOISE_DIRS for d in dir_parts):
         # Keep GitHub Actions workflows (.github/workflows/*.yml) as Priority 1 configs
