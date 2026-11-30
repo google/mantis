@@ -115,6 +115,71 @@ class CorpusHygieneTest(unittest.TestCase):
             self.assertTrue((app_dir / "app.py").exists())
 
 
+class AccessControlClassTest(unittest.TestCase):
+    """broken_access_control is a missing check, so it needs a user to be missing it for."""
+
+    @classmethod
+    def setUpClass(cls):
+        # (split, tree, entry) for every broken_access_control entry over a spread of seeds.
+        cls.chains = []
+        for seed in list(gen.DEV_SEEDS)[:40] + list(gen.HOLDOUT_SEEDS)[:10]:
+            tree, gt = gen.generate(seed, "small")
+            for entry in gt["findings"]:
+                if entry["class"] == "broken_access_control":
+                    cls.chains.append((gen.seed_split(seed), tree, entry))
+
+    def test_every_tree_requires_login_and_benign_routes_are_user_scoped(self):
+        for seed in (1000, 1011, 9003):
+            tree, gt = gen.generate(seed, "small")
+            self.assertIn("web/identity.py", tree)
+            self.assertIn("app.before_request(load_current_user)", tree["app.py"])
+            on_a_chain = {rel for entry in gt["findings"] for rel in entry["files"]}
+            benign = []
+            for rel, content in tree.items():
+                if not (rel.startswith("web/") and rel.endswith("_routes.py")):
+                    continue
+                for node in ast.walk(ast.parse(content)):
+                    if isinstance(node, ast.FunctionDef) and any(
+                        isinstance(d, ast.Call) and getattr(d.func, "attr", "") == "route" for d in node.decorator_list
+                    ):
+                        self.assertIn("login_required", [getattr(d, "id", "") for d in node.decorator_list], f"{seed} {rel}")
+                if rel not in on_a_chain:
+                    benign.append(rel)
+                    self.assertIn("current_user_id()", content, f"{seed} {rel}")
+                    mod = rel[len("web/"):-len("_routes.py")]
+                    self.assertIn("WHERE owner_id = ?", tree[f"services/{mod}.py"], f"{seed} {rel}")
+            self.assertTrue(benign, seed)
+
+    def test_the_class_is_dev_eligible_and_every_query_is_bound(self):
+        self.assertTrue(any(split == "dev" and e["kind"] == "seeded" for split, _, e in self.chains))
+        self.assertTrue(any(split == "holdout" for split, _, _ in self.chains))
+        statements = set()
+        for _, tree, entry in self.chains:
+            for rel in entry["files"]:
+                for node in ast.walk(ast.parse(tree[rel])):
+                    if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "execute":
+                        self.assertIsInstance(node.args[0], ast.Constant, entry["id"])
+                        self.assertEqual(len(node.args), 2, entry["id"])
+                        statements.add(node.args[0].value.split()[0])
+        self.assertEqual(statements, {"SELECT", "UPDATE", "DELETE"})
+
+    def test_sanitized_twins_check_ownership_and_seeded_chains_do_not(self):
+        service_only = 0
+        for _, tree, entry in self.chains:
+            chain = "\n".join(tree[rel] for rel in entry["files"])
+            checked = "owner_id = ?" in chain or 'row["owner_id"] != user_id' in chain
+            if entry["kind"] == "decoy_sanitized":
+                self.assertTrue(checked, entry["id"])
+                if len(entry["files"]) == 3 and "owner_id = ?" not in tree[entry["files"][2]]:
+                    service_only += 1
+            else:
+                self.assertEqual(entry["kind"], "seeded")
+                self.assertFalse(checked, entry["id"])
+                self.assertNotIn("current_user_id", tree[entry["files"][0]], entry["id"])
+        # Such a twin's store holds the same unscoped by-id query as a seeded chain's.
+        self.assertGreater(service_only, 0)
+
+
 class HoldoutByConstructionTest(unittest.TestCase):
     def test_seed_ranges_are_disjoint_and_classified(self):
         self.assertFalse(set(gen.DEV_SEEDS) & set(gen.HOLDOUT_SEEDS))

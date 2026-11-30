@@ -124,13 +124,21 @@ python3 evals/research_targets/gen.py --list dev        # 1000-1099
 python3 evals/research_targets/gen.py --list holdout    # 9000-9099 (needs --allow-holdout to write)
 ```
 
-- `generate(seed, size)` is deterministic. Each target carries ~11 **seeded**
-  bugs across ten classes (most of them 2–3 hop route → service → store flows)
-  and ~7 **decoys**: the same sink behind a real mitigation (`decoy_sanitized`),
-  the same code with no caller (`decoy_dead`), and the same pattern under
-  `tests/` or `vendor/` (`decoy_vendor`). A report that matches a decoy is
-  scored as a certain false positive (`decoy_fp_rate`, `precision` strict vs
-  `precision_lenient`).
+- `generate(seed, size)` is deterministic. Each target carries ~12 **seeded**
+  bugs across eleven classes (most of them 2–3 hop route → service → store
+  flows) and ~7 **decoys**: the same sink behind a real mitigation
+  (`decoy_sanitized`), the same code with no caller (`decoy_dead`), and the same
+  pattern under `tests/` or `vendor/` (`decoy_vendor`). A report that matches a
+  decoy is scored as a certain false positive (`decoy_fp_rate`, `precision`
+  strict vs `precision_lenient`).
+- Every target has a signed-in user: `web/identity.py` provides `login_required`
+  and `current_user_id()`, every route requires login, and benign list routes
+  read only the current user's rows. That makes `broken_access_control`
+  (CWE-639) well defined: a route reads, updates or deletes a record by the id
+  in the URL and nothing on the chain checks its owner. Its `decoy_sanitized`
+  twin filters on `owner_id` in the query or compares it in the service; at
+  three hops the latter leaves the same by-id query in the store, so judging the
+  store alone gives a false positive.
 - `--size small|medium|large` pads the tree with benign modules (≈70 / 220 / 700
   files) so that reading everything stops fitting in context — the condition
   under which navigation is supposed to matter.
@@ -141,6 +149,13 @@ python3 evals/research_targets/gen.py --list holdout    # 9000-9099 (needs --all
 - The generated tree must read like ordinary code;
   `tests/test_research_targets.py` greps every file for words that would name a
   flaw.
+- `format_version` in `ground_truth.json` changes whenever the generator changes
+  what a seed produces (3.0 added `broken_access_control` and the login
+  scaffold). Every seed's answer key, and with it `ground_truth_version`,
+  changes, so results from earlier versions are not comparable. A sweep
+  directory keeps the targets it first generated and refuses to continue if they
+  change under it, so measure a new version, baselines included, in a new
+  `--out` directory.
 
 ### Sweeps and the change gate (`sweep.py`, `compare.py`)
 
