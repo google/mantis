@@ -1641,7 +1641,7 @@ def calibrate_finding(
         if pri not in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
             return f"Error: priority must be CRITICAL, HIGH, MEDIUM, or LOW, got {priority!r}."
         scope = getattr(ctx, "target_file", None) or None
-        update_finding_calibration(
+        updated = update_finding_calibration(
             ctx.db_path,
             int(finding_id),
             val,
@@ -1652,6 +1652,8 @@ def calibrate_finding(
             scope_path=scope,
             campaign=scope,
         )
+        if not updated:
+            return f"Error: finding {finding_id} was not found in this campaign; nothing was calibrated."
         return f"SUCCESS: Calibrated finding {finding_id} -> Risk Score: {val:.1f}/10.0, Priority: {pri}, Impact: {impact_score}/5, Likelihood: {likelihood_score}/5."
     except Exception as e:
         return f"ERROR CALIBRATING FINDING: {e}"

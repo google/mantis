@@ -640,20 +640,22 @@ class CrossCampaignMutationIsolationTest(_DbTest):
         from tools.research_tools import calibrate_finding
 
         self.install_ctx(target_file="other/b.py", active_node="calibrator")
-        calibrate_finding(
+        refused = calibrate_finding(
             finding_id=self.ids["camp-a-primary"],
             mantis_risk_score=1.5,
             impact_score=1,
             likelihood_score=1,
             priority="LOW",
         )
-        calibrate_finding(
+        accepted = calibrate_finding(
             finding_id=self.ids["camp-b-primary"],
             mantis_risk_score=8.5,
             impact_score=5,
             likelihood_score=4,
             priority="CRITICAL",
         )
+        self.assertIn("nothing was calibrated", refused)
+        self.assertTrue(accepted.startswith("SUCCESS"), accepted)
         by_id = {f["id"]: f for f in read_findings(self.db, run_id="r1")}
         self.assertIsNone(by_id[self.ids["camp-a-primary"]]["mantis_risk_score"])
         self.assertEqual(by_id[self.ids["camp-b-primary"]]["mantis_risk_score"], 8.5)
