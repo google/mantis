@@ -397,7 +397,11 @@ async def _run_structured_one_shot(
             total_tok = int(getattr(usage, "total_token_count", 0) or 0) if usage is not None else 0
             cached_tok = int(getattr(usage, "cached_content_token_count", 0) or 0) if usage is not None else 0
             if total_tok > 0 and hasattr(budget_controller, "record_tokens"):
-                budget_controller.record_tokens(total_tok, cached_count=cached_tok)
+                budget_controller.record_tokens(
+                    total_tok, cached_count=cached_tok,
+                    prompt_count=int(getattr(usage, "prompt_token_count", 0) or 0),
+                    output_count=int(getattr(usage, "candidates_token_count", 0) or 0),
+                    reasoning_count=int(getattr(usage, "thoughts_token_count", 0) or 0))
         content = getattr(resp, "content", None)
         for part in getattr(content, "parts", None) or []:
             if getattr(part, "thought", False):

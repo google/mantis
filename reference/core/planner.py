@@ -1560,7 +1560,8 @@ async def propose_campaigns(
                 budget_controller.record_tokens(
                     total_t, cached_t,
                     prompt_count=int(getattr(usage_meta, "prompt_token_count", 0) or 0),
-                    output_count=int(getattr(usage_meta, "candidates_token_count", 0) or 0))
+                    output_count=int(getattr(usage_meta, "candidates_token_count", 0) or 0),
+                    reasoning_count=int(getattr(usage_meta, "thoughts_token_count", 0) or 0))
             except Exception:
                 pass
 
@@ -1814,7 +1815,8 @@ async def replan_campaigns(
                 budget_controller.record_tokens(
                     total_t, cached_t,
                     prompt_count=int(getattr(usage_meta, "prompt_token_count", 0) or 0),
-                    output_count=int(getattr(usage_meta, "candidates_token_count", 0) or 0))
+                    output_count=int(getattr(usage_meta, "candidates_token_count", 0) or 0),
+                    reasoning_count=int(getattr(usage_meta, "thoughts_token_count", 0) or 0))
             except Exception:
                 pass
 

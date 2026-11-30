@@ -1046,7 +1046,8 @@ async def _drive_campaign(
                     budget_controller.record_tokens(
                         total_tokens, cached_count=cached_tokens,
                         prompt_count=int(getattr(usage, "prompt_token_count", 0) or 0),
-                        output_count=int(getattr(usage, "candidates_token_count", 0) or 0))
+                        output_count=int(getattr(usage, "candidates_token_count", 0) or 0),
+                        reasoning_count=int(getattr(usage, "thoughts_token_count", 0) or 0))
                 if budget_controller and getattr(getattr(event, "actions", None), "compaction", None):
                     budget_controller.observe("compactions")
 
@@ -6015,6 +6016,7 @@ async def pipeline(
             tokens_before = budget_ctrl.accumulated_tokens
             steps_before = budget_ctrl.graph_steps
             llm_calls_before = budget_ctrl.llm_calls
+            reasoning_before = budget_ctrl.reasoning_tokens
             reads_before = budget_ctrl.audit_code_reads
             # What this campaign is about to examine, as content: taken now,
             # before the graph runs, and written to the ledger only if the
@@ -6145,6 +6147,10 @@ async def pipeline(
                 # costs, and averaging truncated runs in would bias every future
                 # estimate downward, making the next run plan a scan it cannot finish.
                 spend_meta: dict[str, Any] = {"failed": bool(task_failed), "depth": int(resolved_depth)}
+                # The reasoning part of this campaign's output tokens. Unlike
+                # tokens, it is not carried over from before a --resume pause,
+                # so a resumed campaign reports this process's share only.
+                spend_meta["reasoning_tokens"] = max(0, int(budget_ctrl.reasoning_tokens - reasoning_before))
                 if deleted_only_campaign:
                     spend_meta["deleted_only"] = True
                     spend_meta["unexamined"] = True

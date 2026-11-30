@@ -382,6 +382,10 @@ class BudgetController:
         # it holds the output too.
         self.prompt_tokens = 0
         self.output_tokens = 0
+        # The reasoning (thinking) part of output_tokens, so the report can say
+        # what a reasoning effort cost. A breakdown of output_tokens, never an
+        # extra charge: it moves no ceiling.
+        self.reasoning_tokens = 0
         # Context-management and request events, counted where they happen
         # (continuations, ceiling stops, tool-result cuts, compactions, context
         # edits, retries): the run's own account of how it kept within the
@@ -423,8 +427,10 @@ class BudgetController:
         provider bills before any discount. A caller that must bound the bill
         wants the raw sum, or runs with cache_discount=1.0 so the two agree.
         `cache_hit_ratio` is cached_tokens / prompt_tokens (None before any
-        input was metered); `context` and `requests` are the observation
-        counters, every key present so a reader can rely on the shape.
+        input was metered); `reasoning_share` is reasoning_tokens /
+        output_tokens (None before any output was metered); `context` and
+        `requests` are the observation counters, every key present so a
+        reader can rely on the shape.
         """
         return {
             "run_id": self.run_id,
@@ -435,6 +441,9 @@ class BudgetController:
             "output_tokens": int(self.output_tokens),
             "cache_hit_ratio": (round(self.cached_tokens / self.prompt_tokens, 4)
                                 if self.prompt_tokens > 0 else None),
+            "reasoning_tokens": int(self.reasoning_tokens),
+            "reasoning_share": (round(self.reasoning_tokens / self.output_tokens, 4)
+                                if self.output_tokens > 0 else None),
             "cache_discount": float(self.config.cache_discount),
             "llm_calls": int(self.llm_calls),
             "graph_steps": int(self.graph_steps),
@@ -510,12 +519,14 @@ class BudgetController:
 
     def record_tokens(self, count: int, cached_count: int = 0,
                       cache_discount: Optional[float] = None,
-                      prompt_count: int = 0, output_count: int = 0) -> None:
+                      prompt_count: int = 0, output_count: int = 0,
+                      reasoning_count: int = 0) -> None:
         """Records token consumption from an LLM call or stage. Cached input
         tokens are weighted by `cache_discount` (the config's when omitted:
         0.1 by default, a 90% discount, matching a provider's cache-hit price).
         `prompt_count` / `output_count` split the same call's usage for the
-        spend report; they do not change what the budget is charged."""
+        spend report, and `reasoning_count` is the reasoning part of
+        `output_count`; they do not change what the budget is charged."""
         self.llm_calls += 1
         # Per-campaign twin of the observer above, reset by begin_campaign().
         # Enforcement of max_llm_calls stays with the ADK RunConfig, which is
@@ -525,6 +536,7 @@ class BudgetController:
         self.campaign_llm_calls += 1
         self.prompt_tokens += max(0, int(prompt_count or 0))
         self.output_tokens += max(0, int(output_count or 0))
+        self.reasoning_tokens += max(0, int(reasoning_count or 0))
         if count <= 0:
             return
         if cache_discount is None:
@@ -801,7 +813,8 @@ class CampaignBudgetScope(BudgetController):
 
     def record_tokens(self, count: int, cached_count: int = 0,
                       cache_discount: Optional[float] = None,
-                      prompt_count: int = 0, output_count: int = 0) -> None:
+                      prompt_count: int = 0, output_count: int = 0,
+                      reasoning_count: int = 0) -> None:
         """Records tokens against this campaign AND the shared run ledger.
 
         Deliberately does not call parent.record_tokens(): that would also
@@ -814,10 +827,13 @@ class CampaignBudgetScope(BudgetController):
         self._parent.llm_calls += 1
         prompt_count = max(0, int(prompt_count or 0))
         output_count = max(0, int(output_count or 0))
+        reasoning_count = max(0, int(reasoning_count or 0))
         self.prompt_tokens += prompt_count
         self.output_tokens += output_count
+        self.reasoning_tokens += reasoning_count
         self._parent.prompt_tokens += prompt_count
         self._parent.output_tokens += output_count
+        self._parent.reasoning_tokens += reasoning_count
         if cache_discount is None:
             cache_discount = self.config.cache_discount
         if count > 0:
