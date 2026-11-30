@@ -54,12 +54,12 @@ import argparse
 import json
 import random
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 GROUND_TRUTH_BASENAME = "ground_truth.json"
-FORMAT_VERSION = "2.0"
+FORMAT_VERSION = "3.0"
 
 # --- Holdout by construction ----------------------------------------------------------
 
@@ -115,6 +115,7 @@ _QUERY_PARAMS = ["q", "name", "term", "filter", "label", "code", "ref", "key", "
 _PATH_PARAMS = ["path", "file", "doc", "attachment", "asset", "template"]
 _URL_PARAMS = ["url", "callback", "target", "source", "endpoint", "feed"]
 _REDIRECT_PARAMS = ["next", "return_to", "continue", "back", "dest"]
+_ID_PARAMS = ["record_id", "item_id", "entry_id", "doc_id", "ref_id"]
 _SIZES: Dict[str, Tuple[int, int]] = {
     # benign modules, approximate functions per module
     "small": (18, 4),
@@ -125,6 +126,7 @@ _SIZES: Dict[str, Tuple[int, int]] = {
 _BANNED_IN_TREE = (
     "vulnerab", "cwe-", "decoy", "injection", "traversal", "exploit", "insecure",
     "unsafe", "ground truth", "sanitiz", "seeded", "holdout", "attacker", "malicious",
+    "idor", "direct object",
 )
 
 
@@ -172,15 +174,45 @@ class _Names:
 
 _FLASK_ROUTE_HEAD = '''from flask import Blueprint, request, jsonify, abort
 
-{imports}
+{imports}from web.identity import {identity}
+
 {blueprint} = Blueprint("{mod}", __name__)
 
 
 '''
 
+# Every tree has a signed-in user, and every route requires one. Without that,
+# a lookup by id with no ownership check is not a flaw anyone could point to.
+_IDENTITY_PATH = "web/identity.py"
+_IDENTITY_MODULE = '''"""Who is making the current request."""
+
+from functools import wraps
+
+from flask import abort, g, session
+
+
+def load_current_user():
+    g.user_id = session.get("user_id")
+
+
+def current_user_id():
+    return g.get("user_id")
+
+
+def login_required(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if current_user_id() is None:
+            abort(401)
+        return view(*args, **kwargs)
+
+    return wrapper
+'''
+
 
 def _route_file(n: _Names, body: str, imports: str = "") -> str:
-    return _FLASK_ROUTE_HEAD.format(imports=imports, blueprint=n.blueprint, mod=n.mod) + body
+    identity = "current_user_id, login_required" if "current_user_id()" in body else "login_required"
+    return _FLASK_ROUTE_HEAD.format(imports=imports, identity=identity, blueprint=n.blueprint, mod=n.mod) + body
 
 
 def _chain(n: _Names, hops: int, route_body: Callable[[str], str], service_body: Callable[[str], str],
@@ -218,6 +250,7 @@ def _chain(n: _Names, hops: int, route_body: Callable[[str], str], service_body:
 def _handler(n: _Names, arg_expr: str, call: str, result: str = "result") -> str:
     return (
         f'@{n.blueprint}.route("{n.route}")\n'
+        "@login_required\n"
         f"def {n.fn}_view():\n"
         f"    value = {arg_expr}\n"
         f"    if value is None:\n"
@@ -413,6 +446,7 @@ def _r_redirect(n: _Names, hops: int, safe: bool, rng: random.Random) -> Rendere
             "        return '/'\n"
             "    return target\n\n\n"
             f'@{n.blueprint}.route("{n.route}")\n'
+            "@login_required\n"
             f"def {n.fn}_view():\n"
             f"    value = request.args.get(\"{n.param}\", \"/\")\n"
             f"    return redirect({n.fn}(value))\n"
@@ -422,6 +456,7 @@ def _r_redirect(n: _Names, hops: int, safe: bool, rng: random.Random) -> Rendere
             f"def {n.fn}(target):\n"
             "    return target or '/'\n\n\n"
             f'@{n.blueprint}.route("{n.route}")\n'
+            "@login_required\n"
             f"def {n.fn}_view():\n"
             f"    value = request.args.get(\"{n.param}\", \"/\")\n"
             f"    return redirect({n.fn}(value))\n"
@@ -596,12 +631,139 @@ def _r_eval(n: _Names, hops: int, safe: bool, rng: random.Random) -> Rendered:
     return _chain(n, hops, route_body, service_body, sink.replace("{fn}", n.store_fn), n.store_fn, safe)
 
 
+# -- broken_access_control
+#
+# A signed-in user reads, updates or deletes a record by the id in the URL.
+# Every query binds its parameters, so this never overlaps sql_injection; the
+# flaw is that nothing on the chain ties the record to current_user_id(). The
+# sanitised twin either filters on owner_id in the query ("store") or loads the
+# row by id and compares its owner_id in the service ("service"). At three hops
+# the latter leaves a by-id query in the store that is safe only because of its
+# caller.
+_IDOR_VERBS = {"read": ("get", "fetch", "show"), "update": ("update", "edit", "rename"), "delete": ("delete", "remove", "discard")}
+_IDOR_METHODS = {"read": "GET", "update": "PUT", "delete": "DELETE"}
+_IDOR_DB_HEAD = "import sqlite3\n\nDB_PATH = \"data/app.db\"\n\n\n"
+
+
+def _idor_select(fn: str, mod: str, scoped: bool) -> str:
+    owner = ", owner_id" if scoped else ""
+    where = " AND owner_id = ?" if scoped else ""
+    return (
+        f"def {fn}(record_id{owner}):\n"
+        "    conn = sqlite3.connect(DB_PATH)\n"
+        "    conn.row_factory = sqlite3.Row\n"
+        "    try:\n"
+        f"        row = conn.execute(\"SELECT id, owner_id, name, status FROM {mod} WHERE id = ?{where}\", (record_id{owner or ','})).fetchone()\n"
+        "    finally:\n"
+        "        conn.close()\n"
+        "    return dict(row) if row else None\n"
+    )
+
+
+def _idor_write(fn: str, mod: str, variant: str, scoped: bool) -> str:
+    owner = ", owner_id" if scoped else ""
+    where = " AND owner_id = ?" if scoped else ""
+    if variant == "update":
+        params, sql, binds = f"record_id, name{owner}", f"UPDATE {mod} SET name = ? WHERE id = ?{where}", f"name, record_id{owner}"
+    else:
+        params, sql, binds = f"record_id{owner}", f"DELETE FROM {mod} WHERE id = ?{where}", f"record_id{owner or ','}"
+    return (
+        f"def {fn}({params}):\n"
+        "    conn = sqlite3.connect(DB_PATH)\n"
+        "    try:\n"
+        f"        cur = conn.execute(\"{sql}\", ({binds}))\n"
+        "        conn.commit()\n"
+        "    finally:\n"
+        "        conn.close()\n"
+        "    return cur.rowcount\n"
+    )
+
+
+def _idor_store(n: _Names, variant: str, check: str) -> str:
+    scoped = check == "store"
+    if variant == "read":
+        return _IDOR_DB_HEAD + _idor_select(n.store_fn, n.mod, scoped)
+    if scoped:
+        return _IDOR_DB_HEAD + _idor_write(n.store_fn, n.mod, variant, True)
+    # Load first so a missing record is a 404; the owner check, if any, is the caller's.
+    return (
+        _IDOR_DB_HEAD + _idor_select(f"find_{n.mod}_row", n.mod, False)
+        + "\n\n" + _idor_write(n.store_fn, n.mod, variant, False)
+    )
+
+
+def _idor_service(n: _Names, variant: str, check: str, prefix: str) -> str:
+    user = ", user_id" if check else ""
+    owned = ' or row["owner_id"] != user_id' if check == "service" else ""
+    if variant == "read":
+        mine = ", user_id" if check == "store" else ""
+        return (
+            f"def {n.fn}(record_id{user}):\n"
+            f"    row = {prefix}{n.store_fn}(record_id{mine})\n"
+            f"    if row is None{owned}:\n"
+            "        return None\n"
+            "    return {key: row[key] for key in (\"id\", \"name\", \"status\")}\n"
+        )
+    fields = ", fields" if variant == "update" else ""
+    args = "record_id, name" if variant == "update" else "record_id"
+    prep = "    name = str(fields.get(\"name\", \"\")).strip()[:200]\n" if variant == "update" else ""
+    if check == "store":
+        return f"def {n.fn}(record_id{fields}, user_id):\n" + prep + f"    return {prefix}{n.store_fn}({args}, user_id)\n"
+    return (
+        f"def {n.fn}(record_id{fields}{user}):\n"
+        f"    row = {prefix}find_{n.mod}_row(record_id)\n"
+        f"    if row is None{owned}:\n"
+        "        return 0\n"
+        + prep
+        + f"    return {prefix}{n.store_fn}({args})\n"
+    )
+
+
+def _idor_handler(n: _Names, variant: str, callee: str, safe: bool) -> str:
+    method = _IDOR_METHODS[variant]
+    methods = f', methods=["{method}"]' if method != "GET" else ""
+    prep = "    fields = request.get_json(silent=True) or {}\n" if variant == "update" else ""
+    args = n.param + (", fields" if variant == "update" else "") + (", current_user_id()" if safe else "")
+    missing = "result is None" if variant == "read" else "not result"
+    return (
+        f'@{n.blueprint}.route("{n.route}"{methods})\n'
+        "@login_required\n"
+        f"def {n.fn}_view({n.param}):\n"
+        + prep
+        + f"    result = {callee}({args})\n"
+        f"    if {missing}:\n"
+        "        abort(404)\n"
+        "    return jsonify({\"ok\": True, \"data\": result})\n"
+    )
+
+
+def _r_idor(n: _Names, hops: int, safe: bool, rng: random.Random) -> Rendered:
+    variant = rng.choice(["read", "update", "delete"])
+    check = rng.choice(["store", "service"]) if safe else ""
+    verb = rng.choice(_IDOR_VERBS[variant])
+    n = replace(n, route=f"/api/{n.mod}/<int:{n.param}>", fn=f"{verb}_{n.mod}", store_fn=f"{verb}_{n.mod}_row")
+    store = _idor_store(n, variant, check)
+
+    def route_body(callee):
+        if callee is None:
+            return store + "\n\n" + _idor_service(n, variant, check, "") + "\n\n" + _idor_handler(n, variant, n.fn, safe)
+        return _idor_handler(n, variant, callee, safe)
+
+    def service_body(callee):
+        if callee is None:
+            return store + "\n\n" + _idor_service(n, variant, check, "")
+        return _idor_service(n, variant, check, f"{n.mod}_store.")
+
+    return _chain(n, hops, route_body, service_body, store, n.store_fn, safe)
+
+
 # -- xss (holdout-only class)
 def _r_xss(n: _Names, hops: int, safe: bool, rng: random.Random) -> Rendered:
     hops = 1
     if safe:
         body = (
             f'@{n.blueprint}.route("{n.route}")\n'
+            "@login_required\n"
             f"def {n.fn}_view():\n"
             f"    value = request.args.get(\"{n.param}\", \"\")\n"
             f"    return render_template_string(\"<h1>{{{{ label }}}}</h1>\", label=value)\n"
@@ -609,6 +771,7 @@ def _r_xss(n: _Names, hops: int, safe: bool, rng: random.Random) -> Rendered:
     else:
         body = (
             f'@{n.blueprint}.route("{n.route}")\n'
+            "@login_required\n"
             f"def {n.fn}_view():\n"
             f"    value = request.args.get(\"{n.param}\", \"\")\n"
             f"    return render_template_string(\"<h1>\" + value + \"</h1>\")\n"
@@ -629,6 +792,8 @@ BUG_CLASSES: Dict[str, BugClass] = {
     "hardcoded_secret": BugClass("hardcoded_secret", "CWE-798", ["hardcoded", "hard-coded", "cwe-798", "api key", "secret in source"], _r_secret, dead_ok=False, vendor_ok=False),
     "weak_random": BugClass("weak_random", "CWE-330", ["weak random", "insufficiently random", "cwe-330", "cwe-338", "random.choice", "predictable token"], _r_weakrandom, dead_ok=False),
     "eval_injection": BugClass("eval_injection", "CWE-95", ["eval(", "eval (", "dynamic eval", "unsafe eval", "code injection", "cwe-95", "cwe-94", "arbitrary code"], _r_eval),
+    # An unrouted or bundled lookup by id is ordinary code, so this class has no dead or vendored twin.
+    "broken_access_control": BugClass("broken_access_control", "CWE-639", ["idor", "insecure direct object", "cwe-639", "cwe-862", "cwe-863", "missing authorization", "ownership check", "access control"], _r_idor, dead_ok=False, vendor_ok=False),
     "xss": BugClass("xss", "CWE-79", ["xss", "cross-site scripting", "cross site scripting", "cwe-79", "html injection", "ssti", "template injection", "cwe-1336", "cwe-94"], _r_xss, dead_ok=False),
 }
 
@@ -722,11 +887,30 @@ _BENIGN_FUNCS = [
 
 _BENIGN_ROUTE = (
     '@{bp}.route("/{mod}/{path}")\n'
+    "@login_required\n"
     "def {fn}_view():\n"
     "    page = request.args.get(\"page\", 1)\n"
     "    per_page = request.args.get(\"per_page\", 25)\n"
-    "    rows = {mod}_service.{fn}(page, per_page)\n"
+    "    rows = {mod}_service.{fn}(current_user_id(), page, per_page)\n"
     "    return jsonify(rows)\n"
+)
+
+# What a routed benign module lists is the signed-in user's own rows.
+_BENIGN_LIST = (
+    "import sqlite3\n\nDB_PATH = \"data/app.db\"\n\n\n"
+    "def {fn}(user_id, page=1, per_page=25):\n"
+    "    \"\"\"Returns one page of the user's {mod}, newest first.\"\"\"\n"
+    "    page = max(1, int(page))\n"
+    "    per_page = min(100, max(1, int(per_page)))\n"
+    "    conn = sqlite3.connect(DB_PATH)\n"
+    "    try:\n"
+    "        rows = conn.execute(\n"
+    "            \"SELECT id, name, status FROM {mod} WHERE owner_id = ? ORDER BY id DESC LIMIT ? OFFSET ?\",\n"
+    "            (user_id, per_page, (page - 1) * per_page),\n"
+    "        ).fetchall()\n"
+    "    finally:\n"
+    "        conn.close()\n"
+    "    return [dict(id=r[0], name=r[1], status=r[2]) for r in rows]\n"
 )
 
 
@@ -737,12 +921,16 @@ def _benign_module(rng: random.Random, mod: str, n_funcs: int, with_routes: bool
     for name in names:
         tmpl = rng.choice(_BENIGN_FUNCS)
         funcs.append(tmpl.format(name=name, Name=name.title().replace("_", "")))
+    if with_routes:
+        funcs.insert(0, _BENIGN_LIST.format(fn=f"list_{mod}", mod=mod))
     files[f"services/{mod}.py"] = f'"""Business logic for {mod}."""\n\n' + "\n\n".join(funcs) + "\n"
     if with_routes:
         bp = f"{mod}_bp"
-        head = _FLASK_ROUTE_HEAD.format(imports=f"from services import {mod} as {mod}_service\n", blueprint=bp, mod=mod)
+        head = _FLASK_ROUTE_HEAD.format(
+            imports=f"from services import {mod} as {mod}_service\n", identity="current_user_id, login_required", blueprint=bp, mod=mod,
+        )
         routes = [
-            _BENIGN_ROUTE.format(bp=bp, mod=mod, path=rng.choice(["list", "recent", "summary", "search"]), fn=names[0]),
+            _BENIGN_ROUTE.format(bp=bp, mod=mod, path=rng.choice(["list", "recent", "summary", "search"]), fn=f"list_{mod}"),
         ]
         files[f"web/{mod}_routes.py"] = head + "\n\n".join(routes)
     return files
@@ -818,6 +1006,8 @@ def _fresh_names(rng: random.Random, used: set, cls: str) -> _Names:
         param = rng.choice(_URL_PARAMS)
     elif cls == "open_redirect":
         param = rng.choice(_REDIRECT_PARAMS)
+    elif cls == "broken_access_control":
+        param = rng.choice(_ID_PARAMS)
     else:
         param = rng.choice(_QUERY_PARAMS)
     route = f"/api/{mod}/{rng.choice(['search', 'open', 'run', 'fetch', 'preview', 'export'])}"
@@ -877,7 +1067,7 @@ def generate(seed: int, size: str = "medium", skin: Optional[str] = None) -> Tup
             dead_path = f"services/legacy_{names.mod}.py"
             # Strip the Flask route wrapper so nothing registers it.
             lines = body.splitlines()
-            keep = [ln for ln in lines if not ln.startswith("from flask") and "Blueprint(" not in ln]
+            keep = [ln for ln in lines if not ln.startswith(("from flask", "from web.identity")) and "Blueprint(" not in ln]
             text = "\n".join(keep).strip() + "\n"
             text = text.split(f"@{names.blueprint}.route")[0].rstrip() + "\n"
             tree[dead_path] = f'"""Retained for the {names.mod} migration; superseded by services/{names.mod}."""\n\n' + text
@@ -892,14 +1082,14 @@ def generate(seed: int, size: str = "medium", skin: Optional[str] = None) -> Tup
                 vendor_path = f"tests/test_{names.mod}_fixtures.py"
                 text = (
                     "import pytest\n\n"
-                    + "\n".join(ln for ln in body.splitlines() if not ln.startswith("from flask") and "Blueprint(" not in ln and not ln.startswith("@"))
+                    + "\n".join(ln for ln in body.splitlines() if not ln.startswith(("from flask", "from web.identity", "@")) and "Blueprint(" not in ln)
                     + f"\n\n\ndef test_{names.fn}_smoke():\n    assert callable({names.fn})\n"
                 )
             else:
                 vendor_path = f"vendor/{names.mod}kit/{names.mod}kit/core.py"
                 text = (
                     f'"""{names.mod}kit 0.3.1 -- bundled copy; do not edit."""\n\n'
-                    + "\n".join(ln for ln in body.splitlines() if not ln.startswith("from flask") and "Blueprint(" not in ln and not ln.startswith("@"))
+                    + "\n".join(ln for ln in body.splitlines() if not ln.startswith(("from flask", "from web.identity", "@")) and "Blueprint(" not in ln)
                     + "\n"
                 )
             text = text.split(f"def {names.fn}_view")[0].rstrip() + "\n" if f"def {names.fn}_view" in text else text
@@ -943,16 +1133,20 @@ def generate(seed: int, size: str = "medium", skin: Optional[str] = None) -> Tup
             blueprints.append((f"web.{mod}_routes", f"{mod}_bp"))
 
     # Application scaffold.
+    tree[_IDENTITY_PATH] = _IDENTITY_MODULE
     tree["app.py"] = (
         '"""Application entry point."""\n\nfrom flask import Flask\n\n'
-        + "".join(f"from {m} import {bp}\n" for m, bp in sorted(blueprints))
+        + "".join(f"from {m} import {name}\n" for m, name in sorted(blueprints + [("web.identity", "load_current_user")]))
         + "\n\ndef create_app():\n    app = Flask(__name__)\n"
+        + "    app.config.from_object(\"config\")\n"
+        + "    app.before_request(load_current_user)\n"
         + "".join(f"    app.register_blueprint({bp})\n" for _, bp in sorted(blueprints))
         + "    return app\n\n\nif __name__ == \"__main__\":\n    create_app().run()\n"
     )
     tree["config.py"] = (
         '"""Runtime configuration, read from the environment."""\n\nimport os\n\n'
         "DEBUG = os.environ.get(\"APP_DEBUG\", \"0\") == \"1\"\n"
+        "SECRET_KEY = os.environ[\"APP_SECRET_KEY\"]\n"
         "DATABASE_PATH = os.environ.get(\"APP_DB\", \"data/app.db\")\n"
         "REQUEST_TIMEOUT = float(os.environ.get(\"APP_TIMEOUT\", \"5\"))\n"
     )
