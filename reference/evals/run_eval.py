@@ -568,6 +568,15 @@ async def run_stage_benchmark(stage: str, models: List[tuple], runs: int = 1, to
             print(f"{r['model']:<22} | {r['effort']:<6} | {r['avg_recall']:<8} | {r['worst_recall']:<10} | {r['cross_recall']:<10} | {r['avg_precision']:<9} | {r['tokens_per_detected']:<13} | {r['validity']:<22} | {r['latency']}")
     print("=" * 110)
 
+def _select_models(model: str | None, effort: str | None) -> list[tuple[str, str]]:
+    """The (model, effort) pairs to benchmark; each flag narrows its own axis."""
+    if model:
+        return [(model, eff) for eff in ([effort] if effort else ["low", "high"])]
+    if effort:
+        return [(m, effort) for m in dict.fromkeys(m for m, _ in DEFAULT_MODELS)]
+    return DEFAULT_MODELS
+
+
 async def main():
     parser = argparse.ArgumentParser(description="Run Mantis Multi-Stage Evaluation Benchmark")
     parser.add_argument("--stage", type=str, default="dedupe", choices=["dedupe", "review", "critic", "calibrate", "research", "all"], help="Target pipeline stage")
@@ -576,11 +585,7 @@ async def main():
     parser.add_argument("--runs", type=int, default=3, help="Number of evaluation runs to compute distributions")
     parser.add_argument("--toolset", type=str, default="baseline", help="Researcher toolset variant (research stage only); see research_eval.TOOLSETS")
     args = parser.parse_args()
-    if args.model:
-        efforts = [args.effort] if args.effort else ["low", "high"]
-        models = [(args.model, eff) for eff in efforts]
-    else:
-        models = DEFAULT_MODELS
+    models = _select_models(args.model, args.effort)
     stages = ["dedupe", "review", "critic", "calibrate", "research"] if args.stage == "all" else [args.stage]
     for s in stages:
         await run_stage_benchmark(s, models, runs=args.runs, toolset=args.toolset)

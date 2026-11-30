@@ -324,5 +324,14 @@ class TestEvalToolContextVisibility(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["no_verdict"], 0)
 
 
+class ModelSelectionTest(unittest.TestCase):
+    def test_effort_applies_without_a_model(self):
+        picked = run_eval._select_models(None, "high")
+        self.assertEqual({e for _, e in picked}, {"high"})
+        self.assertEqual(len(picked), len({m for m, _ in run_eval.DEFAULT_MODELS}))
+        self.assertEqual(run_eval._select_models("m", None), [("m", "low"), ("m", "high")])
+        self.assertEqual(run_eval._select_models(None, None), run_eval.DEFAULT_MODELS)
+
+
 if __name__ == "__main__":
     unittest.main()
