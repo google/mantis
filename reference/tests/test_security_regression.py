@@ -3289,11 +3289,17 @@ verified:
         (sub_repo / ".gitattributes").write_text("*.txt diff=evil\n")
         (sub_repo / "f.txt").write_text("v1\n")
         subprocess.run(["git", "add", "."], cwd=sub_repo, check=True)
-        subprocess.run(["git", "commit", "-m", "v1 with attr"], cwd=sub_repo, check=True)
+        subprocess.run(
+            ["git", "-c", "maintenance.auto=0", "-c", "gc.auto=0", "commit", "-m", "v1 with attr"],
+            cwd=sub_repo, check=True,
+        )
         c1 = subprocess.run(["git", "rev-parse", "HEAD"], cwd=sub_repo, capture_output=True, text=True).stdout.strip()
 
         (sub_repo / "f.txt").write_text("v2\n")
-        subprocess.run(["git", "commit", "-am", "v2"], cwd=sub_repo, check=True)
+        subprocess.run(
+            ["git", "-c", "maintenance.auto=0", "-c", "gc.auto=0", "commit", "-am", "v2"],
+            cwd=sub_repo, check=True,
+        )
         c2 = subprocess.run(["git", "rev-parse", "HEAD"], cwd=sub_repo, capture_output=True, text=True).stdout.strip()
 
         # 2. Outer repo referencing sub_repo as gitlink

@@ -341,9 +341,9 @@ _FALLBACK_SINK_RES: Tuple[Tuple[str, int, re.Pattern[str]], ...] = (
         "sql_query",
         3,
         re.compile(
-            r"\b((?:cursor|db|conn|connection|session|engine)\.execute(?:many|script)?|"
-            r"\.raw\s*\(|RawSQL|sequelize\.query|"
-            r"\$queryRawUnsafe|\$executeRawUnsafe|createNativeQuery)\b"
+            r"(\b(?:cursor|db|conn|connection|session|engine)\.execute(?:many|script)?\b|"
+            r"\.raw\s*\(|\b(?:RawSQL|sequelize\.query|createNativeQuery)\b|"
+            r"\$(?:queryRawUnsafe|executeRawUnsafe)\b)"
         ),
     ),
     (

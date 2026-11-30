@@ -59,8 +59,14 @@ def handler(y):
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], check=True,
-                          capture_output=True, text=True).stdout.strip()
+    # Disable background auto-maintenance/gc so a detached git process cannot
+    # race with shutil.copytree() over transient .git/objects/maintenance.lock.
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "maintenance.auto=0", "-c", "gc.auto=0", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
 
 
 _PR_REPO_TEMPLATE = None
