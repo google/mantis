@@ -92,6 +92,90 @@ class SnapshotShapeTest(unittest.TestCase):
         self.assertEqual(run.spend_snapshot()["context"]["tool_result_cuts"], 1)
         self.assertEqual(scope.spend_snapshot()["context"]["tool_result_cuts"], 1)
 
+    def test_reasoning_is_reported_as_a_share_of_output(self):
+        ctrl = self._ctrl()
+        ctrl.record_tokens(1_000, prompt_count=800, output_count=200, reasoning_count=150)
+        snap = ctrl.spend_snapshot()
+        self.assertEqual(snap["reasoning_tokens"], 150)
+        self.assertAlmostEqual(snap["reasoning_share"], 0.75, places=4)
+
+    def test_reasoning_is_not_charged_on_top_of_output(self):
+        with_reasoning, without = self._ctrl(), self._ctrl()
+        with_reasoning.record_tokens(1_000, cached_count=300, prompt_count=800, output_count=200, reasoning_count=150)
+        without.record_tokens(1_000, cached_count=300, prompt_count=800, output_count=200)
+        a, b = with_reasoning.spend_snapshot(), without.spend_snapshot()
+        for key in ("tokens", "fresh_tokens", "cached_tokens", "prompt_tokens", "output_tokens"):
+            self.assertEqual(a[key], b[key], key)
+
+    def test_no_output_metered_means_no_reasoning_share(self):
+        ctrl = self._ctrl()
+        ctrl.record_tokens(500)
+        snap = ctrl.spend_snapshot()
+        self.assertEqual(snap["reasoning_tokens"], 0)
+        self.assertIsNone(snap["reasoning_share"])
+
+    def test_a_campaign_scope_mirrors_reasoning_to_the_run(self):
+        run = self._ctrl()
+        scope = CampaignBudgetScope(run)
+        scope.record_tokens(1_000, prompt_count=800, output_count=200, reasoning_count=120)
+        self.assertEqual(scope.reasoning_tokens, 120)
+        self.assertEqual(run.reasoning_tokens, 120)
+
+
+class StitchedUsageTest(unittest.TestCase):
+    """A turn continued past max_tokens is stitched into one response whose
+    usage is the sum of its segments. The reasoning count must be summed
+    with the completion count it is part of, or the stitched turn reports
+    the reasoning of its first segment only."""
+
+    @staticmethod
+    def _usage(prompt, completion, reasoning=None, cached=None):
+        from litellm.types.utils import CompletionTokensDetailsWrapper, PromptTokensDetailsWrapper, Usage
+
+        return Usage(
+            prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt + completion,
+            completion_tokens_details=(
+                CompletionTokensDetailsWrapper(reasoning_tokens=reasoning) if reasoning is not None else None),
+            prompt_tokens_details=PromptTokensDetailsWrapper(cached_tokens=cached) if cached is not None else None,
+        )
+
+    def test_reasoning_is_summed_across_segments(self):
+        first, cont = self._usage(100, 40, reasoning=30, cached=0), self._usage(140, 50, reasoning=30, cached=100)
+        C._apply_usage(first, C._add_usage(C._add_usage(None, first), cont))
+        self.assertEqual(first.completion_tokens, 90)
+        self.assertEqual(first.completion_tokens_details.reasoning_tokens, 60)
+        self.assertEqual(first.prompt_tokens_details.cached_tokens, 100)
+
+    def test_reasoning_only_in_a_later_segment_is_kept(self):
+        first, cont = self._usage(100, 40), self._usage(140, 50, reasoning=20)
+        first.completion_tokens_details = None
+        C._apply_usage(first, C._add_usage(C._add_usage(None, first), cont))
+        self.assertEqual(first.completion_tokens_details.reasoning_tokens, 20)
+
+    def test_segments_without_reasoning_add_no_key(self):
+        first, cont = self._usage(100, 40), self._usage(140, 50)
+        total = C._add_usage(C._add_usage(None, first), cont)
+        self.assertNotIn("reasoning_tokens", total)
+
+    def test_the_stitched_reasoning_reaches_the_run_budget(self):
+        from google.adk.models.lite_llm import _model_response_to_generate_content_response
+        from litellm import ModelResponse
+
+        first, cont = self._usage(100, 40, reasoning=30), self._usage(140, 50, reasoning=30)
+        resp = ModelResponse(choices=[{"index": 0, "message": {"role": "assistant", "content": "done"},
+                                       "finish_reason": "stop"}])
+        resp.usage = first
+        C._apply_usage(resp.usage, C._add_usage(C._add_usage(None, first), cont))
+        ctrl = BudgetController(config=BudgetConfig(max_tokens=0, max_wall_clock_seconds=0), run_id="r")
+        token = current_run_context.set(RunContext(jail_dir="/tmp", db_path="", budget_controller=ctrl))
+        try:
+            C.meter_response_usage(_model_response_to_generate_content_response(resp))
+        finally:
+            current_run_context.reset(token)
+        snap = ctrl.spend_snapshot()
+        self.assertEqual(snap["output_tokens"], 90)
+        self.assertEqual(snap["reasoning_tokens"], 60)
+
 
 class ModuleObserveTest(unittest.TestCase):
     def setUp(self):

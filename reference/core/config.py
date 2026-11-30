@@ -1282,7 +1282,8 @@ def meter_response_usage(response: Any) -> None:
     controller.record_tokens(
         total, cached_count=cached,
         prompt_count=int(getattr(usage, "prompt_token_count", 0) or 0),
-        output_count=int(getattr(usage, "candidates_token_count", 0) or 0))
+        output_count=int(getattr(usage, "candidates_token_count", 0) or 0),
+        reasoning_count=int(getattr(usage, "thoughts_token_count", 0) or 0))
 
 
 def _observe(name: str, n: int = 1) -> None:
@@ -2277,7 +2278,9 @@ def _add_usage(total: Optional[dict], usage: Any) -> Optional[dict]:
     """Sums the token fields of LiteLLM usage objects into one dict. The
     provider counts each segment's prompt again (and serves most of it from
     cache, the resend being byte-identical), so the cached count is summed
-    with the rest and the turn's cache ratio stays true."""
+    with the rest and the turn's cache ratio stays true. The reasoning count
+    is summed the same way, so it stays the reasoning part of the summed
+    completion count."""
     if usage is None:
         return total
     out = dict(total or {})
@@ -2287,36 +2290,54 @@ def _add_usage(total: Optional[dict], usage: Any) -> Optional[dict]:
         except (TypeError, ValueError):
             value = 0
         out[key] = int(out.get(key, 0)) + value
-    cached = _cached_tokens_of(usage)
-    if cached or "cached_tokens" in out:
-        out["cached_tokens"] = int(out.get("cached_tokens", 0)) + cached
+    for key, count in (("cached_tokens", _cached_tokens_of(usage)),
+                       ("reasoning_tokens", _reasoning_tokens_of(usage))):
+        if count or key in out:
+            out[key] = int(out.get(key, 0)) + count
     return out
 
 
-def _cached_tokens_of(usage: Any) -> int:
-    details = getattr(usage, "prompt_tokens_details", None)
+# Usage counts that live on a details object rather than the usage itself:
+# key -> (details attribute, LiteLLM wrapper to create when it is missing).
+_USAGE_DETAILS = {
+    "cached_tokens": ("prompt_tokens_details", "PromptTokensDetailsWrapper"),
+    "reasoning_tokens": ("completion_tokens_details", "CompletionTokensDetailsWrapper"),
+}
+
+
+def _details_count(usage: Any, key: str) -> int:
+    details = getattr(usage, _USAGE_DETAILS[key][0], None)
     try:
         if isinstance(details, dict):
-            return int(details.get("cached_tokens") or 0)
-        return int(getattr(details, "cached_tokens", None) or 0)
+            return int(details.get(key) or 0)
+        return int(getattr(details, key, None) or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def _cached_tokens_of(usage: Any) -> int:
+    return _details_count(usage, "cached_tokens")
+
+
+def _reasoning_tokens_of(usage: Any) -> int:
+    return _details_count(usage, "reasoning_tokens")
 
 
 def _apply_usage(usage: Any, total: Optional[dict]) -> None:
     if usage is None or not total:
         return
     for key, value in total.items():
-        if key == "cached_tokens":
-            details = getattr(usage, "prompt_tokens_details", None)
+        if key in _USAGE_DETAILS:
+            attr, wrapper = _USAGE_DETAILS[key]
+            details = getattr(usage, attr, None)
             try:
                 if isinstance(details, dict):
-                    details["cached_tokens"] = value
+                    details[key] = value
                 elif details is not None:
-                    setattr(details, "cached_tokens", value)
+                    setattr(details, key, value)
                 else:
-                    from litellm.types.utils import PromptTokensDetailsWrapper
-                    usage.prompt_tokens_details = PromptTokensDetailsWrapper(cached_tokens=value)
+                    from litellm.types import utils as litellm_utils
+                    setattr(usage, attr, getattr(litellm_utils, wrapper)(**{key: value}))
             except Exception:
                 pass
             continue
