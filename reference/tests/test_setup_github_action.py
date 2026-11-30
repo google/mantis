@@ -399,6 +399,14 @@ class SetupScriptTest(unittest.TestCase):
             self.assertIn("error:", out)
             self.assertEqual(self.calls(), [], args)
 
+    def test_help_shows_the_whole_usage_without_the_license(self):
+        code, out = self.run_script("--help")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("Apache License", out)
+        self.assertTrue(out.startswith("Sets up Google Cloud"), out[:200])
+        self.assertIn("--role ", out)
+        self.assertIn("--dry-run       Print every command", out)
+
     def test_help_exits_zero(self):
         code, out = self.run_script("--help")
         self.assertEqual(code, 0, out)
