@@ -500,6 +500,35 @@ class CustomToolsTest(unittest.TestCase):
         self.assertFalse(missing.exists())
         self.assertFalse(Path("knowledge.db").exists())  # nor one in the cwd
 
+    def test_declarative_tool_cannot_comma_join_a_table_off_the_allow_list(self):
+        from core.context import RunContext, current_run_context
+        from core.custom_tools import build_custom_tools
+        from core.database import init_db, record_run, write_findings
+        from tools import TOOLS
+
+        tmp = _tmpdir(self)
+        db = str(tmp / "knowledge.db")
+        init_db(db)
+        record_run(db, "r", "m", metadata={"target_root": "/secret/root"})
+        write_findings(db, "a.py", [{"title": "t", "description": "d"}], run_id="r")
+        tools = build_custom_tools(
+            {"tools": {
+                "joined": {"lane": "declarative", "kind": "sql_query",
+                           "query": "SELECT runs.metadata_json FROM findings, runs"},
+                "plain": {"lane": "declarative", "kind": "sql_query",
+                          "query": "SELECT COUNT(*) FROM findings"},
+            }},
+            builtin_names=tuple(TOOLS), effective_sandbox="gce")
+        ctx = RunContext(db_path=db, run_id="r", target_file=str(tmp), jail_dir=str(tmp))
+        token = current_run_context.set(ctx)
+        try:
+            joined, plain = str(tools["joined"]()), str(tools["plain"]())
+        finally:
+            current_run_context.reset(token)
+        self.assertNotIn("/secret/root", joined)
+        self.assertIn("ERROR: query failed", joined)
+        self.assertNotIn("ERROR", plain)
+
     def test_executable_tool_rejects_options_and_absolute_paths(self):
         from core.context import RunContext, current_run_context
         from core.custom_tools import build_custom_tools
