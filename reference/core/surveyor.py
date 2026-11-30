@@ -881,6 +881,16 @@ def _collect_groups(
     return groups
 
 
+def _spread(items: list, count: int) -> list:
+    """Up to `count` items taken evenly across `items`, never just its front.
+
+    A whole-number stride cannot do this: with fewer than twice `count` items it
+    rounds down to 1 and the "sample" is the first `count`.
+    """
+    count = min(count, len(items))
+    return [items[i * len(items) // count] for i in range(count)]
+
+
 def _scan_group_surface(
     group: _Group,
     budget: int,
@@ -903,8 +913,7 @@ def _scan_group_surface(
         return 0
 
     allowance = min(_SAMPLE_FILES_PER_GROUP, budget)
-    stride = max(1, len(source_files) // allowance)
-    sample = source_files[::stride][:allowance]
+    sample = _spread(source_files, allowance)
 
     opened = 0
     for abs_path, rel in sample:
@@ -952,8 +961,7 @@ def _scan_group_complexity(group: _Group, budget: int) -> int:
     if not source_files or budget <= 0:
         return 0
     allowance = min(_COMPLEXITY_FILES_PER_GROUP, budget)
-    stride = max(1, len(source_files) // allowance)
-    sample = source_files[::stride][:allowance]
+    sample = _spread(source_files, allowance)
 
     opened = 0
     for abs_path, rel in sample:

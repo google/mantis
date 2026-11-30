@@ -10322,5 +10322,14 @@ class TestPathRootCanonicalization(unittest.TestCase):
         self.assertEqual(self._canon("/etc/passwd"), "/etc/passwd")
 
 
+class SurveySampleSpreadTest(unittest.TestCase):
+    def test_a_sample_smaller_than_twice_the_group_is_not_just_its_front(self):
+        from core.surveyor import _spread
+
+        self.assertEqual(_spread(list(range(7)), 4), [0, 1, 3, 5])
+        self.assertEqual(_spread(list(range(79)), 40)[-1], 77)
+        self.assertEqual(_spread(list(range(3)), 40), [0, 1, 2])
+
+
 if __name__ == "__main__":
     unittest.main()
