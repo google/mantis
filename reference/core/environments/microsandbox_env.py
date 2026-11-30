@@ -130,11 +130,13 @@ class MicrosandboxEnvironment(BaseEnvironment):
                     max_duration=float(MAX_GUEST_LIFETIME_SECONDS),
                     **sizing,
                 )
-                await sb.fs.mkdir(str(self._workdir))
+                # Everything after create sits in one try: a guest that failed to
+                # set up must still be on self, or close() never removes it.
+                try:
+                    await sb.fs.mkdir(str(self._workdir))
 
-                if self.target_path and os.path.exists(self.target_path):
-                    from .staging import enforce_staging_budget, get_vetted_staging_files
-                    try:
+                    if self.target_path and os.path.exists(self.target_path):
+                        from .staging import enforce_staging_budget, get_vetted_staging_files
                         vetted_files = get_vetted_staging_files(self.target_path)
                         enforce_staging_budget(vetted_files)
                         for src_file, rel_file in vetted_files:
@@ -143,11 +145,11 @@ class MicrosandboxEnvironment(BaseEnvironment):
                             if dest_dir != str(self._workdir):
                                 await sb.fs.mkdir(dest_dir)
                             await sb.fs.copy_from_host(str(src_file), dest_file)
-                    except Exception as e:
-                        self._stage_error = e
-                        self._sb = sb
-                        self._name = name
-                        raise e
+                except Exception as e:
+                    self._stage_error = e
+                    self._sb = sb
+                    self._name = name
+                    raise e
 
                 self._name = name
                 self._sb = sb

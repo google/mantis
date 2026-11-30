@@ -134,6 +134,33 @@ class MicrosandboxCreationTest(unittest.TestCase):
         self.assertIn("network=Network.none()", src)
 
 
+class MicrosandboxFailedSetupTest(unittest.TestCase):
+    def test_a_guest_whose_workdir_cannot_be_made_is_not_recreated_or_lost(self):
+        from core.environments import microsandbox_env as M
+
+        env = M.MicrosandboxEnvironment.__new__(M.MicrosandboxEnvironment)
+        env.target_path = ""
+        env.image = "mantis-sandbox:latest"
+        env.memory = env.cpus = None
+        env._workdir = Path("/workspace")
+        env._sb = env._name = env._stage_error = None
+        env.is_initialized = False
+        created = []
+
+        async def fake_create(name, **kwargs):
+            sb = _FakeSandbox()
+            sb.fs.mkdir = mock.AsyncMock(side_effect=OSError("disk full"))
+            created.append(sb)
+            return sb
+
+        with mock.patch.object(M.MsbSandbox, "create", side_effect=fake_create):
+            for _ in range(3):
+                with self.assertRaises(OSError):
+                    asyncio.run(env.initialize())
+        self.assertEqual(len(created), 1)
+        self.assertIs(env._sb, created[0], "close() only removes a guest that is on self")
+
+
 class BoundedGuestStreamTest(unittest.IsolatedAsyncioTestCase):
     """Host memory stays bounded even when a guest emits unbounded stdout or files."""
 
