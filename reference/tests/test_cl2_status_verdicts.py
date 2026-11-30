@@ -126,6 +126,18 @@ class TestCanonicalStatusAndSurfaces(unittest.TestCase):
         self.assertEqual(metrics["findings_unreviewed"], 1)
         self.assertEqual(metrics["findings_reviewed"], 2)
 
+    def test_sarif_keeps_a_directory_whose_name_starts_with_two_dots(self):
+        findings = [
+            {"title": "in", "filepath": "..env/config.py", "status": "confirmed"},
+            {"title": "out", "filepath": "../outside.py", "status": "confirmed"},
+        ]
+        doc, _ = build_sarif(findings, scan_root=self.tmp)
+        uris = [
+            r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+            for r in doc["runs"][0]["results"]
+        ]
+        self.assertEqual(uris, ["..env/config.py"])
+
     def test_sarif_include_suppressed_downgrades_untriaged_reported_to_note(self):
         findings = [
             {
