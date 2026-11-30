@@ -1146,5 +1146,34 @@ class TestCumulativeRiskPostureReport(unittest.TestCase):
         self.assertIn("findings", err_w.getvalue())
 
 
+class RelativeDbPathTest(unittest.TestCase):
+    def test_a_relative_db_is_found_in_the_install_dir_from_another_directory(self):
+        import contextlib
+        import io
+        import os
+        import tempfile
+        from unittest import mock
+
+        from core.database import init_db
+        from scripts import knowledge as knowledge_cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            install, work = os.path.join(tmp, "install"), os.path.join(tmp, "work")
+            os.makedirs(install)
+            os.makedirs(work)
+            init_db(os.path.join(install, "knowledge.db"))
+            cwd = os.getcwd()
+            os.chdir(work)
+            try:
+                with mock.patch("core.paths.install_root", return_value=Path(install)):
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                        rc = knowledge_cli.main(["regressions"])
+            finally:
+                os.chdir(cwd)
+        self.assertEqual(rc, 0, err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
