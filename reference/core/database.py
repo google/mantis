@@ -1548,9 +1548,10 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
             if not raw_lines and code_paths:
                 extracted_lines = []
                 for cp in code_paths:
-                    parts = str(cp).strip().rsplit(":", 1)
-                    if len(parts) == 2 and parts[1].isdigit():
-                        extracted_lines.append(int(parts[1]))
+                    # path:line, path:line:column or path:line:symbol
+                    m = re.search(r":(\d+)(?::|$)", str(cp).strip())
+                    if m:
+                        extracted_lines.append(int(m.group(1)))
                 if extracted_lines:
                     raw_lines = extracted_lines
 

@@ -665,5 +665,21 @@ class VerifiedPatchLabelTest(unittest.TestCase):
         self.assertNotIn("Prior Verified Patch", plan)
 
 
+class CodePathLineNumberTest(unittest.TestCase):
+    def test_line_is_taken_from_path_line_symbol_and_path_line_column(self):
+        import os
+        import tempfile
+
+        from core.database import init_db, read_findings, write_findings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "k.db")
+            init_db(db)
+            for title, cp in (("symbol", "a.py:42:handle"), ("column", "b.py:7:13"), ("plain", "c.py:9")):
+                write_findings(db, cp.split(":")[0], [{"title": title, "description": "d", "code_paths": [cp]}], run_id="r")
+            lines = {f["title"]: f["line_numbers"] for f in read_findings(db, run_id="r")}
+        self.assertEqual(lines, {"symbol": [42], "column": [7], "plain": [9]})
+
+
 if __name__ == "__main__":
     unittest.main()
