@@ -172,7 +172,8 @@ through deterministic architectural gates:
 
 Mantis enforces multi-dimensional ceilings across every campaign:
 
-- **Wall-Clock Time**: `--max-time 2h` (ISO duration / time format).
+- **Wall-Clock Time**: `--max-time 2h` (a number with `d`, `h`, `m` or `s`, or
+  raw seconds; ISO 8601 such as `PT2H` is not accepted).
 - **Token Budget**: `--token-budget 10M` (raw integer or human-readable format).
 - **Graph Steps & Node Visits**: `--max-steps 500 --max-node-visits 50`.
 - **State Resumption**: `--resume <run_id>` picks a run back up where it
