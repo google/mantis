@@ -760,6 +760,12 @@ def extract_canonical_cwe(cwe_val: str = "", title: str = "", description: str =
     """Extracts a normalized canonical CWE identifier from finding metadata, title, or description."""
     norm = normalize_cwe(cwe_val)
     if norm:
+        # A label such as "SQL Injection" must land on the same id as "CWE-89",
+        # or one flaw gets two signatures. Only the label itself is matched.
+        if not norm.startswith("CWE-"):
+            for pattern, cwe_id in CWE_KEYWORDS:
+                if re.search(pattern, norm.lower()):
+                    return cwe_id
         return norm
     combined = f"{cwe_val} {title} {description}".lower()
 
