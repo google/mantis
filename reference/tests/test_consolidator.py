@@ -376,5 +376,32 @@ class AcceptedRiskTest(unittest.TestCase):
         self.assertEqual(after[accepted], "accepted_risk")
 
 
+class TextFallbackFenceTest(unittest.TestCase):
+    def test_json_is_read_from_a_fence_with_or_without_the_tag(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from pydantic import BaseModel
+
+        import core.consolidator as consolidator
+
+        class Answer(BaseModel):
+            note: str
+
+        for reply in ('```json\n{"note": "a"}\n```', '```\n{"note": "a"}\n```', 'Here:\n```JSON\n{"note": "a"}\n```', '{"note": "a"}'):
+            class FakeLlm:
+                def __init__(self, **kwargs):
+                    pass
+
+                async def generate_content_async(self, req, _reply=reply):
+                    part = SimpleNamespace(thought=False, function_call=None, text=_reply)
+                    yield SimpleNamespace(content=SimpleNamespace(parts=[part]), usage_metadata=None)
+
+            with mock.patch("core.config.ResilientLiteLlm", FakeLlm):
+                got = asyncio.run(consolidator._run_structured_one_shot("p", "s", Answer, {}))
+            self.assertEqual(got.note, "a", reply)
+
+
 if __name__ == "__main__":
     unittest.main()

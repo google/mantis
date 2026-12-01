@@ -416,8 +416,10 @@ async def _run_structured_one_shot(
     if structured is not None:
         return schema_cls.model_validate(structured)
     cleaned = resp_text.strip()
-    if "```" in cleaned:
-        cleaned = cleaned.split("```json")[-1].split("```")[0].strip()
+    # A fenced block may or may not carry the "json" tag.
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, re.DOTALL | re.IGNORECASE)
+    if fenced:
+        cleaned = fenced.group(1)
     return schema_cls.model_validate_json(cleaned)
 
 
