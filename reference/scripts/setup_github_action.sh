@@ -101,7 +101,8 @@ REVIEWER_TEAMS=()
 REVIEWER_USERS=()
 
 usage() {
-    sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//'
+    # The comment block under the license header, however long it grows.
+    awk '/^# Sets up /{p=1} p && !/^#/{exit} p{sub(/^# ?/, ""); print}' "$0"
 }
 
 die() {
