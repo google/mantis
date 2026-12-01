@@ -2411,12 +2411,14 @@ def git_blob_identities(repo_root: str, commit: str, rel_paths: Iterable[str]) -
         header = data[pos:nl].decode("utf-8", errors="replace")
         pos = nl + 1
         fields = header.split()
-        if len(fields) == 3 and fields[1] == "blob":
+        if len(fields) == 3 and fields[2].isdigit():
             size = int(fields[2])
-            blob = data[pos:pos + size]
+            if fields[1] == "blob":
+                blob = data[pos:pos + size]
+                out[rel] = (hashlib.sha256(blob).hexdigest()[:CONTENT_HASH_CHARS], size, None)
+            # Any object has a body to step over, a tree included.
             pos += size + 1  # the trailing newline git adds after each object
-            out[rel] = (hashlib.sha256(blob).hexdigest()[:CONTENT_HASH_CHARS], size, None)
-        # "<spec> missing" (or a non-blob): absent at this commit; nothing to skip
+        # "<spec> missing": absent at this commit; no body follows
     return out
 
 

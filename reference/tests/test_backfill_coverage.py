@@ -158,5 +158,21 @@ class BackfillTest(unittest.TestCase):
         self.assertIn("already has content rows", proc.stdout)
 
 
+class BlobIdentitiesTest(unittest.TestCase):
+    def test_a_directory_in_the_list_does_not_lose_the_files_after_it(self):
+        from core.cost import git_blob_identities
+
+        repo = os.path.realpath(tempfile.mkdtemp(prefix="mantis_blob_ids_"))
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        Path(repo, "pkg").mkdir()
+        Path(repo, "pkg", "a.py").write_text("a = 1\n")
+        Path(repo, "z.py").write_text("z = 1\n")
+        _git(repo, "init", "-q")
+        _git(repo, "add", ".")
+        _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c")
+        got = git_blob_identities(repo, "HEAD", ["pkg", "z.py", "gone.py", "pkg/a.py"])
+        self.assertEqual(sorted(got), ["pkg/a.py", "z.py"])
+
+
 if __name__ == "__main__":
     unittest.main()
