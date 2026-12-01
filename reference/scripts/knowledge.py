@@ -159,19 +159,23 @@ def main(argv=None) -> int:
     )
     args = p.parse_args(argv)
 
+    # Anchor relative --db paths to the Mantis install directory, as database.py
+    # does, so every subcommand checks the same file it then opens and never
+    # prefers an untrusted `knowledge.db` in the current working directory.
+    from core.paths import resolve_db_path
+
+    try:
+        args.db = resolve_db_path(str(args.db or ""))
+    except (PermissionError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     if args.cmd == "report":
         import sqlite3
         from core.database import distinct_run_target_roots
-        from core.paths import resolve_db_path, validate_data_path
+        from core.paths import validate_data_path
 
-        # Anchor relative --db paths strictly to the Mantis install directory
-        # via resolve_db_path (matching `regressions` and `database.py`), never
-        # preferring an untrusted `knowledge.db` sitting in the current working directory.
-        try:
-            resolved_db = resolve_db_path(str(args.db or ""))
-        except (PermissionError, ValueError, OSError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
+        resolved_db = args.db
         if not os.path.exists(resolved_db):
             print(f"error: no database at {args.db}", file=sys.stderr)
             return 2
