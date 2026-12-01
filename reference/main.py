@@ -73,6 +73,7 @@ from core.config import (
 from core.config import configure_llm_streaming, llm_streaming_enabled
 from core.compactor import MantisEventsSummarizer
 from core.llm_gateway import strip_terminal_control
+from core.otel_export import install_trace_export, run_config_telemetry
 
 APP_NAME = "mantis_graph"
 USER_ID = "user1"
@@ -968,6 +969,9 @@ async def _drive_campaign(
     run_cfg = RunConfig(
         max_llm_calls=max_calls,
         streaming_mode=StreamingMode.SSE if llm_streaming_enabled() else StreamingMode.NONE,
+        # None unless OTLP trace export is on; then it keeps prompts, which
+        # hold target code, out of the exported spans (core/otel_export.py).
+        telemetry=run_config_telemetry(),
     )
 
     try:
@@ -5688,6 +5692,10 @@ async def pipeline(
     )
     _SPEND_REPORT["sessions_db_path"] = sessions_db_path
     session_service = _PatientSqliteSessionService(db_path=sessions_db_path)
+    # ADK's spans are discarded unless a provider is installed, and only
+    # `adk web` installs one. Inert unless an OTEL_EXPORTER_OTLP_* endpoint is
+    # set; the --parallel workers below share this process-wide provider.
+    install_trace_export(run_id)
     runner = Runner(
         app=run_app,
         session_service=session_service

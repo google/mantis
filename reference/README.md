@@ -837,6 +837,64 @@ data loss before anything is written. A document that fails is **not written at
 all**: a file whose consumer rejects it or shows nothing is not a partial
 success, and writing it would let the run report success anyway.
 
+## Output: OpenTelemetry traces
+
+ADK opens a span for every agent run, model call and tool call, but Mantis
+builds its own runner and nothing installs a tracer provider, so by default
+those spans are discarded inside the process. Pointing Mantis at an
+[OTLP](https://opentelemetry.io/docs/specs/otlp/) collector through the standard
+OpenTelemetry variables sends them there instead:
+
+```bash
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:4318/v1/traces
+./run.sh path/to/code
+```
+
+With neither `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` nor
+`OTEL_EXPORTER_OTLP_ENDPOINT` set, nothing is installed, nothing leaves the
+host, and the run is unchanged. The exporter
+(`opentelemetry-exporter-otlp-proto-http`) ships in `requirements.txt`. The
+generic `OTEL_EXPORTER_OTLP_ENDPOINT` also sends ADK's metrics and log records;
+the traces-only variable sends spans alone. `OTEL_EXPORTER_OTLP_HEADERS`,
+`OTEL_EXPORTER_OTLP_TIMEOUT` and the other standard exporter settings apply as
+usual.
+
+- **No message content by default.** Mantis prompts carry target source code,
+  candidate findings and sometimes secrets. ADK's default span schema leaves
+  prompts, responses and tool arguments and results out, but its legacy schema
+  (`ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN=1`) writes them onto its spans unless
+  told otherwise. While export is on, every campaign asks ADK to leave content
+  out under either schema. To export it anyway, opt in explicitly with
+  `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` (for example `SPAN_ONLY`)
+  for the default schema, or `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=true` for the
+  legacy one. `ADK_TELEMETRY_IGNORE_RUN_CONFIG` makes ADK ignore Mantis's
+  request; under the legacy schema the run warns when it is set, and
+  `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` keeps content out regardless.
+- **Resource.** `service.name` defaults to `mantis`, and `mantis.run_id` carries
+  the run ID so traces line up with the `--spend-report` JSON and the
+  `campaign_spend` rows. `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` take
+  precedence. If a tracer provider is already installed when the run starts
+  (`opentelemetry-instrument`, a wrapper script), Mantis leaves it in place
+  rather than installing its own; with an endpoint set, content is still kept
+  out of ADK's spans.
+- **Exit.** Spans are batched and flushed once the run ends, after the spend
+  report is written, whether it finished, failed, ran out of budget or was
+  interrupted. The flush waits at most five seconds, so an unreachable collector
+  cannot hold up exit; spans still queued then are dropped with a warning.
+
+> [!NOTE] Spans are for following a run, not for accounting. The spend report
+> and `campaign_spend` remain the record of token spend: ADK 2.14 sets
+> `gen_ai.usage.output_tokens` to candidates plus thoughts, which counts
+> reasoning tokens twice on the LiteLLM path
+> ([google/adk-python#7975](https://github.com/google/adk-python/issues/7975);
+> the fix, [#7976](https://github.com/google/adk-python/pull/7976), is still
+> open).
+
+Not every model call has a span yet. The planner (`core/planner.py`), the
+consolidator (`core/consolidator.py`), and the stage handoff and finding
+calibration in `core/graph_loader.py` call the model directly rather than
+through an agent turn, so they produce no LLM span of their own.
+
 ## Core Pipeline Stages
 
 The pipeline in `workflow.json` orchestrates 15 canonical stages across the

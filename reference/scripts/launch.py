@@ -1121,6 +1121,10 @@ def main() -> int:
             except (ValueError, OSError):
                 pass
         write_spend_report(args.spend_report, exit_code)
+        # After the spend report, so a slow or unreachable collector can never
+        # delay the number a budget driver is waiting for.
+        from core.otel_export import shutdown_trace_export
+        shutdown_trace_export()
     return exit_code
 
 
