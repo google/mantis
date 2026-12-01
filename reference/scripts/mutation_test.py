@@ -78,7 +78,7 @@ MUTANTS = {
     ],
     "revert_staging_vcs_and_hardlink": [
         ("core/environments/staging.py",
-         "                if file in PROTECTED_VCS_DIRS:\n                    continue\n",
+         "                if file.lower() in PROTECTED_VCS_DIRS:\n                    continue\n",
          ""),
         ("core/environments/staging.py",
          "                if st.st_nlink > 1:\n                    continue\n",
