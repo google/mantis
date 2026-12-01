@@ -554,5 +554,98 @@ class MicrosandboxHardeningTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(caps["recommended_sandbox"], "static-only")
 
 
+class TestInstallAndMsbExecutionPolicyDetection(unittest.TestCase):
+    """Verifies install.sh and MicrosandboxEnvironment clearly diagnose OS-blocked msb binaries."""
+
+    def _run_install_sandbox_block(self, msb_script: str) -> tuple[int, str, str, list[str]]:
+        """Runs install.sh in a temporary copy with stub python/pip/msb (never runs real msb)."""
+        import subprocess
+        import tempfile
+
+        install_src = _REF_ROOT / "install.sh"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ref = root / "reference"
+            ref.mkdir()
+            (ref / "install.sh").write_text(install_src.read_text(encoding="utf-8"), encoding="utf-8")
+            (ref / "install.sh").chmod(0o755)
+            (ref / "requirements.txt").write_text("", encoding="utf-8")
+
+            log_file = root / "msb_calls.log"
+            bin_dir = ref / ".venv" / "bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "activate").write_text(f'PATH="{bin_dir}:$PATH"\nexport PATH\n', encoding="utf-8")
+            (bin_dir / "pip").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (bin_dir / "pip").chmod(0o755)
+            (bin_dir / "python").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            (bin_dir / "python").chmod(0o755)
+            (bin_dir / "msb").write_text(
+                f"#!/bin/sh\necho \"$*\" >> {log_file}\n{msb_script}\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "msb").chmod(0o755)
+
+            fake_py = root / "fake_python.sh"
+            fake_py.write_text(
+                "#!/bin/sh\n"
+                "case \"$1\" in\n"
+                "  -c) exit 0 ;;\n"
+                "  -m) exit 0 ;;\n"
+                "  *) exit 0 ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            fake_py.chmod(0o755)
+
+            # Empty PATH except standard POSIX utils so no host docker/podman interferes
+            proc = subprocess.run(
+                ["/bin/sh", str(ref / "install.sh")],
+                env={"PATH": "/usr/bin:/bin", "PYTHON": str(fake_py)},
+                capture_output=True,
+                text=True,
+            )
+            calls = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+            return proc.returncode, proc.stdout, proc.stderr, calls
+
+    def test_install_sh_detects_sigkill_137_without_mirror_retries_or_network_blame(self):
+        rc, out, err, calls = self._run_install_sandbox_block("exit 137")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(calls, ["image list"], "Must stop after first blocked msb probe without pulling mirrors")
+        self.assertIn("blocked or killed by the OS (exit 137)", err)
+        self.assertIn("NOT a network or registry error", err)
+        self.assertNotIn("fix network/registry access", out + err)
+
+    def test_install_sh_detects_permission_error_from_execv_wrapper(self):
+        rc, out, err, calls = self._run_install_sandbox_block(
+            "echo 'PermissionError: [Errno 1] Operation not permitted' >&2\nexit 1"
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(calls, ["image list"])
+        self.assertIn("blocked or killed by the OS", err)
+        self.assertNotIn("fix network/registry access", out + err)
+
+    def test_install_sh_still_retries_mirrors_on_genuine_pull_failure(self):
+        rc, out, err, calls = self._run_install_sandbox_block(
+            'if [ "$1" = "image" ] && [ "$2" = "list" ]; then exit 0; fi\nexit 1'
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(calls), 3)  # image list + 2 mirror pulls
+        self.assertIn("fix network/registry access", out)
+        self.assertNotIn("blocked or killed by the OS", err)
+
+    def test_microsandbox_env_formats_os_execution_policy_errors(self):
+        from core.environments.microsandbox_env import _format_msb_execution_error
+
+        msg_perm = _format_msb_execution_error(PermissionError(1, "Operation not permitted"))
+        self.assertIsNotNone(msg_perm)
+        self.assertIn("blocked or killed by the host OS", msg_perm)
+
+        msg_kill = _format_msb_execution_error(RuntimeError("subprocess exited with status 137 (Killed: 9)"))
+        self.assertIsNotNone(msg_kill)
+        self.assertIn("--sandbox gce", msg_kill)
+
+        self.assertIsNone(_format_msb_execution_error(RuntimeError("connection timed out")))
+
+
 if __name__ == "__main__":
     unittest.main()
