@@ -4454,6 +4454,7 @@ def create_calibrator_node(
     """Creates a deterministic per-finding calibration loop node with structured output schemas."""
     async def _calibrate(ctx: Context, node_input: Any = None):
         from core.database import (
+            CLOSED_STATUSES,
             read_findings,
             update_finding_calibration,
             record_calibration,
@@ -4505,7 +4506,9 @@ def create_calibrator_node(
         candidates = []
         for f in findings:
             stat = str(f.get("status") or "").lower()
-            if stat in ("false_positive", "non_viable", "duplicate_merged"):
+            # Closed findings (dismissed, merged, mitigated, accepted) are not live
+            # claims; scoring them again spends a model call on a settled verdict.
+            if stat in CLOSED_STATUSES:
                 continue
             if str(f.get("production_viability") or "").upper() == "NON_VIABLE":
                 continue
