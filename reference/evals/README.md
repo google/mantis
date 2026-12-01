@@ -154,8 +154,9 @@ python3 evals/research_targets/gen.py --list holdout    # 9000-9099 (needs --all
   scaffold). Every seed's answer key, and with it `ground_truth_version`,
   changes, so results from earlier versions are not comparable. A sweep
   directory keeps the targets it first generated and refuses to continue if they
-  change under it, so measure a new version, baselines included, in a new
-  `--out` directory.
+  change under it, and `evals/evolve` with `--eval-seeds` refuses an `--out`
+  directory whose cached targets the generator no longer writes, so measure a
+  new version, baselines included, in a new `--out` directory.
 
 ### Sweeps and the change gate (`sweep.py`, `compare.py`)
 
