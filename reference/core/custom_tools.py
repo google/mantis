@@ -231,6 +231,13 @@ def _build_declarative(name: str, cfg: Dict[str, Any]) -> Callable[..., str]:
                 return "ERROR: query failed: knowledge database not found"
             conn = _connect(db, readonly=True)
             try:
+                # The text check at load time is crude (a comma join slips past
+                # it), so SQLite itself refuses a read outside the allow-list.
+                conn.set_authorizer(
+                    lambda action, table, *_: sqlite3.SQLITE_DENY
+                    if action == sqlite3.SQLITE_READ and table not in _QUERYABLE_TABLES
+                    else sqlite3.SQLITE_OK
+                )
                 cur = conn.execute(query, tuple(params))
                 rows = cur.fetchmany(limit)
                 cols = [d[0] for d in (cur.description or [])]
