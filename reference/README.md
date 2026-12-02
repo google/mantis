@@ -232,7 +232,7 @@ Before any campaign runs, Mantis states what the token budget covers:
 
 ```
 📋 Work plan — file-by-file: 462,079 campaign(s), up to 2000 LLM call(s) each.
-   Budget covers ~340 of 462,079 campaign(s) (0.1%) at ~25,000 tokens each
+   Budget covers ~17 of 462,079 campaign(s) (0.0%) at ~500,000 tokens each
    (estimated, no observed runs yet). The run pauses there and resumes with --resume.
 ```
 
