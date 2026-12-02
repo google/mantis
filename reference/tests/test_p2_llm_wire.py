@@ -833,5 +833,19 @@ class P2LlmWireRegressionTest(unittest.TestCase):
         self.assertEqual(captured[0]["cc_pts"], [])
 
 
+class PgpPrivateKeyScrubTest(unittest.TestCase):
+    def test_a_pgp_private_key_block_is_redacted(self):
+        # Built in pieces so the fixture does not look like a real key to a scanner.
+        label = "PGP " + "PRIVATE " + "KEY BLOCK"
+        armored = f"-----BEGIN {label}-----\nlQdGBGXyz0123456789abcdef\n-----END {label}-----"
+        out = SecretScrubber.scrub(f"before\n{armored}\nafter")
+        self.assertNotIn("lQdGBGXyz", out)
+        self.assertIn("before", out)
+        self.assertIn("after", out)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", out)
+        self.assertEqual(SecretScrubber.scrub("-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n-----END PGP PUBLIC KEY BLOCK-----"),
+                         "-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n-----END PGP PUBLIC KEY BLOCK-----")
+
+
 if __name__ == "__main__":
     unittest.main()
