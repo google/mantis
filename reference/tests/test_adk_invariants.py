@@ -631,6 +631,32 @@ class TestADKInvariants(unittest.IsolatedAsyncioTestCase):
         finally:
             current_run_context.reset(tok)
 
+    async def test_get_git_diff_hides_credential_files_under_a_given_path(self):
+        import subprocess
+
+        repo = Path(tempfile.mkdtemp(prefix="mantis_diff_creds_"))
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        (repo / "cfg").mkdir()
+        (repo / "app.py").write_text("v = 1\n")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+        subprocess.run([*git, "add", "."], cwd=str(repo), check=True)
+        subprocess.run([*git, "commit", "-qm", "one"], cwd=str(repo), check=True)
+        (repo / "app.py").write_text("v = 2\n")
+        (repo / ".env").write_text("TOKEN=top-secret-root\n")
+        (repo / "cfg" / ".env").write_text("TOKEN=top-secret-nested\n")
+        subprocess.run([*git, "add", "."], cwd=str(repo), check=True)
+        subprocess.run([*git, "commit", "-qm", "two"], cwd=str(repo), check=True)
+
+        tok = current_run_context.set(RunContext(jail_dir=str(repo), db_path=self.db_path, run_id="git-creds"))
+        try:
+            for path in ("", ".", "cfg"):
+                out = await get_git_diff(path=path)
+                self.assertNotIn("top-secret", out, path)
+            self.assertIn("app.py", await get_git_diff(path="."))
+        finally:
+            current_run_context.reset(tok)
+
     async def test_git_read_tools_neutralize_external_diff_and_textconv(self):
         """INV-4: get_git_diff and get_git_log neutralize diff.external and textconv in untrusted repos."""
         import subprocess
