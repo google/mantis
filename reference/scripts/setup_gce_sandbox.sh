@@ -106,7 +106,12 @@ else
         --project="${PROJECT_ID}" \
         --networks="${VPC_NAME}" \
         --description="Block public recursive DNS queries on link-local resolver"
+fi
 
+# Checked on its own: a run that failed between the two creates leaves a policy
+# without the rule, and the next run has to add it.
+if ! gcloud dns response-policies rules describe block-all-domains \
+    --project="${PROJECT_ID}" --response-policy="${DNS_POLICY_NAME}" >/dev/null 2>&1; then
     gcloud dns response-policies rules create block-all-domains \
         --project="${PROJECT_ID}" \
         --response-policy="${DNS_POLICY_NAME}" \
