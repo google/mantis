@@ -80,6 +80,9 @@ warn_msb_blocked() {
 is_msb_blocked_err() {
     _err_rc="$1"
     _err_text="$2"
+    if [ "${_err_rc:-0}" -eq 0 ]; then
+        return 1
+    fi
     if [ "$_err_rc" -eq 137 ] || [ "$_err_rc" -eq 126 ]; then
         return 0
     fi
@@ -93,19 +96,37 @@ is_msb_blocked_err() {
 
 build_image() {
     _msb_tool="$1"
-    _msb_tar="$(mktemp -t mantis-sandbox-XXXXXX.tar)"
-    _msb_status=0
+    _msb_tmp="${TMPDIR:-/tmp}"
+    _msb_tar="$(mktemp "${_msb_tmp%/}/mantis-sandbox.XXXXXX")"
+    _builder_rc=0
+    MSB_LOAD_RC=0
+    MSB_LOAD_BLOCKED=0
     {
         "$_msb_tool" build -t "$TAG" ./sandbox &&
         case "$_msb_tool" in
             buildah) buildah push "$TAG" "oci-archive:$_msb_tar" ;;
             podman)  podman save --format oci-archive -o "$_msb_tar" "$TAG" ;;
             docker)  docker save -o "$_msb_tar" "$TAG" ;;
-        esac &&
-        "$MSB_BIN" image load -i "$_msb_tar" -t "$TAG"
-    } || _msb_status=$?
+        esac
+    } || _builder_rc=$?
+    if [ "$_builder_rc" -ne 0 ]; then
+        rm -f "$_msb_tar"
+        return "$_builder_rc"
+    fi
+    _load_out=""
+    _load_out="$("$MSB_BIN" image load -i "$_msb_tar" -t "$TAG" 2>&1)" || MSB_LOAD_RC=$?
     rm -f "$_msb_tar"
-    return "$_msb_status"
+    if [ -n "$_load_out" ]; then
+        if [ "$MSB_LOAD_RC" -eq 0 ]; then
+            printf '%s\n' "$_load_out"
+        else
+            printf '%s\n' "$_load_out" >&2
+        fi
+    fi
+    if [ "$MSB_LOAD_RC" -ne 0 ] && is_msb_blocked_err "$MSB_LOAD_RC" "$_load_out"; then
+        MSB_LOAD_BLOCKED=1
+    fi
+    return "$MSB_LOAD_RC"
 }
 
 MSB_LIST_OUT=""
@@ -120,6 +141,11 @@ if is_msb_blocked_err "$MSB_LIST_RC" "$MSB_LIST_OUT"; then
     warn_msb_blocked "$MSB_LIST_RC"
 elif [ "$MSB_LIST_RC" -ne 0 ]; then
     echo "WARNING: microsandbox CLI ('$MSB_BIN') failed to start (exit $MSB_LIST_RC); skipping local sandbox image setup." >&2
+    if [ -n "$MSB_LIST_OUT" ]; then
+        printf '%s\n' "$MSB_LIST_OUT" | head -n 3 | while IFS= read -r _msb_line; do
+            echo "         $_msb_line" >&2
+        done
+    fi
     echo "         Dynamic reproduction with microsandbox is unavailable until '$MSB_BIN' runs cleanly." >&2
     echo "         Use --sandbox gvisor, --sandbox gce, or --sandbox static-only instead." >&2
 elif printf '%s\n' "$MSB_LIST_OUT" | grep -q "mantis-sandbox"; then
@@ -133,13 +159,15 @@ else
             HAS_BUILDER=1
             echo "Attempting to build sandbox image with $t..."
             _build_rc=0
+            MSB_LOAD_RC=0
+            MSB_LOAD_BLOCKED=0
             build_image "$t" || _build_rc=$?
             if [ "$_build_rc" -eq 0 ]; then
                 BUILD_SUCCESS=1
                 echo "Successfully built and loaded '$TAG' with $t."
                 break
-            elif [ "$_build_rc" -eq 137 ] || [ "$_build_rc" -eq 126 ]; then
-                warn_msb_blocked "$_build_rc"
+            elif [ "$MSB_LOAD_BLOCKED" -eq 1 ]; then
+                warn_msb_blocked "$MSB_LOAD_RC"
                 MSB_BLOCKED=1
                 break
             else

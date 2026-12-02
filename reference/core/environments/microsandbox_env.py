@@ -42,7 +42,8 @@ _MAX_FALLBACK_WRITE_BYTES = 65536
 
 
 _MSB_BLOCKED_RE = re.compile(
-    r"(?:killed:\s*9|sigkill|signal\s+9|exit(?:\s+code|\s+status)?[\s:=]+(?:137|126|-9)\b|"
+    r"(?:killed:\s*9|sigkill|\bsignal[:\s]+9\b|"
+    r"(?:exited\s+with|exit)(?:\s+code|\s+status)?[\s:=]+(?:137|126|-9)\b|"
     r"operation not permitted|permission denied|code signature|not permitted to execute)",
     re.IGNORECASE,
 )
