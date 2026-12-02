@@ -893,8 +893,13 @@ class RemoteTargetEnvironment(BaseEnvironment):
                         and not res.stderr_overflowed
                         and subprocess.run is _STDLIB_SUBPROCESS_RUN
                     )
-                    or self._is_remote_transport_failure(
-                        self.transport, res.returncode, stderr_formatted
+                    # Once the ack is back the command ran, so its own stderr is not
+                    # transport output; only ssh can still drop the link mid-run.
+                    or (
+                        (not ack_seen or self.transport == "ssh")
+                        and self._is_remote_transport_failure(
+                            self.transport, res.returncode, stderr_formatted
+                        )
                     )
                 )
                 if transport_failed:

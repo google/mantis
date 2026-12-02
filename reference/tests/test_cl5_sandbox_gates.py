@@ -1493,5 +1493,23 @@ class TestGceOnlyOptions(unittest.TestCase):
         self.assertIsInstance(env, GvisorEnvironment)
 
 
+class RemoteGuestStderrTest(unittest.IsolatedAsyncioTestCase):
+    async def test_guest_stderr_is_not_a_transport_failure_once_the_command_ran(self):
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            os.makedirs(os.path.join(tmp, "tgt"))
+            os.makedirs(os.path.join(tmp, "guest"))
+            env = RemoteTargetEnvironment(
+                target_path=os.path.join(tmp, "tgt"), transport="exec", exec_argv=["sh", "-c"],
+                workdir=os.path.join(tmp, "guest"), timeout_seconds=20)
+            ran = await env.execute("echo 'poc: backend pod returned 403, exploit blocked' >&2; exit 1")
+            await env.close()
+        self.assertNotIn("SANDBOX-ERROR", ran.stderr)
+        self.assertIn("exploit blocked", ran.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
