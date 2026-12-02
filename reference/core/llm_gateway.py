@@ -61,10 +61,10 @@ class SecretScrubber:
     """Deterministic linear-time secret scrubber to prevent credential leakage."""
 
     _PEM_BEGIN_RE: Pattern[str] = re.compile(
-        r"-----BEGIN (?:[A-Z0-9_-]{1,32}[ \t]{1,16})?PRIVATE KEY-----"
+        r"-----BEGIN (?:[A-Z0-9_-]{1,32}[ \t]{1,16})?PRIVATE KEY(?: BLOCK)?-----"
     )
     _PEM_END_RE: Pattern[str] = re.compile(
-        r"-----END (?:[A-Z0-9_-]{1,32}[ \t]{1,16})?PRIVATE KEY-----"
+        r"-----END (?:[A-Z0-9_-]{1,32}[ \t]{1,16})?PRIVATE KEY(?: BLOCK)?-----"
     )
 
     PATTERNS: List[Tuple[Pattern[str], str]] = [
@@ -126,7 +126,7 @@ class SecretScrubber:
     @classmethod
     def _scrub_pem_private_keys(cls, text: str) -> str:
         """Redacts PEM private key blocks in a single linear pass without backtracking."""
-        if "PRIVATE KEY-----" not in text or "-----BEGIN " not in text:
+        if "PRIVATE KEY" not in text or "-----BEGIN " not in text:
             return text
         out: List[str] = []
         pos = 0

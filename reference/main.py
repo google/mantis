@@ -6348,6 +6348,9 @@ async def pipeline(
                             # What the RUN has spent, not this campaign: the
                             # revision is sizing the remaining shared budget.
                             spent_tokens=run_budget.accumulated_tokens,
+                            # Charged to the run, like the initial plan: this
+                            # campaign's spend row is already recorded.
+                            budget_controller=run_budget,
                             db_path=db_path,
                             scan_mode=scan_mode,
                             # Same steering as the initial plan: a revision
