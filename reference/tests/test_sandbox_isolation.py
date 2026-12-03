@@ -824,6 +824,24 @@ class DotDotNamedPathsTest(unittest.TestCase):
         self.assertEqual(found, ["..lib/a.py", "ok.py"])
         self.assertEqual(staged, ["..lib/a.py", "ok.py"])
 
+    def test_a_windows_style_parent_escape_is_still_refused(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        import main as mantis_main
+        from core.database import canonical_filepath
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(os.path.realpath(tmp))
+            target = repo / "..lib" / "a.py"
+            target.parent.mkdir()
+            target.write_text("x = 1\n")
+            self.assertTrue(mantis_main._is_safe_discovered_file(target, repo, repo))
+            with mock.patch("main.os.path.relpath", return_value="..\\outside\\a.py"):
+                self.assertFalse(mantis_main._is_safe_discovered_file(target, repo, repo))
+            self.assertEqual(canonical_filepath(str(target), str(repo)), "..lib/a.py")
+
 
 if __name__ == "__main__":
     unittest.main()

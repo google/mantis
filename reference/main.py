@@ -1326,7 +1326,8 @@ def _is_safe_discovered_file(path: Path, target: Path, target_real: Path, db_pat
         rel = os.path.relpath(str(path), str(target))
     except ValueError:
         return False
-    if rel in ("", ".", "..") or rel.startswith("../"):
+    esc = rel.replace("\\", "/")  # a parent escape starts with "..\\" on Windows
+    if esc in ("", ".", "..") or esc.startswith("../"):
         return False
     parts = Path(rel).parts
     if any(part in ("..", "") or part.lower() in PROTECTED_VCS_DIRS for part in parts):
@@ -1427,7 +1428,8 @@ def _find_enclosing_git_root(target: Path, target_real: Path, path_root: Optiona
         git_entry = anc / ".git"
         if git_entry.exists() and not git_entry.is_symlink():
             rel_sub = os.path.relpath(str(target_real), str(anc))
-            if rel_sub != ".." and not rel_sub.startswith("../"):
+            esc_sub = rel_sub.replace("\\", "/")
+            if esc_sub != ".." and not esc_sub.startswith("../"):
                 curr = anc
                 has_symlink = False
                 for part in Path(rel_sub).parts:
@@ -1519,7 +1521,8 @@ def discover_files(
                                 rel_to_target = os.path.relpath(str(abs_entry), str(target_real))
                             except ValueError:
                                 continue
-                        if rel_to_target in ("", ".", "..") or rel_to_target.startswith("../"):
+                        esc_target = rel_to_target.replace("\\", "/")
+                        if esc_target in ("", ".", "..") or esc_target.startswith("../"):
                             if rel_to_target in ("", ".") and abs_entry.is_dir() and not abs_entry.is_symlink():
                                 collected.extend(_walk_safe_files(target, target, target_real, db_path=db_path))
                             continue
