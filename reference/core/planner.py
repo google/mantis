@@ -1932,6 +1932,16 @@ def summarize_campaign_plan(plan: Dict[str, Any]) -> str:
     return "LLM campaign plan: " + "; ".join(parts) + "."
 
 
+def diff_campaign_queues(old: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> Tuple[int, int, int]:
+    """`(kept, added, dropped)` between two campaign queues, matching groups by their targets."""
+    def _key(group: Dict[str, Any]) -> Tuple[str, ...]:
+        return tuple(str(t) for t in (group.get("targets") or []))
+
+    old_keys = {_key(g) for g in old}
+    new_keys = {_key(g) for g in new}
+    return len(old_keys & new_keys), len(new_keys - old_keys), len(old_keys - new_keys)
+
+
 def summarize_replan(plan: Dict[str, Any], kept: int, added: int, dropped: int) -> str:
     """One operator-facing line for a mid-run replan. No LLM-authored bytes.
 
