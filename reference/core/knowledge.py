@@ -278,6 +278,18 @@ def _export_runs(
     ]
 
 
+def _keeps_over_later(kept: Dict[str, Any], later: Dict[str, Any]) -> bool:
+    """True when `kept` stays the export's row for its lineage over a later row.
+
+    Only machine-verified rows (dynamic_confirmed, reproduced, patch_verified) are
+    held back; for every other status the latest row wins.
+    """
+    from core.database import finding_assurance_rank
+
+    kept_rank = finding_assurance_rank(kept.get("status"))
+    return kept_rank >= 4 and kept_rank > finding_assurance_rank(later.get("status"))
+
+
 def _export_findings(
     conn: sqlite3.Connection,
     repo_root: Optional[str],
@@ -303,7 +315,12 @@ def _export_findings(
             key = ("signature", str(r["signature"]))
         else:
             key = ("loc", f"{r.get('filepath')}|{r.get('title')}|{r.get('line_numbers')}")
-        latest[key] = row  # later rows win: ORDER BY id ASC
+        kept = latest.get(key)
+        # Later rows win, except that a dismissal or weaker report never replaces a
+        # machine-verified row, as in the posture report (INV-5).
+        if kept is not None and _keeps_over_later(dict(kept), r):
+            continue
+        latest[key] = row  # ORDER BY id ASC
     out: List[Dict[str, Any]] = []
     for row in latest.values():
         r = dict(row)
