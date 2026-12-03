@@ -435,6 +435,37 @@ class ChangedFilesOverrideTest(_Repo):
         self.assertEqual((targets, resolved), ([], "changed"))
         self.assertTrue(scope["nothing_changed"])
 
+    def test_a_prior_poc_whose_launcher_failed_is_not_called_fixed(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        import main
+        from core.context import RunContext
+        from core.database import read_findings, read_regression_checks, record_artifact, write_findings
+
+        write_findings(self.db, self.repo, [{"title": "t", "severity": "HIGH", "status": "dynamic_confirmed",
+                                             "description": "d", "line_numbers": [1], "filepath": "pkg/c.py"}],
+                       run_id=RUN)
+        prior = read_findings(self.db, run_id=RUN)
+        record_artifact(self.db, RUN, "poc", f"workspace/repro_{prior[0]['id']}.py", "print('x')\n")
+
+        class FakeGuest:
+            async def write_file(self, path, content):
+                pass
+
+            async def read_file(self, path):
+                raise FileNotFoundError(path)
+
+            async def execute(self, command, **kwargs):
+                # stdout without a trailing newline, then the shell failing to start the harness.
+                return SimpleNamespace(stdout='{"status": "ok"}', stderr="sh: 1: ./harness: not found\n",
+                                       exit_code=1, timed_out=False)
+
+        ctx = RunContext(jail_dir=self.repo, db_path=self.db, target_file=self.repo, run_id="r2", sandbox=FakeGuest())
+        asyncio.run(main._rerun_prior_pocs(ctx, self.db, "r2", prior, changed_paths={"pkg/c.py"}))
+        outcomes = [c["outcome"] for c in read_regression_checks(self.db, run_id="r2")]
+        self.assertEqual(outcomes, ["inconclusive"])
+
     def test_no_prior_poc_is_rerun_in_a_static_sandbox(self):
         import asyncio
 
