@@ -266,6 +266,32 @@ class SingleFileScopeTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("get_function_boundary", out, spelling)
         self.assertEqual({os.path.basename(r) for r in self.reads}, {"main.go"}, "the guest was never asked for another file")
 
+    async def test_a_path_outside_the_workdir_is_judged_too(self):
+        import tools.research_tools as rt
+
+        class RemappingGuest:
+            """Like the real sandboxes: an absolute path outside the workdir is
+            remapped onto the tree, not refused."""
+            is_initialized = True
+            working_dir = Path("/workspace")
+
+            def __init__(s, repo):
+                s.repo = repo
+
+            async def read_file(s, p):
+                p = str(p)
+                rel = os.path.relpath(p, s.repo) if p.startswith(s.repo + os.sep) else os.path.basename(p)
+                return Path(s.repo, rel).read_bytes()
+
+        self.ctx.sandbox = RemappingGuest(self.repo)
+        sibling = os.path.join(self.repo, "internal", "b", "secret.go")
+        for spelling in (sibling, os.path.join(self.repo, "cmd", "a", "helper.go")):
+            out = await rt.read_file(spelling)
+            self.assertNotIn("SECRET-B", out, spelling)
+            self.assertNotIn("helper", out, spelling)
+            self.assertIn("Single-file scans may only read the scanned file", out, spelling)
+        self.assertIn("package main", await rt.read_file(self.target))
+
     async def test_list_files_shows_the_own_directory_only(self):
         import tools.research_tools as rt
 

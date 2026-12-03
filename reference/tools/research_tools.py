@@ -284,9 +284,13 @@ async def read_file(filepath: str, start_line: int = 0, end_line: int = 0) -> st
         guest_abs = posixpath.normpath(requested if requested.startswith("/") else posixpath.join(workdir, requested))
         if guest_abs == workdir or guest_abs.startswith(workdir + "/"):
             guest_rel = posixpath.relpath(guest_abs, workdir)
+        elif guest_abs == real_target.replace(os.sep, "/"):
+            guest_rel = target_rel  # the scanned file under its host spelling
         else:
-            guest_rel = None  # outside the guest workdir: the sandbox refuses it below
-        if guest_rel is not None and guest_rel != target_rel and guest_rel != os.path.basename(real_target):
+            # Outside the guest workdir. The sandboxes do not refuse this: they
+            # remap an absolute path onto the workdir, so it is judged here.
+            guest_rel = guest_abs
+        if guest_rel != target_rel and guest_rel != os.path.basename(real_target):
             # get_function_boundary is not offered: it applies this same rule
             # to the body it reads, so naming it sent the agent from one
             # refusal straight into another.
