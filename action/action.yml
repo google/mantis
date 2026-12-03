@@ -95,8 +95,8 @@ inputs:
   ignore:
     description: >-
       Comma-separated fnmatch patterns of changed files to leave out of both
-      the scan and the gate. "default" means the built-in list of common
-      non-code files (docs, images, lockfiles); an empty string ignores
+      the scan and the gate. "default" means the built-in list of prose
+      and image files (not manifests or lockfiles); an empty string ignores
       nothing.
     required: false
     default: default
