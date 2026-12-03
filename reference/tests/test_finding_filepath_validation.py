@@ -681,5 +681,15 @@ class CodePathLineNumberTest(unittest.TestCase):
         self.assertEqual(lines, {"symbol": [42], "column": [7], "plain": [9]})
 
 
+class FreeTextCweTest(unittest.TestCase):
+    def test_a_cwe_given_as_words_maps_to_the_same_id(self):
+        from core.database import extract_canonical_cwe
+
+        self.assertEqual(extract_canonical_cwe("SQL Injection"), "CWE-89")
+        self.assertEqual(extract_canonical_cwe("Reflected XSS"), "CWE-79")
+        self.assertEqual(extract_canonical_cwe("CWE-22", "sql in the title"), "CWE-22")
+        self.assertEqual(extract_canonical_cwe("Weak Randomness", "sql in the title"), "WEAK RANDOMNESS")
+
+
 if __name__ == "__main__":
     unittest.main()

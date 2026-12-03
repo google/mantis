@@ -3054,7 +3054,9 @@ async def _rerun_prior_pocs(ctx, db_path: str, run_id: str, prior: list[dict],
                 pass
             runner = "sh" if ext == "sh" else "python3"
             res = await sandbox.execute(f"PYTHONPATH=. {runner} {guest_path}")
-            output = f"{getattr(res, 'stdout', '')}{getattr(res, 'stderr', '')}"
+            # The failure detectors are line-anchored: stderr starts on its own line.
+            res_out, res_err = str(getattr(res, "stdout", "") or ""), str(getattr(res, "stderr", "") or "")
+            output = f"{res_out}{chr(10) if res_out and not res_out.endswith(chr(10)) else ''}{res_err}"
             exit_code = int(getattr(res, "exit_code", 1) or 0)
             sentinel_content = ""
             try:
@@ -6348,6 +6350,9 @@ async def pipeline(
                             # What the RUN has spent, not this campaign: the
                             # revision is sizing the remaining shared budget.
                             spent_tokens=run_budget.accumulated_tokens,
+                            # Charged to the run, like the initial plan: this
+                            # campaign's spend row is already recorded.
+                            budget_controller=run_budget,
                             db_path=db_path,
                             scan_mode=scan_mode,
                             # Same steering as the initial plan: a revision

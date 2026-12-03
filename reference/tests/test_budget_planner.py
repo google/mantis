@@ -340,6 +340,18 @@ class TestPauseBannerScopes(unittest.TestCase):
         )
 
 
+class TestResumeCommandRaisesTheBudget(unittest.TestCase):
+    def test_the_resume_command_never_lowers_the_ceiling_that_paused_the_run(self):
+        for seconds, tokens, expected in (
+            (12 * 3600, 10_000_000, "--max-time 24h --token-budget 20M"),
+            (36 * 3600, 50_000_000, "--max-time 72h --token-budget 100M"),
+            (0, 0, "--max-time unlimited --token-budget unlimited"),
+        ):
+            ctrl = BudgetController(
+                config=_quiet_config(max_wall_clock_seconds=seconds, max_tokens=tokens), run_id="r")
+            self.assertIn(expected, ctrl.format_pause_banner(trigger="token_budget"))
+
+
 class TestResumeCommandCarriesOverrides(unittest.TestCase):
     """One-shot CLI overrides are never persisted, so the banner's resume
     command must restate them: a paste that omits --db resumes against the
@@ -1286,6 +1298,94 @@ class TestReplanFailSafes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured["max_tokens"], 400_000)
         self.assertTrue(result["available"])
         self.assertEqual(result["groups"][0]["targets"], [str(self.root / "a.py")])
+
+
+class _UsageOnlyLlm:
+    """Async stub whose one response carries usage and no plan: the call is
+    spent, the revision unusable."""
+
+    def __init__(self, prompt_tokens, output_tokens):
+        self._usage = _pytypes.SimpleNamespace(
+            total_token_count=prompt_tokens + output_tokens,
+            prompt_token_count=prompt_tokens,
+            candidates_token_count=output_tokens,
+            cached_content_token_count=0,
+            thoughts_token_count=0,
+        )
+
+    async def generate_content_async(self, req, stream=False):
+        yield _pytypes.SimpleNamespace(content=None, usage_metadata=self._usage)
+
+
+class TestReplanSpendReachesTheRun(unittest.TestCase):
+    """The mid-run replan is a real model call. Its tokens count against the
+    run's budget and appear in its spend report, as the initial plan's do."""
+
+    def test_pipeline_charges_replan_tokens_to_the_run(self):
+        import asyncio
+        import contextlib
+        import io
+
+        import main as mantis_main
+        from core.database import init_db
+
+        tmp = tempfile.TemporaryDirectory(prefix="mantis_test_replan_spend_")
+        self.addCleanup(tmp.cleanup)
+        root = Path(os.path.realpath(tmp.name))
+        repo = root / "repo"
+        targets = []
+        for name in ("svc_a", "svc_b"):
+            (repo / name).mkdir(parents=True)
+            (repo / name / "app.py").write_text("x = 1\n", encoding="utf-8")
+            targets.append(str(repo / name))
+        db = str(root / "knowledge.db")
+        init_db(db)
+
+        async def _propose(*_args, **_kwargs):
+            return {
+                "available": True,
+                "targets": list(targets),
+                "groups": [{"targets": [t], "hypothesis": "check"} for t in targets],
+            }
+
+        real_replan = planner.replan_campaigns
+        replans = []
+
+        async def _replan(_llm, **kwargs):
+            replans.append(kwargs)
+            return await real_replan(_UsageOnlyLlm(1_000, 234), **kwargs)
+
+        async def _campaign(_runner, _ss, _filepath, _rid, **kwargs):
+            kwargs["budget_controller"].audit_code_reads += 1
+            return False
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "dummy", "MANTIS_LLM_STREAM": "0"}, clear=True), \
+             patch.object(planner, "propose_campaigns", side_effect=_propose), \
+             patch.object(planner, "replan_campaigns", side_effect=_replan), \
+             patch.object(mantis_main, "execute_sub_task", side_effect=_campaign), \
+             contextlib.redirect_stdout(out), \
+             contextlib.redirect_stderr(err):
+            rc = asyncio.run(
+                mantis_main.pipeline(
+                    scan_target=str(repo),
+                    db_override=db,
+                    model_override="openai/gpt-5",
+                    api_base_override="http://127.0.0.1:9",
+                    sandbox_override="static-only",
+                    scan_mode_override="cross-functional",
+                    auto_configure=False,
+                    load_local=False,
+                    assume_yes=True,
+                    focus="authorization checks",
+                    no_memory=True,
+                )
+            )
+        self.assertEqual(rc, 0, out.getvalue() + err.getvalue())
+        self.assertEqual(len(replans), 1, "one replan, between the two campaigns")
+        spend = out.getvalue().split("Spend: ", 1)[-1]
+        self.assertIn("1,000 input tokens", spend)
+        self.assertIn("234 output tokens", spend)
 
 
 class TestSteeringTrustSplit(unittest.IsolatedAsyncioTestCase):

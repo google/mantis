@@ -14,7 +14,9 @@
 
 import asyncio
 import base64
+import errno
 import os
+import re
 import shlex
 import sys
 import uuid
@@ -37,6 +39,34 @@ MAX_OUTPUT = 16000
 #: than any campaign and bounds what a missed close() can cost.
 MAX_GUEST_LIFETIME_SECONDS = 6 * 3600
 _MAX_FALLBACK_WRITE_BYTES = 65536
+
+
+_MSB_BLOCKED_RE = re.compile(
+    r"(?:killed:\s*9|sigkill|\bsignal[:\s]+9\b|"
+    r"(?:exited\s+with|exit)(?:\s+code|\s+status)?[\s:=]+(?:137|126|-9)\b|"
+    r"operation not permitted|permission denied|code signature|not permitted to execute)",
+    re.IGNORECASE,
+)
+
+
+def _format_msb_execution_error(exc: Exception) -> Optional[str]:
+    """Detects OS binary-execution / code-signing blocks on microsandbox helpers."""
+    is_blocked = isinstance(exc, PermissionError) or getattr(exc, "errno", None) in (
+        errno.EPERM,
+        errno.EACCES,
+    )
+    msg = str(exc or "")
+    if not is_blocked and _MSB_BLOCKED_RE.search(msg):
+        is_blocked = True
+    if not is_blocked:
+        return None
+    return (
+        "Microsandbox binary execution was blocked or killed by the host OS "
+        "(for example macOS Gatekeeper, endpoint security allowlisting, or a noexec mount). "
+        "Allow the bundled microsandbox binary in your host execution policy, or use "
+        "--sandbox gvisor (Linux), --sandbox gce, or --sandbox static-only. "
+        f"Original error: {type(exc).__name__}: {msg}"
+    )
 
 
 def verify_network_none_policy(net: Optional[Network] = None) -> None:
@@ -118,18 +148,24 @@ class MicrosandboxEnvironment(BaseEnvironment):
                     sizing["memory"] = self.memory
                 if self.cpus:
                     sizing["cpus"] = self.cpus
-                sb = await MsbSandbox.create(
-                    name=name,
-                    image=self.image,
-                    network=Network.none(),
-                    pull_policy=PullPolicy.NEVER,
-                    replace=True,
-                    # A guest outlives no campaign: whatever close() misses, the
-                    # runtime reaps. Longer than any campaign, shorter than a
-                    # forgotten weekend.
-                    max_duration=float(MAX_GUEST_LIFETIME_SECONDS),
-                    **sizing,
-                )
+                try:
+                    sb = await MsbSandbox.create(
+                        name=name,
+                        image=self.image,
+                        network=Network.none(),
+                        pull_policy=PullPolicy.NEVER,
+                        replace=True,
+                        # A guest outlives no campaign: whatever close() misses, the
+                        # runtime reaps. Longer than any campaign, shorter than a
+                        # forgotten weekend.
+                        max_duration=float(MAX_GUEST_LIFETIME_SECONDS),
+                        **sizing,
+                    )
+                except Exception as exc:
+                    blocked_msg = _format_msb_execution_error(exc)
+                    if blocked_msg:
+                        raise RuntimeError(blocked_msg) from exc
+                    raise
                 # Everything after create sits in one try: a guest that failed to
                 # set up must still be on self, or close() never removes it.
                 try:
@@ -401,6 +437,11 @@ class MicrosandboxEnvironment(BaseEnvironment):
                 f"sandbox image '{self.image}' not found in the local cache. "
                 f"Run ./install.sh to build it, or set sandbox.type to 'gvisor' or 'static-only'. ({e})"
             )
+        except Exception as e:
+            blocked_msg = _format_msb_execution_error(e)
+            if blocked_msg:
+                raise RuntimeError(blocked_msg) from e
+            raise
 
     async def close(self) -> None:
         """Stops and removes the guest. A stop that fails (a PoC that ignores

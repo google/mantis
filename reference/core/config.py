@@ -240,8 +240,20 @@ def _install_gemini_continuation_patch() -> None:
     if config_cls is None or original is None or getattr(original, "_mantis_continuation", False):
         return
 
-    def _process_candidates(_candidates, model_response, standard_optional_params, cumulative_tool_call_index=0):
-        out = original(_candidates, model_response, standard_optional_params, cumulative_tool_call_index)
+    def _process_candidates(
+        _candidates,
+        model_response,
+        standard_optional_params,
+        *args,
+        **kwargs,
+    ):
+        out = original(
+            _candidates,
+            model_response,
+            standard_optional_params,
+            *args,
+            **kwargs,
+        )
         try:
             choices = list(getattr(model_response, "choices", None) or [])
             for idx, cand in enumerate(_candidates or []):

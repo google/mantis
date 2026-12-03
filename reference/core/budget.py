@@ -40,6 +40,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import logging
+import math
 import re
 import sys
 import time
@@ -734,7 +735,18 @@ class BudgetController:
         if target:
             parts.append(shlex.quote(str(Path(target).resolve())))
         parts.append(f"--resume {shlex.quote(str(self.run_id))}")
-        parts.append("--max-time 24h --token-budget 20M")
+        # Raised from this run's own ceilings: a fixed figure can be lower than
+        # the one that just paused it. 0 means the ceiling is disabled.
+        seconds, tokens = self.config.max_wall_clock_seconds, self.config.max_tokens
+        max_time = f"{max(24, math.ceil(seconds / 1800))}h" if seconds > 0 else "unlimited"
+        budget = tokens * 2
+        if budget <= 0:
+            token_budget = "unlimited"
+        elif budget % 1_000_000 == 0:
+            token_budget = f"{budget // 1_000_000}M"
+        else:
+            token_budget = str(budget)
+        parts.append(f"--max-time {max_time} --token-budget {token_budget}")
         if self.config.max_llm_calls > 0:
             parts.append(f"--max-llm-calls {self.config.max_llm_calls * 2}")
         if self.config.max_node_tool_calls > 0:

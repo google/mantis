@@ -4004,7 +4004,9 @@ async def get_git_diff(commit_hash: str = "", path: str = "") -> str:
 
     if path and target_p:
         rel_path = os.path.relpath(target_p, repo_dir)
-        git_args += ["--", rel_path]
+        # The credential excludes apply under a given path too; the helper's first
+        # entry is the default scope, which the path replaces.
+        git_args += ["--", rel_path, *_git_metadata_exclude_pathspecs(rel_sub)[1:]]
     else:
         git_args += ["--", *_git_metadata_exclude_pathspecs(rel_sub)]
 

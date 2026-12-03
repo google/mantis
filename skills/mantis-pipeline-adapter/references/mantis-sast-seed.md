@@ -393,7 +393,7 @@ pipeline proceeds normally (no-op).
 ## Safety Properties
 
 Safety guardrails are defined in Guideline 8H of the Pipeline Adapter
-([../SKILL.md](../SKILL.md#h-safety-guardrails-8)). Key properties:
+([../SKILL.md](../SKILL.md#h-safety-guardrails)). Key properties:
 
 - **Opt-in / default-off.** If the IR file is absent, the skill outputs nothing.
 - **Purely additive.** Seeded findings are candidates that must earn their
