@@ -178,35 +178,53 @@ else
 
     if [ "$BUILD_SUCCESS" -eq 0 ] && [ "$MSB_BLOCKED" -eq 0 ]; then
         # Fallback: no container builder on this host (typical macOS dev
-        # machine). Pull a pinned base image straight into the microsandbox
-        # cache instead. This is the only time a pull happens -- the runtime
-        # always boots with PullPolicy.NEVER. Keep this list in sync with
-        # MICROSANDBOX_FALLBACK_IMAGES in scripts/configure.py and the pinned
-        # FROM image in sandbox/Dockerfile.
-        # mirror.gcr.io first: some networks block Docker Hub.
+        # machine). Pull the version- and digest-pinned base image declared in
+        # sandbox/Dockerfile straight into the microsandbox cache instead. This
+        # is the only time a pull happens -- the runtime always boots with
+        # PullPolicy.NEVER. mirror.gcr.io first: some networks block Docker Hub.
+        SANDBOX_BASE_REF=""
+        if [ -f ./sandbox/Dockerfile ]; then
+            while IFS= read -r _df_line || [ -n "$_df_line" ]; do
+                case "$_df_line" in
+                    "FROM "*)
+                        _cand="${_df_line#FROM }"
+                        _cand="${_cand%% *}"
+                        if printf '%s\n' "$_cand" | grep -Eq '^python:[0-9][A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$'; then
+                            SANDBOX_BASE_REF="$_cand"
+                            break
+                        fi
+                        ;;
+                esac
+            done < ./sandbox/Dockerfile
+        fi
+
         PULL_SUCCESS=0
-        for img in \
-            "mirror.gcr.io/library/python:3.13.18-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90" \
-            "docker.io/library/python:3.13.18-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90"; do
-            if [ "$HAS_BUILDER" -eq 0 ]; then
-                echo "No container builder found; pulling base image '$img' into the sandbox cache..."
-            else
-                echo "Container build failed; pulling fallback base image '$img' into the sandbox cache..."
-            fi
-            _pull_rc=0
-            "$MSB_BIN" image pull "$img" || _pull_rc=$?
-            if [ "$_pull_rc" -eq 0 ]; then
-                PULL_SUCCESS=1
-                echo "Successfully cached '$img'. Auto-configure will select it as the guest image."
-                break
-            elif [ "$_pull_rc" -eq 137 ] || [ "$_pull_rc" -eq 126 ]; then
-                warn_msb_blocked "$_pull_rc"
-                MSB_BLOCKED=1
-                break
-            else
-                echo "Pulling '$img' failed (exit $_pull_rc); trying next mirror if available..."
-            fi
-        done
+        if [ -z "$SANDBOX_BASE_REF" ]; then
+            echo "WARNING: could not read a digest-pinned FROM image from ./sandbox/Dockerfile; skipping fallback image pull." >&2
+        else
+            for img in \
+                "mirror.gcr.io/library/$SANDBOX_BASE_REF" \
+                "docker.io/library/$SANDBOX_BASE_REF"; do
+                if [ "$HAS_BUILDER" -eq 0 ]; then
+                    echo "No container builder found; pulling base image '$img' into the sandbox cache..."
+                else
+                    echo "Container build failed; pulling fallback base image '$img' into the sandbox cache..."
+                fi
+                _pull_rc=0
+                "$MSB_BIN" image pull "$img" || _pull_rc=$?
+                if [ "$_pull_rc" -eq 0 ]; then
+                    PULL_SUCCESS=1
+                    echo "Successfully cached '$img'. Auto-configure will select it as the guest image."
+                    break
+                elif [ "$_pull_rc" -eq 137 ] || [ "$_pull_rc" -eq 126 ]; then
+                    warn_msb_blocked "$_pull_rc"
+                    MSB_BLOCKED=1
+                    break
+                else
+                    echo "Pulling '$img' failed (exit $_pull_rc); trying next mirror if available..."
+                fi
+            done
+        fi
 
         if [ "$PULL_SUCCESS" -eq 0 ] && [ "$MSB_BLOCKED" -eq 0 ]; then
             echo "WARNING: could not build (buildah, podman, docker) or pull a sandbox guest image."

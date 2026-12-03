@@ -70,6 +70,13 @@ updates:
       timezone: "America/Los_Angeles"
     cooldown:
       default-days: 14
+    ignore:
+      # Keep the sandbox base image on Python 3.13.x (supported through Oct 2029)
+      # to match CI and the 3.13-compiled hash-pinned reference/sandbox/requirements.txt.
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
     open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(deps)"
