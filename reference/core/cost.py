@@ -2464,7 +2464,9 @@ def backfill_coverage(db_path: str, target_root: str, discovered_files: Iterable
         if key in seen:
             continue
         seen.add(key)
-        if _row_failed(meta):
+        # Like the coverage readers: a campaign that failed, read nothing or only
+        # deleted files never recorded content, so none is invented for it.
+        if _row_failed(meta) or _row_unexamined(meta) or _row_deleted_only(meta):
             continue
         real_target = os.path.realpath(str(target))
         if real_target != root and not real_target.startswith(root + os.sep):
