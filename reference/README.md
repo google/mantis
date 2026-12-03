@@ -767,11 +767,11 @@ duplicates, findings dropped at review — are excluded, so the export carries
 what Mantis stands behind rather than everything it considered.
 
 > [!NOTE] This is the opposite trade-off from
-> [`mantis-pipeline-adapter`](../mantis-pipeline-adapter/SKILL.md), which argues
-> against SARIF and for a minimal IR. That is about **ingestion**: every scanner
-> emits a different subset, so a reader absorbs all of the variance. Emission
-> inverts it — we control what we produce, and the consumer needs no custom
-> parser.
+> [`mantis-pipeline-adapter`](../skills/mantis-pipeline-adapter/SKILL.md), which
+> argues against SARIF and for a minimal IR. That is about **ingestion**: every
+> scanner emits a different subset, so a reader absorbs all of the variance.
+> Emission inverts it — we control what we produce, and the consumer needs no
+> custom parser.
 
 ### Paths are re-derived, never copied
 
