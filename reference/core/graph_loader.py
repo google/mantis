@@ -4520,7 +4520,7 @@ def create_calibrator_node(
                     try:
                         art_data = json.loads(art_raw)
                         if isinstance(art_data, dict):
-                            if str(art_data.get("status", "")).lower() in ("false_positive", "non_viable", "duplicate_merged"):
+                            if str(art_data.get("status", "")).strip().lower() in CLOSED_STATUSES:
                                 continue
                             if str(art_data.get("production_viability", "")).upper() == "NON_VIABLE":
                                 continue
