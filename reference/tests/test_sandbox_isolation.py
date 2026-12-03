@@ -570,10 +570,15 @@ class TestInstallAndMsbExecutionPolicyDetection(unittest.TestCase):
         import tempfile
 
         install_src = _REF_ROOT / "install.sh"
+        dockerfile_src = _REF_ROOT / "sandbox" / "Dockerfile"
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             ref = root / "reference"
             ref.mkdir()
+            (ref / "sandbox").mkdir()
+            (ref / "sandbox" / "Dockerfile").write_text(
+                dockerfile_src.read_text(encoding="utf-8"), encoding="utf-8"
+            )
             (ref / "install.sh").write_text(install_src.read_text(encoding="utf-8"), encoding="utf-8")
             (ref / "install.sh").chmod(0o755)
             (ref / "requirements.txt").write_text("", encoding="utf-8")
@@ -651,11 +656,20 @@ class TestInstallAndMsbExecutionPolicyDetection(unittest.TestCase):
         self.assertNotIn("fix network/registry access", out + err)
 
     def test_install_sh_still_retries_mirrors_on_genuine_pull_failure(self):
+        from scripts.configure import MICROSANDBOX_FALLBACK_IMAGES
+
         rc, out, err, calls = self._run_install_sandbox_block(
             'if [ "$1" = "image" ] && [ "$2" = "list" ]; then exit 0; fi\nexit 1'
         )
         self.assertEqual(rc, 0, out + err)
-        self.assertEqual(len(calls), 3)  # image list + 2 mirror pulls
+        self.assertEqual(
+            calls,
+            [
+                "image list",
+                f"image pull {MICROSANDBOX_FALLBACK_IMAGES[0]}",
+                f"image pull {MICROSANDBOX_FALLBACK_IMAGES[1]}",
+            ],
+        )
         self.assertIn("fix network/registry access", out)
         self.assertNotIn("blocked or killed by the OS", err)
 
