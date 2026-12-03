@@ -753,6 +753,8 @@ class MantisEvalAdapter(MantisAdapterBase):
             gen.assert_not_holdout(seed, "harness evolution")
         self._size = size
         self._gen = gen
+        for seed in self._seeds:
+            self._refuse_stale_target(seed)
 
     def tasks(self, split: str = "all") -> List[str]:
         return [f"seed-{s}" for s in self._seeds]
@@ -763,22 +765,54 @@ class MantisEvalAdapter(MantisAdapterBase):
     def _seed(self, task_id: str) -> int:
         return int(task_id.split("-", 1)[1])
 
+    def _target_root(self, seed: int) -> Path:
+        return self.runs_root / "targets" / f"{seed}_{self._size}"
+
+    def _refuse_stale_target(self, seed: int) -> None:
+        """Refuses a cached target whose answer key the generator no longer writes.
+
+        ``execute`` reuses every completed rollout under ``runs_root``, so
+        regenerating the target in place would compare rollouts on the old
+        tree with candidates on the new one and score both against the new
+        key. As with a sweep directory, a new version is measured in a new one.
+        """
+        from evals.research_eval import GROUND_TRUTH_BASENAME
+
+        root = self._target_root(seed)
+        cached = _read_json(root / "full" / GROUND_TRUTH_BASENAME, None)
+        if not isinstance(cached, dict):
+            return
+        current = self._gen.generate(seed, self._size)[1]
+        if cached == current:
+            return
+        old, new = cached.get("format_version"), current["format_version"]
+        change = f"format_version {old} -> {new}" if old != new else f"answer key changed within format_version {new}"
+        raise RuntimeError(f"seed {seed}: the target cached under {root} is stale ({change}); rollouts under "
+                           f"{self.runs_root} would mix two versions of it. Use a new --out directory.")
+
     def target_for(self, task_id: str) -> Path:
+        from evals.research_eval import GROUND_TRUTH_BASENAME
+
         seed = self._seed(task_id)
-        root = self.runs_root / "targets" / f"{seed}_{self._size}"
-        jail = root / "app"
-        if not (jail / "app.py").exists():
-            full = root / "full"
+        root = self._target_root(seed)
+        full, jail = root / "full", root / "app"
+        # write_target writes the answer key last: without a readable one the
+        # target is half-written, and so is any copy made from it.
+        if not isinstance(_read_json(full / GROUND_TRUTH_BASENAME, None), dict):
+            if jail.exists():
+                print(f"[evolve] seed-{seed}: {full} has no readable answer key; regenerating the target", file=sys.stderr)
+            for stale in (full, jail):
+                shutil.rmtree(stale, ignore_errors=True)
             self._gen.write_target(full, seed, self._size)
+        if not (jail / "app.py").exists():
             # The pipeline must never see the answer key: copy without it.
-            from evals.research_eval import GROUND_TRUTH_BASENAME
             shutil.copytree(full, jail, dirs_exist_ok=True, ignore=shutil.ignore_patterns(GROUND_TRUTH_BASENAME, "__pycache__"))
         return jail
 
     def ground_truth_path(self, task_id: str) -> Path:
         from evals.research_eval import GROUND_TRUTH_BASENAME
         self.target_for(task_id)
-        return self.runs_root / "targets" / f"{self._seed(task_id)}_{self._size}" / "full" / GROUND_TRUTH_BASENAME
+        return self._target_root(self._seed(task_id)) / "full" / GROUND_TRUTH_BASENAME
 
     def score(self, run_dir: Path, task_id: str) -> Optional[dict]:
         """Called only by harness2.core.judge, only after selection committed."""
