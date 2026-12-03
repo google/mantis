@@ -1493,5 +1493,14 @@ class TestGceOnlyOptions(unittest.TestCase):
         self.assertIsInstance(env, GvisorEnvironment)
 
 
+class PocRanExitZeroTest(unittest.TestCase):
+    def test_a_blocked_attempt_that_exits_zero_did_run(self):
+        from tools.sandbox_tools import poc_ran
+
+        blocked = "blocked: open /srv/files/../../etc/passwd: No such file or directory\n"
+        self.assertTrue(poc_ran(blocked, 0))
+        self.assertFalse(poc_ran(blocked, 1), "the same text with a failing exit is still a startup failure")
+
+
 if __name__ == "__main__":
     unittest.main()
