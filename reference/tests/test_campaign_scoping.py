@@ -462,6 +462,19 @@ class SecurityGuidanceScopingTest(_DbTest):
             "guidance_summary"
         ]
 
+    def test_two_campaigns_keep_their_entity_docs_of_the_same_name(self):
+        from core.database import read_okf_concepts
+
+        entity = "---\ntype: Component Entity\ntitle: Session\nresource: {r}\n---\nSession handling of {r}\n"
+        for run_id, resource in (("run-a", self.login), ("run-a", self.search)):
+            self.install_ctx(run_id=run_id)
+            self.record_artifact(
+                self.db, run_id, "entity", "workspace/kb/entities/session.md", entity.format(r=resource),
+                metadata={"resource": resource, "agent_authored": True},
+            )
+        rows = [c for c in read_okf_concepts(self.db) if c["type"] == "Component Entity"]
+        self.assertEqual(sorted(c["resource"] for c in rows), ["routes/login.ts", "routes/search.ts"])
+
     def test_single_file_scan_tags_threat_model_with_its_file(self):
         from core.database import read_okf_concepts
 
