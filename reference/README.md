@@ -172,7 +172,8 @@ through deterministic architectural gates:
 
 Mantis enforces multi-dimensional ceilings across every campaign:
 
-- **Wall-Clock Time**: `--max-time 2h` (ISO duration / time format).
+- **Wall-Clock Time**: `--max-time 2h` (a number with `d`, `h`, `m` or `s`, or
+  raw seconds; ISO 8601 such as `PT2H` is not accepted).
 - **Token Budget**: `--token-budget 10M` (raw integer or human-readable format).
 - **Graph Steps & Node Visits**: `--max-steps 500 --max-node-visits 50`.
 - **State Resumption**: `--resume <run_id>` picks a run back up where it
@@ -232,7 +233,7 @@ Before any campaign runs, Mantis states what the token budget covers:
 
 ```
 📋 Work plan — file-by-file: 462,079 campaign(s), up to 2000 LLM call(s) each.
-   Budget covers ~340 of 462,079 campaign(s) (0.1%) at ~25,000 tokens each
+   Budget covers ~17 of 462,079 campaign(s) (0.0%) at ~500,000 tokens each
    (estimated, no observed runs yet). The run pauses there and resumes with --resume.
 ```
 
@@ -767,11 +768,11 @@ duplicates, findings dropped at review — are excluded, so the export carries
 what Mantis stands behind rather than everything it considered.
 
 > [!NOTE] This is the opposite trade-off from
-> [`mantis-pipeline-adapter`](../mantis-pipeline-adapter/SKILL.md), which argues
-> against SARIF and for a minimal IR. That is about **ingestion**: every scanner
-> emits a different subset, so a reader absorbs all of the variance. Emission
-> inverts it — we control what we produce, and the consumer needs no custom
-> parser.
+> [`mantis-pipeline-adapter`](../skills/mantis-pipeline-adapter/SKILL.md), which
+> argues against SARIF and for a minimal IR. That is about **ingestion**: every
+> scanner emits a different subset, so a reader absorbs all of the variance.
+> Emission inverts it — we control what we produce, and the consumer needs no
+> custom parser.
 
 ### Paths are re-derived, never copied
 

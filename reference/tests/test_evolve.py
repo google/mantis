@@ -19,6 +19,8 @@ Propose-Probe-Compose iteration whose ledger identity holds."""
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -495,6 +497,51 @@ class AdapterTest(unittest.TestCase):
             scored = adapter.score(rd, "seed-1000")
             self.assertIsNotNone(scored)
             self.assertGreater(scored["n_criteria"], 0)
+
+    def test_eval_adapter_refuses_a_cached_target_the_generator_no_longer_writes(self):
+        """#79 moved the generator to a new format_version, but a runs_root kept
+        serving the targets it had cached, and execute() reuses rollouts run on
+        them. A cache the generator would no longer write is refused when the
+        adapter is built, before any rollout, and is left as it was."""
+        from evals.research_targets import gen
+        with tempfile.TemporaryDirectory() as tmp:
+            kw = dict(seeds=[gen.DEV_SEEDS[0]], size="small", workflow_path=WORKFLOW, runs_root=Path(tmp) / "r", runner=fake_pipeline)
+            gt_path = ad.MantisEvalAdapter(**kw).ground_truth_path("seed-1000")
+            gt = json.loads(gt_path.read_text(encoding="utf-8"))
+            older = dict(gt, format_version="2.0")
+            edited = dict(gt, findings=gt["findings"][:-1])
+            for stale, change in ((older, f"format_version 2.0 -> {gen.FORMAT_VERSION}"), (edited, "answer key changed")):
+                gt_path.write_text(json.dumps(stale), encoding="utf-8")
+                with self.assertRaises(RuntimeError) as cm:
+                    ad.MantisEvalAdapter(**kw)
+                for part in ("seed 1000", change, "--out"):
+                    self.assertIn(part, str(cm.exception))
+                self.assertEqual(json.loads(gt_path.read_text(encoding="utf-8")), stale, "a refused cache is left as it was")
+
+    def test_eval_adapter_reuses_a_current_target_and_rewrites_a_half_written_one(self):
+        from evals.research_targets import gen
+        with tempfile.TemporaryDirectory() as tmp:
+            kw = dict(seeds=[gen.DEV_SEEDS[0]], size="small", workflow_path=WORKFLOW, runs_root=Path(tmp) / "r", runner=fake_pipeline)
+            first = ad.MantisEvalAdapter(**kw)
+            jail, gt_path = first.target_for("seed-1000"), first.ground_truth_path("seed-1000")
+            stamps = [p.stat().st_mtime_ns for p in (gt_path, jail / "app.py")]
+            adapter = ad.MantisEvalAdapter(**kw)
+            self.assertEqual((adapter.target_for("seed-1000"), adapter.ground_truth_path("seed-1000")), (jail, gt_path))
+            self.assertEqual([p.stat().st_mtime_ns for p in (gt_path, jail / "app.py")], stamps, "a current target is reused, not rewritten")
+            # write_target writes the answer key last; a target without a
+            # readable one is half-written, and so is any copy made from it.
+            current = json.loads(json.dumps(gen.generate(gen.DEV_SEEDS[0], "small")[1]))
+            for break_key in (gt_path.unlink, lambda: gt_path.write_text('{"format_version": ', encoding="utf-8")):
+                break_key()
+                (jail / "leftover.py").write_text("x = 1\n", encoding="utf-8")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(adapter.ground_truth_path("seed-1000"), gt_path)
+                self.assertIn("seed-1000", err.getvalue())
+                self.assertEqual(json.loads(gt_path.read_text(encoding="utf-8")), current)
+                self.assertFalse((jail / "leftover.py").exists(), "the copy is rebuilt with the target")
+                self.assertTrue((jail / "app.py").exists())
+                self.assertFalse((jail / gt_path.name).exists(), "the answer key must never reach the pipeline")
 
 
 # --- Proposer ------------------------------------------------------------------------------

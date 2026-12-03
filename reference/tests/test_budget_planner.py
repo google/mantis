@@ -340,6 +340,18 @@ class TestPauseBannerScopes(unittest.TestCase):
         )
 
 
+class TestResumeCommandRaisesTheBudget(unittest.TestCase):
+    def test_the_resume_command_never_lowers_the_ceiling_that_paused_the_run(self):
+        for seconds, tokens, expected in (
+            (12 * 3600, 10_000_000, "--max-time 24h --token-budget 20M"),
+            (36 * 3600, 50_000_000, "--max-time 72h --token-budget 100M"),
+            (0, 0, "--max-time unlimited --token-budget unlimited"),
+        ):
+            ctrl = BudgetController(
+                config=_quiet_config(max_wall_clock_seconds=seconds, max_tokens=tokens), run_id="r")
+            self.assertIn(expected, ctrl.format_pause_banner(trigger="token_budget"))
+
+
 class TestResumeCommandCarriesOverrides(unittest.TestCase):
     """One-shot CLI overrides are never persisted, so the banner's resume
     command must restate them: a paste that omits --db resumes against the
