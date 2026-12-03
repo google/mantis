@@ -377,7 +377,7 @@ class AcceptedRiskTest(unittest.TestCase):
 
 
 class TextFallbackFenceTest(unittest.TestCase):
-    def test_json_is_read_from_a_fence_with_or_without_the_tag(self):
+    def _parse(self, reply):
         import asyncio
         from types import SimpleNamespace
         from unittest import mock
@@ -389,18 +389,29 @@ class TextFallbackFenceTest(unittest.TestCase):
         class Answer(BaseModel):
             note: str
 
-        for reply in ('```json\n{"note": "a"}\n```', '```\n{"note": "a"}\n```', 'Here:\n```JSON\n{"note": "a"}\n```', '{"note": "a"}'):
-            class FakeLlm:
-                def __init__(self, **kwargs):
-                    pass
+        class FakeLlm:
+            def __init__(self, **kwargs):
+                pass
 
-                async def generate_content_async(self, req, _reply=reply):
-                    part = SimpleNamespace(thought=False, function_call=None, text=_reply)
-                    yield SimpleNamespace(content=SimpleNamespace(parts=[part]), usage_metadata=None)
+            async def generate_content_async(self, req):
+                part = SimpleNamespace(thought=False, function_call=None, text=reply)
+                yield SimpleNamespace(content=SimpleNamespace(parts=[part]), usage_metadata=None)
 
-            with mock.patch("core.config.ResilientLiteLlm", FakeLlm):
-                got = asyncio.run(consolidator._run_structured_one_shot("p", "s", Answer, {}))
-            self.assertEqual(got.note, "a", reply)
+        # A project keeps the model kwargs resolvable when none is configured locally.
+        with mock.patch.dict(os.environ, {"GOOGLE_CLOUD_PROJECT": "ci-offline-project"}), \
+                mock.patch("core.config.ResilientLiteLlm", FakeLlm):
+            return asyncio.run(consolidator._run_structured_one_shot("p", "s", Answer, {})).note
+
+    def test_json_is_read_from_a_fence_with_or_without_the_tag(self):
+        for reply in ('```json\n{"note": "a"}\n```', '```\n{"note": "a"}\n```',
+                      'Here:\n```JSON\n{"note": "a"}\n```', '{"note": "a"}'):
+            self.assertEqual(self._parse(reply), "a", reply)
+
+    def test_several_fences_do_not_run_together(self):
+        two_json = 'Example:\n```json\n{"note": "example"}\n```\nFinal:\n```json\n{"note": "a"}\n```'
+        code_first = '```python\nprint({"x": 1})\n```\n```\n{"note": "a"}\n```'
+        for reply in (two_json, code_first):
+            self.assertEqual(self._parse(reply), "a", reply)
 
 
 if __name__ == "__main__":
