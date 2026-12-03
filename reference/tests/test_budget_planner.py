@@ -1694,6 +1694,14 @@ class TestSummarizeReplan(unittest.TestCase):
         self.assertIn("1 trimmed by remaining budget", line)
 
 
+    def test_the_queue_diff_feeds_the_summary_as_the_driver_calls_it(self):
+        old = [{"targets": ["/r/a"]}, {"targets": ["/r/b"]}, {"targets": ["/r/c"]}]
+        new = [{"targets": ["/r/b"]}, {"targets": ["/r/c"]}, {"targets": ["/r/d"]}, {"targets": ["/r/e"]}]
+        self.assertEqual(planner.diff_campaign_queues(old, new), (2, 2, 1))
+        line = planner.summarize_replan({"available": True}, *planner.diff_campaign_queues(old, new))
+        self.assertEqual(line, "LLM replan: 2 group(s) kept; 2 added; 1 dropped.")
+
+
 class TestCampaignBudgetScope(unittest.TestCase):
     """Parallel campaign execution: shared run ceilings, isolated campaign guards.
 

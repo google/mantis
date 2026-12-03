@@ -6380,12 +6380,13 @@ async def pipeline(
                                 not in started_targets
                             ]
                         if new_groups:
+                            replan_diff = _planner_mod.diff_campaign_queues(campaign_queue, new_groups)
                             campaign_queue = new_groups
                             # Groups a replan added may carry new chains; ones
                             # it kept keep their chain_id and are skipped.
                             _open_chains_for_groups(db_path, run_id, campaign_queue)
                             try:
-                                summary = _planner_mod.summarize_replan(replan_result)
+                                summary = _planner_mod.summarize_replan(replan_result, *replan_diff)
                                 if summary:
                                     # Kept/added/dropped counts only -- no
                                     # LLM-authored bytes -- so print.
