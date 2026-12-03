@@ -598,6 +598,19 @@ def _unescape_git_path(raw: str, *, strip_prefix: bool = True) -> str:
     return text
 
 
+def _diff_lines(diff_text: str) -> List[str]:
+    """Lines of a diff split the way git writes them: at "\\n" (or "\\r\\n") only.
+
+    `str.splitlines()` also splits at form feed, vertical tab, U+0085, U+2028 and
+    others, which can occur inside a content line and would shift every hunk count
+    after it.
+    """
+    lines = re.split(r"\r?\n", str(diff_text or ""))
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def parse_unified_diff_hunks(diff_text: str) -> Dict[str, List[Dict[str, Any]]]:
     """Parsed hunk descriptors per new-side file path. Never raises."""
     per_file: Dict[str, List[Dict[str, Any]]] = {}
@@ -608,7 +621,7 @@ def parse_unified_diff_hunks(diff_text: str) -> Dict[str, List[Dict[str, Any]]]:
     new_left = 0
     active_hunk: Optional[Dict[str, Any]] = None
 
-    for raw in str(diff_text or "").splitlines():
+    for raw in _diff_lines(diff_text):
         in_hunk = old_left > 0 or new_left > 0
         if in_hunk:
             if raw.startswith("\\"):
@@ -770,7 +783,7 @@ def parse_diff_moves(diff_text: str) -> Dict[str, Any]:
         sec_plus = ""
         sec_git_old = ""
 
-    for raw in str(diff_text or "").splitlines():
+    for raw in _diff_lines(diff_text):
         if old_left > 0 or new_left > 0:
             if raw.startswith("\\"):
                 continue
@@ -832,7 +845,7 @@ def parse_unified_diff(diff_text: str) -> Dict[str, List[int]]:
     new_line = 0
     old_left = 0  # old-side lines still owed by the open hunk
     new_left = 0  # new-side lines still owed by the open hunk
-    for raw in str(diff_text or "").splitlines():
+    for raw in _diff_lines(diff_text):
         in_hunk = old_left > 0 or new_left > 0
         if in_hunk:
             if raw.startswith("\\"):
