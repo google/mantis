@@ -247,6 +247,21 @@ class WholeResponseTest(unittest.TestCase):
         self.assertEqual(out.choices[0].finish_reason, "length")
         self.assertIn("token budget would be exceeded", err)
 
+    def test_a_campaign_scope_is_judged_against_the_runs_total(self):
+        from core.budget import BudgetConfig, BudgetController, CampaignBudgetScope
+        from core.context import RunContext, current_run_context
+
+        run = BudgetController(BudgetConfig(max_tokens=1_000), run_id="r")
+        run.accumulated_tokens = 950  # earlier campaigns; this campaign's own counters are 0
+        scope = CampaignBudgetScope(run)
+        token = current_run_context.set(RunContext(jail_dir="", db_path="", budget_controller=scope))
+        self.addCleanup(current_run_context.reset, token)
+        script = [whole(finish="length", token="T1", raw="CONTINUATION", prompt=40, completion=40),
+                  whole(text="never", finish="stop")]
+        out, calls, err = self._run(script)
+        self.assertEqual(len(calls), 1, "950 + 80 would pass 1000 for the run")
+        self.assertIn("token budget would be exceeded", err)
+
     def test_a_max_tokens_stop_is_not_continued(self):
         out, calls, _err = self._run([whole(finish="length", token="T", raw="MAX_TOKENS")])
         self.assertEqual(len(calls), 1)
