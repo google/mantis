@@ -554,5 +554,234 @@ class MicrosandboxHardeningTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(caps["recommended_sandbox"], "static-only")
 
 
+class TestInstallAndMsbExecutionPolicyDetection(unittest.TestCase):
+    """Verifies install.sh and MicrosandboxEnvironment clearly diagnose OS-blocked msb binaries."""
+
+    def _run_install_sandbox_block(
+        self,
+        msb_script: str,
+        extra_bins: dict[str, str] | None = None,
+    ) -> tuple[int, str, str, list[str]]:
+        """Runs install.sh in a temporary copy with stub python/pip/msb under a hermetic PATH."""
+        import os
+        import shlex
+        import shutil
+        import subprocess
+        import tempfile
+
+        install_src = _REF_ROOT / "install.sh"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ref = root / "reference"
+            ref.mkdir()
+            (ref / "install.sh").write_text(install_src.read_text(encoding="utf-8"), encoding="utf-8")
+            (ref / "install.sh").chmod(0o755)
+            (ref / "requirements.txt").write_text("", encoding="utf-8")
+
+            log_file = root / "msb_calls.log"
+            bin_dir = ref / ".venv" / "bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "activate").write_text(f'PATH="{bin_dir}:$PATH"\nexport PATH\n', encoding="utf-8")
+            (bin_dir / "pip").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (bin_dir / "pip").chmod(0o755)
+            (bin_dir / "python").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            (bin_dir / "python").chmod(0o755)
+            quoted_log = shlex.quote(str(log_file))
+            (bin_dir / "msb").write_text(
+                f"#!/bin/sh\necho \"$*\" >> {quoted_log}\n{msb_script}\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "msb").chmod(0o755)
+
+            fake_py = root / "fake_python.sh"
+            fake_py.write_text(
+                "#!/bin/sh\n"
+                "case \"$1\" in\n"
+                "  -c) exit 0 ;;\n"
+                "  -m) exit 0 ;;\n"
+                "  *) exit 0 ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            fake_py.chmod(0o755)
+
+            # Build a hermetic PATH symlinking only required POSIX utilities so host
+            # container builders (docker/podman/buildah in /usr/bin) cannot run.
+            hermetic_bin = root / "hermetic_bin"
+            hermetic_bin.mkdir()
+            for util in ("sh", "uname", "dirname", "grep", "mktemp", "rm", "cat", "head", "printf"):
+                target = shutil.which(util, path="/usr/bin:/bin")
+                if target:
+                    os.symlink(target, hermetic_bin / util)
+            for name, body in (extra_bins or {}).items():
+                tool_path = hermetic_bin / name
+                tool_path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                tool_path.chmod(0o755)
+
+            tmp_work = root / "tmp"
+            tmp_work.mkdir()
+            proc = subprocess.run(
+                ["/bin/sh", str(ref / "install.sh")],
+                env={
+                    "PATH": str(hermetic_bin),
+                    "PYTHON": str(fake_py),
+                    "TMPDIR": str(tmp_work),
+                },
+                capture_output=True,
+                text=True,
+            )
+            calls = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+            return proc.returncode, proc.stdout, proc.stderr, calls
+
+    def test_install_sh_detects_sigkill_137_without_mirror_retries_or_network_blame(self):
+        rc, out, err, calls = self._run_install_sandbox_block("exit 137")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(calls, ["image list"], "Must stop after first blocked msb probe without pulling mirrors")
+        self.assertIn("blocked or killed by the OS (exit 137)", err)
+        self.assertIn("NOT a network or registry error", err)
+        self.assertNotIn("fix network/registry access", out + err)
+
+    def test_install_sh_detects_permission_error_from_execv_wrapper(self):
+        rc, out, err, calls = self._run_install_sandbox_block(
+            "echo 'PermissionError: [Errno 1] Operation not permitted' >&2\nexit 1"
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(calls, ["image list"])
+        self.assertIn("blocked or killed by the OS", err)
+        self.assertNotIn("fix network/registry access", out + err)
+
+    def test_install_sh_still_retries_mirrors_on_genuine_pull_failure(self):
+        rc, out, err, calls = self._run_install_sandbox_block(
+            'if [ "$1" = "image" ] && [ "$2" = "list" ]; then exit 0; fi\nexit 1'
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(calls), 3)  # image list + 2 mirror pulls
+        self.assertIn("fix network/registry access", out)
+        self.assertNotIn("blocked or killed by the OS", err)
+
+    def test_install_sh_does_not_blame_msb_when_container_builder_exits_137(self):
+        # Docker build OOM (exit 137) must NOT be misclassified as an OS-blocked msb binary;
+        # install.sh must still fall back to `msb image pull`.
+        rc, out, err, calls = self._run_install_sandbox_block(
+            'if [ "$1" = "image" ] && [ "$2" = "list" ]; then exit 0; fi\n'
+            'if [ "$1" = "image" ] && [ "$2" = "pull" ]; then exit 0; fi\n'
+            'exit 1',
+            extra_bins={"docker": "exit 137"},
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("blocked or killed by the OS", err)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], "image list")
+        self.assertTrue(calls[1].startswith("image pull "), calls)
+        self.assertIn("Building with docker failed (exit 137)", out)
+
+    def test_install_sh_detects_msb_blocked_during_image_load_only(self):
+        # When docker build/save succeed and `msb image load` is killed (exit 137),
+        # install.sh must diagnose OS-blocked msb and skip mirror pulls.
+        rc, out, err, calls = self._run_install_sandbox_block(
+            'if [ "$1" = "image" ] && [ "$2" = "list" ]; then exit 0; fi\n'
+            'if [ "$1" = "image" ] && [ "$2" = "load" ]; then exit 137; fi\n'
+            'exit 0',
+            extra_bins={"docker": "exit 0"},
+        )
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("blocked or killed by the OS (exit 137)", err)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], "image list")
+        self.assertTrue(calls[1].startswith("image load "), calls)
+
+    def test_install_sh_ignores_blocked_phrase_on_exit_0_and_surfaces_nonzero_excerpt(self):
+        # Exit 0 with matched text in output must not be misclassified as blocked.
+        rc0, out0, err0, calls0 = self._run_install_sandbox_block(
+            'echo "mantis-sandbox Permission denied" && exit 0'
+        )
+        self.assertEqual(rc0, 0, out0 + err0)
+        self.assertEqual(calls0, ["image list"])
+        self.assertNotIn("blocked or killed by the OS", err0)
+        self.assertIn("already cached; skipping build", out0)
+
+        # Non-zero non-blocked failure should surface a brief diagnostic excerpt on stderr.
+        rc2, out2, err2, calls2 = self._run_install_sandbox_block(
+            'echo "corrupt state db header" >&2\nexit 2'
+        )
+        self.assertEqual(rc2, 0, out2 + err2)
+        self.assertEqual(calls2, ["image list"])
+        self.assertNotIn("blocked or killed by the OS", err2)
+        self.assertIn("failed to start (exit 2)", err2)
+        self.assertIn("corrupt state db header", err2)
+
+    def _make_bare_microsandbox_env(self):
+        from core.environments import microsandbox_env as M
+
+        env = M.MicrosandboxEnvironment.__new__(M.MicrosandboxEnvironment)
+        env.target_path = ""
+        env.image = "mantis-sandbox:latest"
+        env.timeout = 30.0
+        env.memory = None
+        env.cpus = None
+        env._workdir = Path("/workspace")
+        env._sb = None
+        env._name = None
+        env._stage_error = None
+        env.is_initialized = False
+        return M, env
+
+    def test_microsandbox_env_formats_os_execution_policy_errors(self):
+        from core.environments.microsandbox_env import _format_msb_execution_error
+
+        msg_perm = _format_msb_execution_error(PermissionError(1, "Operation not permitted"))
+        self.assertIsNotNone(msg_perm)
+        self.assertIn("blocked or killed by the host OS", msg_perm)
+
+        msg_status_only = _format_msb_execution_error(RuntimeError("subprocess exited with status 137"))
+        self.assertIsNotNone(msg_status_only)
+        self.assertIn("--sandbox gce", msg_status_only)
+
+        msg_rust_sig = _format_msb_execution_error(RuntimeError("process terminated by signal: 9"))
+        self.assertIsNotNone(msg_rust_sig)
+        self.assertIn("blocked or killed by the host OS", msg_rust_sig)
+
+        self.assertIsNone(_format_msb_execution_error(RuntimeError("connection timed out")))
+        self.assertIsNone(_format_msb_execution_error(RuntimeError("process exited with status 1")))
+        self.assertIsNone(_format_msb_execution_error(RuntimeError("terminated by signal: 15")))
+
+    def test_microsandbox_env_ensure_and_preflight_wrap_os_blocked_errors(self):
+        import microsandbox
+
+        M, env = self._make_bare_microsandbox_env()
+
+        # _ensure(): OS-blocked create failure is wrapped into actionable RuntimeError
+        with mock.patch.object(
+            M.MsbSandbox,
+            "create",
+            side_effect=PermissionError(1, "Operation not permitted"),
+        ):
+            with self.assertRaises(RuntimeError) as cm_ensure:
+                asyncio.run(env._ensure())
+            self.assertIn("blocked or killed by the host OS", str(cm_ensure.exception))
+            self.assertIsInstance(cm_ensure.exception.__cause__, PermissionError)
+
+        # _ensure(): non-blocked error passes through unchanged
+        with mock.patch.object(M.MsbSandbox, "create", side_effect=ValueError("bad image config")):
+            with self.assertRaises(ValueError):
+                asyncio.run(env._ensure())
+
+        # preflight(): OS-blocked Image.get failure is wrapped into actionable RuntimeError
+        with mock.patch.object(
+            microsandbox.Image,
+            "get",
+            side_effect=RuntimeError("msb helper exited with status 137"),
+        ):
+            with self.assertRaises(RuntimeError) as cm_pre:
+                asyncio.run(env.preflight())
+            self.assertIn("blocked or killed by the host OS", str(cm_pre.exception))
+            self.assertIn("--sandbox static-only", str(cm_pre.exception))
+
+        # preflight(): non-blocked error passes through unchanged
+        with mock.patch.object(microsandbox.Image, "get", side_effect=ValueError("unexpected schema")):
+            with self.assertRaises(ValueError):
+                asyncio.run(env.preflight())
+
+
 if __name__ == "__main__":
     unittest.main()
