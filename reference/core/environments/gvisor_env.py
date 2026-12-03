@@ -16,6 +16,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -209,11 +210,12 @@ class GvisorEnvironment(BaseEnvironment):
         if returncode == 125:
             return True
         low = (stderr_text or "").lower()
-        return any(
+        # Only the runtime's own wording: a bare "is not running" is also what a
+        # guest command says about its own service.
+        return bool(re.search(r"error response from daemon: container \S+ is not running", low)) or any(
             m in low
             for m in (
                 "no such container",
-                "is not running",
                 "cannot connect to the docker daemon",
                 "cannot connect to podman",
                 "container state improper",
