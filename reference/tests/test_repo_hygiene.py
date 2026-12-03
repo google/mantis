@@ -178,11 +178,16 @@ class RefreshOpensPullRequestsPolitelyTest(unittest.TestCase):
         )
         install_sh = (_REPO / "reference" / "install.sh").read_text(encoding="utf-8")
         self.assertNotIn("library/python:3-slim", install_sh)
-        idx_gcr = install_sh.find(f'"{expected[0]}"')
-        idx_hub = install_sh.find(f'"{expected[1]}"')
-        self.assertGreaterEqual(idx_gcr, 0, f"install.sh missing {expected[0]}")
-        self.assertGreaterEqual(idx_hub, 0, f"install.sh missing {expected[1]}")
+        idx_gcr = install_sh.find('"mirror.gcr.io/library/$SANDBOX_BASE_REF"')
+        idx_hub = install_sh.find('"docker.io/library/$SANDBOX_BASE_REF"')
+        self.assertGreaterEqual(idx_gcr, 0, "install.sh must derive mirror.gcr.io fallback from sandbox/Dockerfile")
+        self.assertGreaterEqual(idx_hub, 0, "install.sh must derive docker.io fallback from sandbox/Dockerfile")
         self.assertLess(idx_gcr, idx_hub, "install.sh must try mirror.gcr.io before docker.io")
+        self.assertIn("./sandbox/Dockerfile", install_sh)
+
+        dependabot = (_REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        self.assertIn('version-update:semver-minor', dependabot)
+        self.assertIn('version-update:semver-major', dependabot)
 
 
 if __name__ == "__main__":
