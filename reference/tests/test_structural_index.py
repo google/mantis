@@ -161,6 +161,31 @@ class CppDeclaratorNamingTest(unittest.TestCase):
         )
 
 
+class EnclosingSymbolSuffixTest(unittest.TestCase):
+    def setUp(self):
+        import shutil
+        import tempfile
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="mantis_encl_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.code = self.tmp / "code"
+        (self.code / "cmd" / "tool").mkdir(parents=True)
+        (self.code / "a").mkdir()
+        (self.code / "b").mkdir()
+        (self.code / "main.py").write_text("def root_main():\n    return 1\n")
+        (self.code / "cmd" / "tool" / "main.py").write_text("def tool_main():\n    return 2\n")
+        (self.code / "a" / "util.py").write_text("def util_a():\n    return 3\n")
+        (self.code / "b" / "util.py").write_text("def util_b():\n    return 4\n")
+        build_structural_index(str(self.code), str(self.tmp / "state"), "snap")
+        self.idx = StructuralIndex(str(self.tmp / "state"))
+
+    def test_the_most_specific_suffix_wins_and_a_tie_is_refused(self):
+        found = self.idx.enclosing_symbol("/work/repo/cmd/tool/main.py", 1)
+        self.assertTrue(found.get("found"))
+        self.assertEqual(found["file_path"], "cmd/tool/main.py")
+        self.assertFalse(self.idx.enclosing_symbol("util.py", 1).get("found"), "two equally specific files")
+
+
 class BuildTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="mantis_sidx_build_")

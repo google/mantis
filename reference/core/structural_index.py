@@ -1836,7 +1836,7 @@ class StructuralIndex:
         directions of a component-aligned suffix match are tried -- the
         caller's own suffixes against the column exactly, and the column as a
         suffix of the caller's path via an escaped LIKE. A suffix that matches
-        MORE THAN ONE distinct catalog file is refused rather than guessed:
+        MORE THAN ONE equally specific catalog file is refused rather than guessed:
         a wrong symbol stamped onto a lineage is worse than no symbol.
         """
         empty = {"found": False, "coverage": {"partition_status": self.partition_status()}}
@@ -1868,9 +1868,17 @@ class StructuralIndex:
             f" OR file_path LIKE ? ESCAPE '\\'",
             (*suffixes, f"%/{escaped}"),
         )
-        if len(rows) != 1:
+        # The most specific component-aligned match wins ("cmd/tool/main.go" over
+        # "main.go" for a caller holding "/work/repo/cmd/tool/main.go"); only a tie
+        # between equally specific files is refused.
+        def _specificity(catalog_path: str) -> int:
+            return len(catalog_path) if catalog_path in suffixes else len(path)
+
+        best = max((_specificity(r["file_path"]) for r in rows), default=0)
+        top = [r for r in rows if _specificity(r["file_path"]) == best]
+        if len(top) != 1:
             return empty
-        return self.get_function_boundary(rows[0]["file_path"], line)
+        return self.get_function_boundary(top[0]["file_path"], line)
 
     def file_coverage(self, file_path: str) -> Dict[str, Any]:
         if not self._catalog.exists():
