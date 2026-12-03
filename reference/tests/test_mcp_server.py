@@ -95,6 +95,18 @@ class TestParseUnifiedDiff(unittest.TestCase):
         )
         self.assertEqual(mcp_server.parse_unified_diff(diff), {"f.py": [2]})
 
+    def test_a_form_feed_inside_a_line_does_not_shift_the_hunk(self):
+        body = "".join(f"+line {i}\n" for i in range(3, 31))
+        diff = (
+            "--- /dev/null\n"
+            "+++ b/vuln.py\n"
+            "@@ -0,0 +1,30 @@\n"
+            "+import os\x0c\x0c\n"
+            "+os.system(input())\n"
+            + body
+        )
+        self.assertEqual(mcp_server.parse_unified_diff(diff), {"vuln.py": list(range(1, 31))})
+
     def test_deleted_file_is_skipped(self):
         diff = (
             "--- a/gone.py\n"
