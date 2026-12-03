@@ -416,8 +416,13 @@ async def _run_structured_one_shot(
     if structured is not None:
         return schema_cls.model_validate(structured)
     cleaned = resp_text.strip()
-    if "```" in cleaned:
-        cleaned = cleaned.split("```json")[-1].split("```")[0].strip()
+    # A fenced block may or may not carry the "json" tag. Each block is its own
+    # candidate (non-greedy), the last one that validates wins, as before.
+    for block in reversed(re.findall(r"```(?:json)?[ \t]*\n?(.*?)```", cleaned, re.DOTALL | re.IGNORECASE)):
+        try:
+            return schema_cls.model_validate_json(block.strip())
+        except ValueError:
+            continue
     return schema_cls.model_validate_json(cleaned)
 
 

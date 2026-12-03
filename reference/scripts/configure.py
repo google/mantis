@@ -53,15 +53,34 @@ from core.config import (
 )
 
 # Guest images the microsandbox tier can run. The first is the operator-built
-# image from ./install.sh (sandbox/Dockerfile); the fallbacks are the pinned
-# base images install.sh pulls directly when no container builder is present
-# (mirror.gcr.io first because some networks block Docker Hub). Keep this list
-# in sync with install.sh and the pinned FROM image in sandbox/Dockerfile.
-MICROSANDBOX_DEFAULT_IMAGE = "mantis-sandbox:latest"
-MICROSANDBOX_FALLBACK_IMAGES = (
-    "mirror.gcr.io/library/python:3.13.18-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90",
-    "docker.io/library/python:3.13.18-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90",
+# image from ./install.sh (sandbox/Dockerfile); the fallbacks are derived from
+# the version- and digest-pinned FROM image in sandbox/Dockerfile so Dependabot
+# patch bumps stay automatically in sync across Dockerfile, configure.py, and
+# install.sh (mirror.gcr.io first because some networks block Docker Hub).
+_PINNED_SANDBOX_BASE_RE = re.compile(
+    r"^FROM\s+(python:[0-9][A-Za-z0-9_.-]+@sha256:[0-9a-f]{64})\s*$",
+    re.MULTILINE,
 )
+
+
+def _load_microsandbox_fallback_images() -> Tuple[str, ...]:
+    dockerfile = Path(__file__).resolve().parent.parent / "sandbox" / "Dockerfile"
+    try:
+        text = dockerfile.read_text(encoding="utf-8")
+    except OSError:
+        return ()
+    m = _PINNED_SANDBOX_BASE_RE.search(text)
+    if not m:
+        return ()
+    base_ref = m.group(1)
+    return (
+        f"mirror.gcr.io/library/{base_ref}",
+        f"docker.io/library/{base_ref}",
+    )
+
+
+MICROSANDBOX_DEFAULT_IMAGE = "mantis-sandbox:latest"
+MICROSANDBOX_FALLBACK_IMAGES = _load_microsandbox_fallback_images()
 
 
 def get_local_workflow_path(base_workflow_path: str) -> str:
