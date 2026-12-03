@@ -42,7 +42,8 @@ ensure the following prerequisites are installed and configured:
 1. **Passwordless `sudo` (`NOPASSWD`)**:
 
    - During instance initialization, `GceEnvironment` provisions the guest
-     workspace directory via SSH (`core/environments/gce_env.py:269`):
+     workspace directory via SSH (`_ensure()` in
+     `core/environments/gce_env.py`):
      ```bash
      sudo mkdir -p /workspace && sudo chown -R $(whoami) /workspace
      ```
@@ -55,9 +56,8 @@ ensure the following prerequisites are installed and configured:
 2. **`python3` Interpreter**:
 
    - `GceEnvironment` runs automated active in-guest security isolation audits
-     (`_verify_guest_isolation()` in `core/environments/gce_env.py:338`) by
-     piping a base64-encoded isolation verification script directly to
-     `python3`:
+     (`_verify_guest_isolation()` in `core/environments/gce_env.py`) by piping a
+     base64-encoded isolation verification script directly to `python3`:
      ```bash
      echo '<probe_script>' | base64 -d | python3 -
      ```
