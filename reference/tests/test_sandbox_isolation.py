@@ -313,6 +313,23 @@ class StagingBudgetTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("MANTIS_MAX_STAGING_BYTES", str(ctx_msb.exception))
 
 
+class StagingProtectedNamesTest(unittest.TestCase):
+    def test_protected_names_are_matched_whatever_their_case(self):
+        import os
+        import tempfile
+
+        from core.environments import staging
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for rel in ("app.py", ".GIT/config", ".Npmrc", ".ENV", ".NetRC"):
+                path = os.path.join(tmp, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as fh:
+                    fh.write("x\n")
+            staged = sorted(rel for _, rel in staging.get_vetted_staging_files(tmp))
+        self.assertEqual(staged, ["app.py"])
+
+
 class GceHardeningTest(unittest.IsolatedAsyncioTestCase):
     """GCE ssh calls isolate host stdin, disable agent forwarding, and probe PGA VIPs by IP."""
 
