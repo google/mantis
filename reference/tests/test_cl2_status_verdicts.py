@@ -138,6 +138,17 @@ class TestCanonicalStatusAndSurfaces(unittest.TestCase):
         ]
         self.assertEqual(uris, ["..env/config.py"])
 
+    def test_a_status_stamp_never_lowers_the_assurance_of_a_row(self):
+        for held, stamp in (("static_confirmed", "confirmed"), ("static_confirmed", "reported"),
+                            ("reproduced", "static_confirmed"), ("confirmed", "reported")):
+            db = os.path.join(self.tmp, f"{held}_{stamp}.db")
+            init_db(db)
+            write_findings(db, "a.py", [{"title": "t", "severity": "HIGH", "description": "d",
+                                         "filepath": "a.py", "status": held}], run_id="r")
+            fid = read_findings(db, run_id="r")[0]["id"]
+            update_finding_status_by_id(db, fid, "r", stamp)
+            self.assertEqual(read_findings(db, run_id="r")[0]["status"], held, f"{stamp} over {held}")
+
     def test_sarif_include_suppressed_downgrades_untriaged_reported_to_note(self):
         findings = [
             {

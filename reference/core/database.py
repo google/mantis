@@ -2030,7 +2030,14 @@ def _terminal_clause_for(status: str) -> str:
     update_finding_status_by_id so the two can never drift apart.
     """
     if status in ("reported", "confirmed", "viable", "static_confirmed"):
-        return "AND LOWER(status) NOT IN ('duplicate_merged', 'false_positive', 'non_viable', 'sample_or_test', 'mitigated', 'dynamic_confirmed', 'patch_verified')" + " AND LOWER(status) != 'accepted_risk'"
+        # Never to a lower assurance rank either: a "reported" or "confirmed" stamp
+        # does not overwrite a row that already reached static_confirmed or reproduced.
+        higher = sorted(
+            st for st, rank in FINDING_ASSURANCE_RANK.items()
+            if rank > FINDING_ASSURANCE_RANK[status] and st not in ("dynamic_confirmed", "patch_verified")
+        )
+        stronger = " AND LOWER(status) NOT IN (" + ", ".join(f"'{st}'" for st in higher) + ")" if higher else ""
+        return "AND LOWER(status) NOT IN ('duplicate_merged', 'false_positive', 'non_viable', 'sample_or_test', 'mitigated', 'dynamic_confirmed', 'patch_verified')" + stronger + " AND LOWER(status) != 'accepted_risk'"
     if status in ("dynamic_confirmed", "patch_verified"):
         return "AND LOWER(status) NOT IN ('duplicate_merged', 'mitigated', 'accepted_risk', 'patch_verified')"
     if status in ("false_positive", "non_viable", "sample_or_test"):
@@ -4154,6 +4161,10 @@ def record_artifact(db_path: str, run_id: str, artifact_type: str, filepath: str
                         if parsed.get("trust_tier") == "human_reviewed":
                             parsed["trust_tier"] = "unverified"
                             parsed["agent_claimed_human"] = True
+                        # Nor can it mint machine_confirmed by listing a verifier: only
+                        # the harness's own stamps (sandbox confirmation) raise the tier.
+                        elif parsed.get("trust_tier") == "machine_confirmed":
+                            parsed["trust_tier"] = "unverified"
                 record_okf_concept(db_path, run_id, parsed)
         except Exception:
             pass

@@ -906,6 +906,15 @@ def _is_explicit_operator_timeout(client: Any = None) -> bool:
     return bool(getattr(client, "explicit_timeout", False))
 
 
+def _run_budget_controller(controller: Any) -> Any:
+    """The run-level controller behind `controller`.
+
+    A campaign's controller is a CampaignBudgetScope whose counters cover that
+    campaign only; the run's ceilings are compared with the run's own totals.
+    """
+    return getattr(controller, "_parent", None) or controller
+
+
 def _remaining_wall_clock_budget_seconds() -> Optional[float]:
     """Remaining wall-clock seconds on the active `RunContext.budget_controller`,
     or `None` when unbounded or no controller is active. Never raises."""
@@ -914,6 +923,7 @@ def _remaining_wall_clock_budget_seconds() -> Optional[float]:
 
         rc = current_run_context.get()
         bc = getattr(rc, "budget_controller", None) if rc is not None else None
+        bc = _run_budget_controller(bc) if bc is not None else None
         cfg = getattr(bc, "config", None) if bc is not None else None
         limit = float(getattr(cfg, "max_wall_clock_seconds", 0.0) or 0.0)
         if limit <= 0.0:
@@ -2222,6 +2232,7 @@ def continuation_allowed(segments_so_far: int, turn_usage: Optional[dict]) -> "t
         controller = getattr(ctx, "budget_controller", None) if ctx is not None else None
         if controller is None:
             return True, ""
+        controller = _run_budget_controller(controller)
         cfg = getattr(controller, "config", None)
         max_tokens = int(getattr(cfg, "max_tokens", 0) or 0)
         if max_tokens > 0 and turn_usage:
