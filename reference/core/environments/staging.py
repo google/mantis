@@ -160,7 +160,7 @@ def get_vetted_staging_files(target_path: Union[str, Path]) -> List[Tuple[Path, 
 
                 rel_file = os.path.relpath(src_file, target_str).replace("\\", "/")
                 # Ensure relative path cannot escape via ../
-                if rel_file.startswith("..") or "/../" in f"/{rel_file}/":
+                if rel_file == ".." or rel_file.startswith("../") or "/../" in f"/{rel_file}/":
                     continue
 
                 vetted.append((Path(real_src), rel_file))

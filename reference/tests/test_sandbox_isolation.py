@@ -24,6 +24,7 @@ a refactor cannot quietly hand the guest a NAT uplink or a bind mount.
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -812,6 +813,48 @@ class TestInstallAndMsbExecutionPolicyDetection(unittest.TestCase):
         with mock.patch.object(microsandbox.Image, "get", side_effect=ValueError("unexpected schema")):
             with self.assertRaises(ValueError):
                 asyncio.run(env.preflight())
+
+
+class DotDotNamedPathsTest(unittest.TestCase):
+    def test_names_that_only_start_with_two_dots_are_still_in_scope(self):
+        import os
+        import tempfile
+
+        import main as mantis_main
+        from core.environments import staging
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.realpath(tmp)
+            for rel in ("..lib/a.py", "ok.py"):
+                path = os.path.join(repo, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as fh:
+                    fh.write("x = 1\n")
+            git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+            for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "c"]):
+                subprocess.run(git + args, check=True, capture_output=True)
+            found = sorted(os.path.relpath(f, repo) for f in mantis_main.discover_files(Path(repo), os.path.join(repo, "k.db")))
+            staged = sorted(rel for _, rel in staging.get_vetted_staging_files(repo))
+        self.assertEqual(found, ["..lib/a.py", "ok.py"])
+        self.assertEqual(staged, ["..lib/a.py", "ok.py"])
+
+    def test_a_windows_style_parent_escape_is_still_refused(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        import main as mantis_main
+        from core.database import canonical_filepath
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(os.path.realpath(tmp))
+            target = repo / "..lib" / "a.py"
+            target.parent.mkdir()
+            target.write_text("x = 1\n")
+            self.assertTrue(mantis_main._is_safe_discovered_file(target, repo, repo))
+            with mock.patch("main.os.path.relpath", return_value="..\\outside\\a.py"):
+                self.assertFalse(mantis_main._is_safe_discovered_file(target, repo, repo))
+            self.assertEqual(canonical_filepath(str(target), str(repo)), "..lib/a.py")
 
 
 if __name__ == "__main__":

@@ -302,14 +302,14 @@ def canonical_filepath(fp: str, target_file: str = "") -> str:
             if base:
                 try:
                     rel = os.path.relpath(path, base).replace("\\", "/")
-                    if not rel.startswith(".."):
+                    if rel != ".." and not rel.startswith("../"):
                         return "" if rel == "." else rel
                 except Exception:
                     pass
         return path
 
     def _real_workspace_path_exists(rel_under_ws: str) -> bool:
-        if not rel_under_ws or rel_under_ws == "." or rel_under_ws.startswith(".."):
+        if not rel_under_ws or rel_under_ws in (".", "..") or rel_under_ws.startswith("../"):
             return False
         roots = [path_root, jail_dir]
         if target_dir and os.path.isabs(target_dir):
@@ -349,7 +349,7 @@ def canonical_filepath(fp: str, target_file: str = "") -> str:
             raw = ""
             break
         after_ws = posixpath.normpath(raw[len("workspace/"):])
-        if after_ws in ("", ".") or after_ws.startswith(".."):
+        if after_ws in ("", ".", "..") or after_ws.startswith("../"):
             break
         if _real_workspace_path_exists(after_ws):
             break

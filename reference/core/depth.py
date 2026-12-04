@@ -389,7 +389,7 @@ def count_active_security_files(
             rel = os.path.relpath(os.path.realpath(str(fp)), root_real).replace(os.sep, "/")
         except ValueError:
             continue
-        if rel.startswith(".."):
+        if rel == ".." or rel.startswith("../"):
             continue
         tier = _source_file_tier(rel)
         if tier >= 3 or (tier == 2 and not include_tier2):
@@ -457,7 +457,7 @@ def plan_depth_batches(
             rel = os.path.relpath(os.path.realpath(fp_str), root_real).replace(os.sep, "/")
         except ValueError:
             continue
-        if rel.startswith(".."):
+        if rel == ".." or rel.startswith("../"):
             continue
         tier = _source_file_tier(rel)
         prio = _file_security_priority(rel)
