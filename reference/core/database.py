@@ -4154,6 +4154,10 @@ def record_artifact(db_path: str, run_id: str, artifact_type: str, filepath: str
                         if parsed.get("trust_tier") == "human_reviewed":
                             parsed["trust_tier"] = "unverified"
                             parsed["agent_claimed_human"] = True
+                        # Nor can it mint machine_confirmed by listing a verifier: only
+                        # the harness's own stamps (sandbox confirmation) raise the tier.
+                        elif parsed.get("trust_tier") == "machine_confirmed":
+                            parsed["trust_tier"] = "unverified"
                 record_okf_concept(db_path, run_id, parsed)
         except Exception:
             pass
