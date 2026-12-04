@@ -4148,7 +4148,9 @@ def record_artifact(db_path: str, run_id: str, artifact_type: str, filepath: str
                     # artifacts from qualifying twice.
                     # Entities and invariants scoped to a file collide the same way
                     # (two campaigns each write entities/session.md), so they qualify too.
-                    if is_file_scoped and parsed.get("resource"):
+                    # Only for a campaign's own write: a bundle import has no resource in
+                    # its metadata and keeps its verbatim ids (one row, updated in place).
+                    if is_file_scoped and candidate_resource and parsed.get("resource"):
                         res_q = str(parsed["resource"])
                         cid = str(parsed.get("concept_id") or "")
                         if cid and not cid.endswith(f"@{res_q}"):

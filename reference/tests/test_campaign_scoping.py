@@ -475,6 +475,18 @@ class SecurityGuidanceScopingTest(_DbTest):
         rows = [c for c in read_okf_concepts(self.db) if c["type"] == "Component Entity"]
         self.assertEqual(sorted(c["resource"] for c in rows), ["routes/login.ts", "routes/search.ts"])
 
+    def test_a_bundle_import_keeps_one_row_per_scoped_entity(self):
+        from core.database import import_okf_bundle, read_okf_concepts
+
+        bundle = os.path.join(self.tmp, "bundle")
+        os.makedirs(os.path.join(bundle, "workspace", "kb", "entities"))
+        with open(os.path.join(bundle, "workspace", "kb", "entities", "conf.md"), "w", encoding="utf-8") as f:
+            f.write("---\ntype: Component Entity\ntitle: Conf\nresource: routes/login.ts\n---\nConf handling\n")
+        self.assertEqual(import_okf_bundle(self.db, bundle, run_id="imp"), 1)
+        rows = [c for c in read_okf_concepts(self.db) if c["type"] == "Component Entity"]
+        self.assertEqual(len(rows), 1, [c["concept_id"] for c in rows])
+        self.assertEqual(rows[0]["generated_by"], "agent")
+
     def test_single_file_scan_tags_threat_model_with_its_file(self):
         from core.database import read_okf_concepts
 
