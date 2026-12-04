@@ -871,5 +871,16 @@ class AwsSecretKeyScrubTest(unittest.TestCase):
                 self.assertEqual(SecretScrubber.scrub(text % self.SECRET), text % "[REDACTED_AWS_SECRET_KEY]")
 
 
+class SandboxOverrideMergeTest(unittest.TestCase):
+    def test_naming_the_configured_type_keeps_its_options(self):
+        from scripts.configure import _apply_config_updates_to_dict
+
+        cfg = {"sandbox": {"type": "remote", "options": {"container": "c1", "workdir": "/w"}}}
+        _apply_config_updates_to_dict(cfg, {"sandbox": {"type": "remote", "options": {}}})
+        self.assertEqual(cfg["sandbox"]["options"], {"container": "c1", "workdir": "/w"})
+        _apply_config_updates_to_dict(cfg, {"sandbox": {"type": "gvisor", "options": {}}})
+        self.assertEqual(cfg["sandbox"], {"type": "gvisor", "options": {}}, "another type starts clean")
+
+
 if __name__ == "__main__":
     unittest.main()
