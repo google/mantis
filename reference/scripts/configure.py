@@ -1122,11 +1122,17 @@ def _apply_config_updates_to_dict(cfg: dict, updates: dict) -> None:
             current_sb = cfg.setdefault("sandbox", {})
             if "type" in sb_update:
                 new_type = sb_update["type"]
+                same_type = current_sb.get("type") == new_type
                 current_sb["type"] = new_type
                 if new_type in ("static-only", "static"):
                     current_sb["options"] = {}
                 elif "options" in sb_update and isinstance(sb_update["options"], dict):
-                    current_sb["options"] = dict(sb_update["options"])
+                    if same_type:
+                        # Naming the type already configured keeps its options
+                        # (`--sandbox remote` sends an empty options dict).
+                        current_sb.setdefault("options", {}).update(sb_update["options"])
+                    else:
+                        current_sb["options"] = dict(sb_update["options"])
             elif "options" in sb_update and isinstance(sb_update["options"], dict):
                 current_opts = current_sb.setdefault("options", {})
                 current_opts.update(sb_update["options"])
