@@ -1493,6 +1493,47 @@ class TestGceOnlyOptions(unittest.TestCase):
         self.assertIsInstance(env, GvisorEnvironment)
 
 
+class RemoteGuestStderrTest(unittest.IsolatedAsyncioTestCase):
+    async def _run_exec(self, command):
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            os.makedirs(os.path.join(tmp, "tgt"))
+            os.makedirs(os.path.join(tmp, "guest"))
+            env = RemoteTargetEnvironment(
+                target_path=os.path.join(tmp, "tgt"), transport="exec", exec_argv=["sh", "-c"],
+                workdir=os.path.join(tmp, "guest"), timeout_seconds=20)
+            try:
+                return await env.execute(command)
+            finally:
+                await env.close()
+
+    async def test_guest_stderr_is_not_a_transport_failure(self):
+        ran = await self._run_exec("echo 'poc: backend pod returned 403, exploit blocked' >&2; exit 1")
+        self.assertNotIn("SANDBOX-ERROR", ran.stderr)
+        self.assertIn("exploit blocked", ran.stderr)
+
+    async def test_a_transport_drop_after_the_command_started_is_still_one(self):
+        ran = await self._run_exec(
+            "echo 'An error occurred (TargetNotConnected) when calling the StartSession operation' >&2; exit 254")
+        self.assertIn("SANDBOX-ERROR", ran.stderr)
+
+    def test_only_the_runtimes_own_wording_marks_a_container_failure(self):
+        from core.environments.gvisor_env import GvisorEnvironment
+
+        for check in (
+            lambda rc, err: RemoteTargetEnvironment._is_remote_transport_failure("container", rc, err),
+            GvisorEnvironment._is_container_infra_error,
+        ):
+            self.assertTrue(check(125, ""))
+            self.assertTrue(check(1, "Error response from daemon: Container 0a1b2c is not running"))
+            self.assertFalse(check(1, "poc: admin service is not running"))
+        exec_failure = RemoteTargetEnvironment._is_remote_transport_failure
+        self.assertTrue(exec_failure("exec", 1, 'Error from server (NotFound): pods "target-0" not found'))
+        self.assertFalse(exec_failure("exec", 1, "poc: backend pod returned 403, exploit blocked"))
+
 class PocRanExitZeroTest(unittest.TestCase):
     def test_a_blocked_attempt_that_exits_zero_did_run(self):
         from tools.sandbox_tools import poc_ran

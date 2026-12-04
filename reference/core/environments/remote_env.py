@@ -30,6 +30,7 @@ import logging
 import os
 from pathlib import Path
 import posixpath
+import re
 import secrets
 import shlex
 import shutil
@@ -694,11 +695,12 @@ class RemoteTargetEnvironment(BaseEnvironment):
         if transport == "container":
             if returncode == 125:
                 return True
-            return any(
+            # Only the runtime's own wording: a bare "is not running" is also what
+            # a guest command says about its own service.
+            return bool(re.search(r"error response from daemon: container \S+ is not running", low)) or any(
                 m in low
                 for m in (
                     "no such container",
-                    "is not running",
                     "cannot connect to the docker daemon",
                     "cannot connect to podman",
                     "container state improper",
@@ -740,11 +742,8 @@ class RemoteTargetEnvironment(BaseEnvironment):
                 for m in (
                     "error from server",
                     "unable to connect to the server",
-                    "pod ",
-                    "pods ",
                     "container not found",
                     "no such container",
-                    "is not running",
                     "cannot connect to the docker daemon",
                     "kex_exchange_identification",
                     "host key verification failed",
