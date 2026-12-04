@@ -292,6 +292,31 @@ class SingleFileScopeTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Single-file scans may only read the scanned file", out, spelling)
         self.assertIn("package main", await rt.read_file(self.target))
 
+    async def test_dotdot_and_foreign_absolute_spellings_are_refused(self):
+        import tools.research_tools as rt
+
+        Path(self.repo, "top.go").write_text("package top // SECRET-TOP\n")
+        for spelling in (
+            f"/other/../{self.repo.lstrip('/')}/cmd/a/main.go".replace("//", "/"),
+            f"{self.repo}/cmd/a/link/../main.go",
+            "/elsewhere/top.go",
+            "/elsewhere/main.go",
+            "../srv/" + self.target.lstrip("/"),
+        ):
+            out = await rt.read_file(spelling)
+            self.assertNotIn("SECRET-TOP", out, spelling)
+            self.assertIn("Single-file scans may only read the scanned file", out, spelling)
+
+    async def test_the_scanned_file_is_readable_through_a_symlinked_ancestor(self):
+        import tools.research_tools as rt
+
+        link = os.path.join(self.tmp, "link")
+        os.symlink(self.repo, link)
+        via_link = os.path.join(link, "cmd", "a", "main.go")
+        self.ctx.target_file = via_link
+        self.assertIn("package main", await rt.read_file(via_link))
+        self.assertIn("package main", await rt.read_file("cmd/a/main.go"))
+
     async def test_list_files_shows_the_own_directory_only(self):
         import tools.research_tools as rt
 
