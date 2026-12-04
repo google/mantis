@@ -84,6 +84,21 @@ class TestExport(unittest.TestCase):
         populate(self.db, self.repo)
         self.out = os.path.join(self.repo, K.KNOWLEDGE_DIR)
 
+    def test_a_later_dismissal_does_not_replace_a_verified_row(self):
+        from core.database import current_open_findings
+
+        finding = {"title": "XSS in render", "severity": "HIGH", "description": "d", "line_numbers": [4],
+                   "filepath": "src/page.py", "cwe": "CWE-79"}
+        write_findings(self.db, "src/page.py", [dict(finding, status="dynamic_confirmed")], run_id="run-2")
+        write_findings(self.db, "src/page.py", [dict(finding, status="false_positive")], run_id="run-3")
+        K.export_knowledge(self.db, self.out, repo_root=self.repo)
+        recs = [json.loads(l) for l in Path(self.out, K.FINDINGS).read_text().splitlines()]
+        exported = [r["status"] for r in recs if r["title"] == "XSS in render"]
+        posture = [f["status"] for f in current_open_findings(self.db, repo_root=self.repo, include_unrooted=True)["findings"]
+                   if f["title"] == "XSS in render"]
+        self.assertEqual(posture, ["dynamic_confirmed"])
+        self.assertEqual(exported, posture)
+
     def test_export_writes_every_file_scrubbed_and_relative(self):
         counts = K.export_knowledge(self.db, self.out, repo_root=self.repo)
         self.assertEqual(counts["findings"], 3)
