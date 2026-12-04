@@ -280,7 +280,12 @@ class SingleFileScopeTest(unittest.IsolatedAsyncioTestCase):
 
             async def read_file(s, p):
                 p = str(p)
-                rel = os.path.relpath(p, s.repo) if p.startswith(s.repo + os.sep) else os.path.basename(p)
+                if not p.startswith("/"):
+                    rel = p  # relative: against the workdir, as the real guests do
+                elif p.startswith(s.repo + os.sep):
+                    rel = os.path.relpath(p, s.repo)
+                else:
+                    rel = os.path.basename(p)
                 return Path(s.repo, rel).read_bytes()
 
         self.ctx.sandbox = RemappingGuest(self.repo)
