@@ -479,10 +479,17 @@ def recall(
 
     # Canonicalized once, outside the row loop: the target does not change per row,
     # and _canonicalize_for_match may consult the run context on every call.
-    canon_target = _canonicalize_for_match(target) if target else ""
-    if target and active_root is not None and os.path.isabs(canon_target):
-        explicit_root = os.path.realpath(str(active_root)).rstrip("/") if str(active_root).strip() else ""
-        if explicit_root:
+    canon_target = ""
+    if target:
+        # An explicit root is the base the rows were stored against, so it speaks
+        # first; the run context and the cwd are only the fallback. Done the other
+        # way round, a cwd above the target relativized it to "repo" and matched nothing.
+        explicit_root = (
+            os.path.realpath(str(active_root)).rstrip("/")
+            if active_root is not None and str(active_root).strip() else ""
+        )
+        canon_target = None
+        if explicit_root and os.path.isabs(str(target)):
             try:
                 rt = os.path.realpath(str(target)).rstrip("/")
                 if rt == explicit_root:
@@ -490,7 +497,9 @@ def recall(
                 elif rt.startswith(explicit_root + os.sep):
                     canon_target = os.path.relpath(rt, explicit_root).replace(os.sep, "/")
             except Exception:
-                pass
+                canon_target = None
+        if canon_target is None:
+            canon_target = _canonicalize_for_match(target)
 
     for row in rows:
         if not isinstance(row, dict):
