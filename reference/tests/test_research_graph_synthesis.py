@@ -92,6 +92,10 @@ class TestResearchGraphSynthesis(unittest.TestCase):
         self.assertEqual(synth.detect_domain_archetype("Check GCP IAM permissions and role bindings"), "cloud_iam")
         self.assertEqual(synth.detect_domain_archetype("Review REST API GraphQL endpoints for injection"), "web_api")
         self.assertEqual(synth.detect_domain_archetype("General source code review"), "standard")
+        # Keywords are whole words: "flaws" holds "aws", "interesting" holds "rest".
+        self.assertEqual(synth.detect_domain_archetype("Find security flaws in the TLS record parser"), "standard")
+        self.assertEqual(synth.detect_domain_archetype("Look at interesting changes by the author"), "standard")
+        self.assertEqual(synth.detect_domain_archetype("Audit the authentication endpoints"), "web_api")
 
     def test_research_graph_synthesis_kernel(self):
         """Verifies synthesizer outputs a complete, valid WorkflowSpec for kernel archetype."""

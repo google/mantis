@@ -294,21 +294,21 @@ def extract_json_from_response(text: str) -> dict:
 # Domain Archetypes for targeted graph synthesis
 DOMAIN_ARCHETYPES: Dict[str, Dict[str, Any]] = {
     "kernel": {
-        "keywords": ["kernel", "ioctl", "driver", "syscall", "kasan", "ebpf", "memory corruption"],
+        "keywords": ["kernel", "ioctl", "driver", "drivers", "syscall", "syscalls", "kasan", "ebpf", "memory corruption"],
         "researcher_tools": ["read_file", "list_files", "report_findings", "get_findings", "get_threat_model", "record_threat_model"],
         "reproducer_tools": ["run_sandbox", "run_sandbox_with_evidence", "read_file", "write_file", "get_findings"],
         "patcher_tools": ["apply_patch", "record_patch", "run_sandbox", "run_sandbox_with_evidence", "read_file", "write_file", "get_findings", "get_security_guidance", "query_lineage"],
         "sandbox_type": "gvisor",
     },
     "cloud_iam": {
-        "keywords": ["cloud", "iam", "aws", "gcp", "azure", "privilege escalation", "permission", "rbac", "policy"],
+        "keywords": ["cloud", "iam", "aws", "gcp", "azure", "privilege escalation", "permission", "permissions", "rbac", "policy", "policies"],
         "researcher_tools": ["read_file", "list_files", "report_findings", "get_findings", "get_threat_model", "record_threat_model", "get_security_guidance"],
         "reproducer_tools": ["run_sandbox", "run_sandbox_with_evidence", "read_file", "write_file", "get_findings"],
         "patcher_tools": ["apply_patch", "record_patch", "read_file", "write_file", "get_findings", "get_security_guidance", "query_lineage"],
         "sandbox_type": "static-only",
     },
     "web_api": {
-        "keywords": ["web", "api", "rest", "graphql", "jwt", "sqli", "xss", "ssrf", "auth", "endpoint"],
+        "keywords": ["web", "api", "apis", "rest", "graphql", "jwt", "sqli", "xss", "ssrf", "auth", "authentication", "authorization", "endpoint", "endpoints"],
         "researcher_tools": ["read_file", "list_files", "report_findings", "get_findings", "get_threat_model", "record_threat_model"],
         "reproducer_tools": ["run_sandbox", "run_sandbox_with_evidence", "read_file", "write_file", "get_findings"],
         "patcher_tools": ["apply_patch", "record_patch", "run_sandbox", "run_sandbox_with_evidence", "read_file", "write_file", "get_findings", "get_security_guidance", "query_lineage"],
@@ -531,7 +531,8 @@ class ResearchGraphSynthesizer:
         """
         lower_obj = (objective or "").lower()
         for archetype, cfg in DOMAIN_ARCHETYPES.items():
-            if any(kw in lower_obj for kw in cfg["keywords"]):
+            # Whole words: "flaws" is not "aws", "interesting" is not "rest".
+            if any(re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", lower_obj) for kw in cfg["keywords"]):
                 return archetype, "objective"
 
         inferred = self._archetype_from_astm(astm)
