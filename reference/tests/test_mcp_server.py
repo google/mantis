@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -454,6 +455,12 @@ class TestPathContainment(unittest.TestCase):
         self.assertEqual(self.state.rel("app.py"), "app.py")
         self.assertEqual(self.state.rel("./app.py"), "app.py")
         self.assertEqual(self.state.rel(str(self.repo / "app.py")), "app.py")
+
+    @unittest.skipIf(os.sep == "\\", "a backslash separates paths on Windows")
+    def test_a_backslash_in_a_posix_name_is_not_a_separator(self):
+        self.assertEqual(self.state.rel("pkg\\util.py"), "pkg\\util.py")
+        self.assertEqual(self.state.rel(" app.py"), " app.py")
+        self.assertEqual(self.state.rel("   "), "")
 
     def test_scan_change_refuses_existing_files_outside_repo(self):
         outside = Path(self.tmp) / "outside.py"
