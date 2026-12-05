@@ -204,8 +204,13 @@ class MantisState:
         etc/passwd and passed ../escape through verbatim, handing the scan
         tier paths outside the repository it serves.
         """
-        clean = str(filepath or "").replace("\\", "/").strip()
-        if not clean:
+        # Names are taken as they are: on POSIX a backslash or a leading space is part
+        # of the name, and mapping `pkg\\util.py` onto `pkg/util.py` points a changed
+        # file at a different one.
+        clean = str(filepath or "")
+        if os.sep == "\\":
+            clean = clean.replace("\\", "/")
+        if not clean.strip():
             return ""
         p = Path(clean)
         if p.is_absolute():
