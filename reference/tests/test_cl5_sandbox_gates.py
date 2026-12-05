@@ -1543,5 +1543,21 @@ class PocRanExitZeroTest(unittest.TestCase):
         self.assertFalse(poc_ran(blocked, 1), "the same text with a failing exit is still a startup failure")
 
 
+class SinkSpellingTest(unittest.TestCase):
+    def test_a_sink_written_with_parens_or_a_file_prefix_still_matches_its_frame(self):
+        from tools.sandbox_tools import check_reached_sink_evidence
+
+        crash = (
+            "==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\n"
+            "    #0 0x1 in parse_header /src/p.c:12\n"
+            "    #1 0x2 in main /src/p.c:40\n"
+        )
+        for sink in ("parse_header", "parse_header()", "p.c:parse_header", "p.c:12:parse_header"):
+            present, why = check_reached_sink_evidence(crash, 1, sink_symbol=sink)
+            self.assertTrue(present, f"{sink}: {why}")
+        present, _ = check_reached_sink_evidence(crash, 1, sink_symbol="other_fn()")
+        self.assertFalse(present)
+
+
 if __name__ == "__main__":
     unittest.main()

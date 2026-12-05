@@ -271,13 +271,25 @@ def _frame_symbols(output: str, exit_code: int = 1) -> set:
     return found
 
 
-def _frame_names_sink(frames: set, sink_symbol: str) -> bool:
+def _sink_names(sink_symbol: str) -> set:
+    """The spellings a sink may carry: as given, minus a call's parentheses, minus a file prefix."""
     sink = (sink_symbol or "").strip()
-    if not sink:
-        return False
-    for sym in frames:
-        if sym == sink or sym.endswith("::" + sink) or sym.endswith("." + sink):
-            return True
+    names = {sink} if sink else set()
+    bare = re.sub(r"\s*\(.*\)\s*$", "", sink).strip()
+    if bare:
+        names.add(bare)
+        # "parse.c:parse_header" or "parse.c:12:parse_header": the name is the last non-numeric part.
+        parts = [x for x in re.split(r"(?<!:):(?!:)", bare) if x and not x.isdigit()]
+        if parts:
+            names.add(parts[-1].strip())
+    return names
+
+
+def _frame_names_sink(frames: set, sink_symbol: str) -> bool:
+    for sink in _sink_names(sink_symbol):
+        for sym in frames:
+            if sym == sink or sym.endswith("::" + sink) or sym.endswith("." + sink):
+                return True
     return False
 
 
