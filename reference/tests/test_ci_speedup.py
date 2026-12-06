@@ -150,6 +150,17 @@ class SecurityMutationRunnerTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("0 mutants target", proc.stdout)
 
+    def test_cli_a_misspelt_mutant_or_a_filter_matching_nothing_fails(self):
+        for args in (["revert_gpg_pin_typo"], ["--filter", "no_such_mutant_anywhere"]):
+            proc = subprocess.run(
+                [sys.executable, "-P", str(_REF_ROOT / "scripts" / "mutation_test.py"), *args],
+                cwd=str(_REF_ROOT),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONSAFEPATH": "1"},
+            )
+            self.assertNotEqual(proc.returncode, 0, f"{args}: {proc.stdout}{proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()
