@@ -20,6 +20,6 @@ opentelemetry-exporter-otlp-proto-http==1.45.2
 # requirements.txt with hashes.
 aiohttp>=3.14.4
 certifi>=2026.10.18
-filelock>=4.2.12
+filelock>=4.3.0
 joserfc>=1.7.6
 multidict>=6.9.1
