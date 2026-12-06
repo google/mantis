@@ -1560,5 +1560,25 @@ class PocTracebackIsNotACrashTest(unittest.TestCase):
         self.assertTrue(check_reached_sink_evidence(output=native, exit_code=1, sentinel_content="")[0])
 
 
+class GvisorMissingDirectoryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_listing_a_missing_directory_is_a_file_not_found_error(self):
+        gv = GvisorEnvironment.__new__(GvisorEnvironment)
+        gv._workdir = Path("/workspace")
+        gv.tool = "docker"
+        gv.container_name = "c"
+        gv._started = True
+
+        async def _ensure():
+            return None
+
+        gv._ensure = _ensure
+        gv._run_cmd = lambda argv, **kw: (1, "find: '/workspace/srcc': No such file or directory\n")
+        with self.assertRaises(FileNotFoundError):
+            await gv.list_files("srcc")
+        gv._run_cmd = lambda argv, **kw: (1, "OCI runtime error")
+        with self.assertRaises(RuntimeError):
+            await gv.list_files("src")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -391,6 +391,9 @@ class GvisorEnvironment(BaseEnvironment):
             ]
             rc, out = self._run_cmd(find_cmd)
             if rc != 0:
+                if "no such file or directory" in out.lower():
+                    # The same recoverable answer as the other backends give.
+                    raise FileNotFoundError(f"Directory not found in gVisor container: {directory}")
                 raise RuntimeError(f"Failed to list files in gVisor container: {out}")
             file_list = []
             for line in out.strip().splitlines():
