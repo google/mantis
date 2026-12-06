@@ -1416,6 +1416,16 @@ def run_scans(state: MantisState, rels: List[str], max_llm_calls: int, model: st
                 else:
                     day_left = max(0, daily_budget - max(used_now, used_start + spent))
                     budget_now = min(max_tokens, spent + day_left) if max_tokens > 0 else spent + day_left
+                    if budget_now <= 0:
+                        # 0 would read as "no cap" below: nothing is left, so nothing launches.
+                        for pf in (list(rel_fp) if one_process else [rel_fp]):
+                            log.write(f"\n=== mantis scan {pf} [{job_model or 'default model'}]: not launched, "
+                                      "the daily token budget is spent ===\n".encode())
+                            results.append({"file": pf, "model": job_model, "returncode": None,
+                                            "status": SCAN_OVER_BUDGET, "seconds": 0.0,
+                                            "tokens": 0, "llm_calls": 0, "granted": 0,
+                                            "pause_trigger": ""})
+                        continue
             granted = allowance(budget_now, spent, len(jobs) - i)
             if one_process:
                 # Every campaign gets an equal share of the grant, so one file
