@@ -201,7 +201,9 @@ async def read_file(filepath: str, start_line: int = 0, end_line: int = 0) -> st
                     if artifact_is_imported(resolved_db, filepath=clean_path, run_id=ctx.run_id, resource=_own_resource(ctx)) or \
                             artifact_is_imported(resolved_db, filepath=clean_path.removeprefix("workspace/"), run_id=ctx.run_id, resource=_own_resource(ctx)) or \
                             (clean_path in ("workspace/kb/THREAT_MODEL.md", "workspace/THREAT_MODEL.md", "THREAT_MODEL.md")
-                             and artifact_is_imported(resolved_db, artifact_type="threat_model", run_id=ctx.run_id, resource=_own_resource(ctx))):
+                             and artifact_is_imported(resolved_db, artifact_type="threat_model", run_id=ctx.run_id, resource=_own_resource(ctx))) or \
+                            (clean_path in ("mantis-summary.md", "workspace/mantis-summary.md")
+                             and artifact_is_imported(resolved_db, artifact_type="summary", run_id=ctx.run_id, resource=_own_resource(ctx))):
                         return wrap_untrusted_content(art, filename=clean_path) + cut_note
                     return art + cut_note
 
