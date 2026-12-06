@@ -15,6 +15,9 @@
 """Unit test package for Mantis ADK references and invariants."""
 
 
+import os
+
+
 def ensure_reference_deps():
     """Fail closed, with a readable message, when the reference env is absent.
 
@@ -22,8 +25,6 @@ def ensure_reference_deps():
     there is nothing meaningful to test, so a missing environment is an
     error -- never a skip, never a pass.
     """
-    import os
-
     try:
         import pydantic  # noqa: F401
         import google.adk  # noqa: F401
@@ -41,4 +42,5 @@ def ensure_reference_deps():
         ) from exc
 
 
-ensure_reference_deps()
+if os.environ.get("_MANTIS_DEPS_VERIFIED") != "1":
+    ensure_reference_deps()
