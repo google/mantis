@@ -1698,6 +1698,20 @@ class TestKnowledgeRefresh(KnowledgeCase):
         self.assertIn("caller.py", launched, f"index should name caller.py as a caller: {launched}")
 
 
+    def test_callers_past_the_cap_are_not_reported_as_unscanned_changed_files(self):
+        (self.repo / "caller.py").write_text("from app import helper\n\ndef use():\n    return helper(1)\n")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "add caller")
+        self.base = _git(self.repo, "rev-parse", "HEAD")
+        (self.repo / "app.py").write_text(HEAD_APP.replace("x + 0", "x + 1"), encoding="utf-8")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "touch helper")
+        # One changed file fills the cap, so the caller has no room.
+        self.run_main("--radius", "1", "--max-files", "1", scan=fake_scan())
+        scan = self.report()["scan"]
+        self.assertEqual(scan["skipped"], [], scan)
+
+
 class TestClosingIndex(DriverCase):
     """The scans already leave a repo-rooted catalog; the driver does not
     rebuild it after them, and still builds one when there is none."""
