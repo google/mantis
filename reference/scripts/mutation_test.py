@@ -711,7 +711,7 @@ MUTANTS = {
     ],
     "synth_revert_objective_precedence": [
         ("core/synthesizer.py",
-         "        lower_obj = (objective or \"\").lower()\n        for archetype, cfg in DOMAIN_ARCHETYPES.items():\n            if any(kw in lower_obj for kw in cfg[\"keywords\"]):\n                return archetype, \"objective\"",
+         "        lower_obj = (objective or \"\").lower()\n        for archetype, cfg in DOMAIN_ARCHETYPES.items():\n            # Whole words: \"flaws\" is not \"aws\", \"interesting\" is not \"rest\".\n            if any(re.search(rf\"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])\", lower_obj) for kw in cfg[\"keywords\"]):\n                return archetype, \"objective\"",
          "        lower_obj = (objective or \"\").lower()  # MUTATED: repo evidence now outranks operator intent"),
     ],
     "synth_revert_sandbox_ceiling": [
