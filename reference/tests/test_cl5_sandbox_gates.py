@@ -1543,5 +1543,22 @@ class PocRanExitZeroTest(unittest.TestCase):
         self.assertFalse(poc_ran(blocked, 1), "the same text with a failing exit is still a startup failure")
 
 
+class PocTracebackIsNotACrashTest(unittest.TestCase):
+    def test_crash_words_plus_the_pocs_own_traceback_are_not_a_crash(self):
+        from tools.sandbox_tools import check_reached_sink_evidence
+
+        output = (
+            "[*] sending payload, expecting Segmentation fault in parser\n"
+            "Traceback (most recent call last):\n"
+            '  File "workspace/repro_3.py", line 20, in <module>\n'
+            '  File "workspace/repro_3.py", line 12, in main\n'
+            "ConnectionRefusedError: [Errno 111] Connection refused\n"
+        )
+        present, reason = check_reached_sink_evidence(output=output, exit_code=1, sentinel_content="")
+        self.assertFalse(present, reason)
+        native = "==42==ERROR: AddressSanitizer: heap-buffer-overflow\n    #0 0x4005d4 in parse_header /w/a.c:7\n"
+        self.assertTrue(check_reached_sink_evidence(output=native, exit_code=1, sentinel_content="")[0])
+
+
 if __name__ == "__main__":
     unittest.main()
