@@ -2336,7 +2336,8 @@ def _main_body(
         extra = [r for r in radius_files if r not in rels and r not in skipped and r not in non_scannable_paths]
         room = (args.max_files - len(rels)) if args.max_files > 0 else len(extra)
         rels += extra[:max(0, room)]
-        skipped += extra[max(0, room):]
+        # Callers past the cap are simply not scanned: they are not part of the
+        # change, so they are not "changed files over the cap" either.
 
     # The repository's memory, as of the base commit (or --knowledge-rev on a
     # trusted main-branch refresh where `.mantis/knowledge` landed after
