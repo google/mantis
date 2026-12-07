@@ -215,6 +215,7 @@ class NonVertexOnboardingConfigureTest(unittest.TestCase):
                 buf = io.StringIO()
                 with (
                     _clean_env(**env_kw),
+                    mock.patch("google.auth.default", side_effect=RuntimeError("no adc")),
                     mock.patch.object(
                         cfg_mod,
                         "detect_capabilities",
@@ -555,7 +556,10 @@ class NonVertexOnboardingConfigureTest(unittest.TestCase):
             )
             self.assertTrue(ok_bare, msg_bare)
 
-        with _clean_env(GOOGLE_CLOUD_PROJECT="YOUR_PROJECT_ID"):
+        with (
+            _clean_env(GOOGLE_CLOUD_PROJECT="YOUR_PROJECT_ID"),
+            mock.patch("google.auth.default", side_effect=RuntimeError("no adc")),
+        ):
             ok_placeholder, _ = cfg_mod._check_single_llm_preflight(
                 "gemini-3.8-flash", {}, probe=False
             )
