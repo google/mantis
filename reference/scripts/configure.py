@@ -1180,6 +1180,10 @@ def update_workflow_config(
             if not isinstance(local_cfg, dict):
                 local_cfg = {}
                 local_payload["config"] = local_cfg
+            # A sandbox kept at the top level of the local file is read as the
+            # base; a partial update written under config would shadow it whole.
+            if isinstance(local_payload.get("sandbox"), dict) and "sandbox" not in local_cfg:
+                local_cfg["sandbox"] = local_payload.pop("sandbox")
             _apply_config_updates_to_dict(local_cfg, updates)
             if update_all_nodes and "default_model" in updates and "nodes" in wf_data:
                 local_payload["nodes"] = wf_data["nodes"]

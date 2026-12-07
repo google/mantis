@@ -878,6 +878,24 @@ class TestDynamicSandboxesAndOperatorConfig(IsolatedAsyncioTestCase):
             self.assertTrue(all(not p.startswith("..") and "TRUNCATION" not in p for p in listed))
             self.assertTrue(any("-maxdepth 25" in c for c in seen_cmds), seen_cmds)
 
+    async def test_a_partial_sandbox_update_keeps_a_sandbox_kept_at_the_top_level_of_the_local_file(self) -> None:
+        wf_path = os.path.join(self.tmp, "workflow.json")
+        local_path = os.path.join(self.tmp, "workflow.local.json")
+        base_wf = {
+            "name": "base_wf",
+            "config": {"sandbox": {"type": "static-only", "options": {}}},
+            "nodes": [{"id": "researcher", "type": "agent", "skill": "mantis-researcher", "tools": ["read_file"]}],
+            "edges": [{"from": "START", "to": "researcher"}],
+        }
+        Path(wf_path).write_text(json.dumps(base_wf), encoding="utf-8")
+        Path(local_path).write_text(
+            json.dumps({"sandbox": {"type": "gce", "options": {"project": "old-proj"}}}), encoding="utf-8")
+        configure_mod.update_workflow_config(
+            wf_path, {"sandbox": {"options": {"project": "new-proj"}}}, save=True, save_tracked=False)
+        loaded = configure_mod.load_workflow_dict(wf_path)["config"]["sandbox"]
+        self.assertEqual(loaded["type"], "gce")
+        self.assertEqual(loaded["options"]["project"], "new-proj")
+
     async def test_update_workflow_config_delta_only_and_skip_local_writes_on_no_auto_or_cli_sandbox(self) -> None:
         wf_path = os.path.join(self.tmp, "workflow.json")
         local_path = os.path.join(self.tmp, "workflow.local.json")
