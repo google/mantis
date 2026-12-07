@@ -847,5 +847,29 @@ class PgpPrivateKeyScrubTest(unittest.TestCase):
                          "-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n-----END PGP PUBLIC KEY BLOCK-----")
 
 
+class AwsSecretKeyScrubTest(unittest.TestCase):
+    SECRET = "Fake/" * 8  # 40 characters, the length of an AWS secret access key
+
+    def test_a_quoted_or_subscripted_key_name_is_redacted(self):
+        for text in (
+            '{"aws_secret_access_key": "%s"}',
+            "{'aws_secret_access_key': '%s'}",
+            'os.environ["AWS_SECRET_ACCESS_KEY"] = "%s"',
+        ):
+            with self.subTest(text=text):
+                out = SecretScrubber.scrub(text % self.SECRET)
+                self.assertNotIn(self.SECRET, out)
+                self.assertEqual(out, text % "[REDACTED_AWS_SECRET_KEY]")
+
+    def test_the_assignment_around_the_value_is_kept(self):
+        for text in (
+            "AWS_SECRET_ACCESS_KEY=%s",
+            "aws_secret_access_key = %s",
+            'boto3.client("s3", aws_secret_access_key="%s")',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(SecretScrubber.scrub(text % self.SECRET), text % "[REDACTED_AWS_SECRET_KEY]")
+
+
 if __name__ == "__main__":
     unittest.main()

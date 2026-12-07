@@ -2200,7 +2200,7 @@ def _stored_handoff(node_id: str) -> tuple[str, int]:
 
 async def _write_handoff(
     node_id: str, llm: Any, llm_request: Any, limit_tokens: Optional[int] = None
-) -> tuple[str, int]:
+) -> tuple[str, Any]:
     """Asks the stage's model for the handoff: one more request on the same
     prefix -- instruction, tools and history as sent -- plus the handoff prompt
     as a new user turn, tools switched off for the answer. When the accumulated
@@ -2208,10 +2208,12 @@ async def _write_handoff(
     (>=85% of `limit_tokens`), oldest tool responses are cleared on the copy
     (and thinking signatures stripped) so the handoff call itself cannot
     overflow and leave an empty handoff.
-    Returns (handoff text, tokens used); ("", 0) when no model is available
-    or the call fails, which must never block the continuation."""
+    Returns (handoff text, the call's usage metadata) so the caller can charge
+    the budget with the same split as every other call; ("", None) when no
+    model is available or the call fails, which must never block the
+    continuation."""
     if llm is None:
-        return "", 0
+        return "", None
     try:
         request = llm_request.model_copy(deep=True)
         eff_limit = limit_tokens
@@ -2258,7 +2260,7 @@ async def _write_handoff(
         except Exception:
             pass
         text_parts: list[str] = []
-        tokens = 0
+        usage = None
         handoff_tok = _HANDOFF_PLAIN_TEXT_TURN.set(True)
         try:
             async for response in llm.generate_content_async(request, stream=False):
@@ -2266,16 +2268,16 @@ async def _write_handoff(
                 for part in (getattr(content, "parts", None) or []):
                     if getattr(part, "text", None) and not getattr(part, "thought", False):
                         text_parts.append(part.text)
-                usage = getattr(response, "usage_metadata", None)
-                if usage and getattr(usage, "total_token_count", None):
-                    tokens = int(usage.total_token_count)
+                resp_usage = getattr(response, "usage_metadata", None)
+                if resp_usage and getattr(resp_usage, "total_token_count", None):
+                    usage = resp_usage
         finally:
             _HANDOFF_PLAIN_TEXT_TURN.reset(handoff_tok)
-        return "".join(text_parts).strip(), tokens
+        return "".join(text_parts).strip(), usage
     except Exception as exc:
         print(f"[CONTEXT CEILING] {node_id}: handoff call failed ({type(exc).__name__}: {str(exc)[:160]}).",
               file=sys.stderr)
-        return "", 0
+        return "", None
 
 
 CLEARED_TOOL_RESULT_TEXT = "[cleared by context editing]"
@@ -3081,13 +3083,19 @@ def _make_node_context_ceiling_before_model_callback(
             )
         may_continue = slot is not None and continuations < _cap()
         if may_continue:
-            handoff, used = await _write_handoff(node_id, _llm(), llm_request, limit_tokens=limit)
+            handoff, usage = await _write_handoff(node_id, _llm(), llm_request, limit_tokens=limit)
+            used = int(getattr(usage, "total_token_count", 0) or 0)
             if used:
                 try:
                     from core.context import current_run_context
                     bc = getattr(current_run_context.get(), "budget_controller", None)
                     if bc is not None:
-                        bc.record_tokens(used)
+                        bc.record_tokens(
+                            used,
+                            cached_count=int(getattr(usage, "cached_content_token_count", 0) or 0),
+                            prompt_count=int(getattr(usage, "prompt_token_count", 0) or 0),
+                            output_count=int(getattr(usage, "candidates_token_count", 0) or 0),
+                            reasoning_count=int(getattr(usage, "thoughts_token_count", 0) or 0))
                 except Exception:
                     pass
             number = continuations + 1

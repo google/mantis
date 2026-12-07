@@ -31,7 +31,7 @@ import tarfile
 from pathlib import Path
 from typing import List, Tuple, Union
 
-from .static_env import PROTECTED_METADATA_FILES, PROTECTED_VCS_DIRS
+from ._constants import PROTECTED_METADATA_FILES, PROTECTED_VCS_DIRS
 
 MAX_STAGING_FILES = 50_000
 MAX_STAGING_BYTES = 512 * 1024 * 1024
