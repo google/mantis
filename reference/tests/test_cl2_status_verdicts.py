@@ -367,6 +367,24 @@ class TestPerFindingVerdictsAndSanitizer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ref_payload["finding_verdicts"], [])
         self.assertEqual(self.rc.verdict_fallbacks, before_fb + 1)
 
+    async def test_sanitizer_keeps_the_last_verdict_when_a_reply_holds_two(self):
+        class _Resp:
+            partial = False
+            finish_reason = None
+            error_code = None
+            error_message = None
+
+            def __init__(self, text: str):
+                self.content = types.Content(role="model", parts=[types.Part.from_text(text=text)])
+
+        text = (
+            'Initial hypothesis was {"route": "confirmed", "reason": "sink reachable"}. '
+            "After reading the guard at auth.py:40 I revise: "
+            '{"route": "false_positive", "reason": "guarded at auth.py:40"}'
+        )
+        out = ResilientLiteLlm._sanitize_structured_response(_Resp(text), cfg_mod.ExtendedReviewVerdict)
+        self.assertEqual(json.loads(out.content.parts[0].text)["route"], "false_positive")
+
     async def test_full_promotion_pipeline_survives_critic_fallback_and_blocks_laundering(self):
         f1 = self._seed("Confirmed Viable", "a.py", 10)
         f2 = self._seed("Confirmed NonViable", "b.py", 20)

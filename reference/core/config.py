@@ -4041,10 +4041,14 @@ class ResilientLiteLlm(LiteLlm):
         if clean_text and clean_text not in candidates:
             candidates.append(clean_text)
 
+        # Objects found inside the text, with their position: when a reply holds
+        # several valid ones the LAST wins, like the classifier's own parser
+        # (graph_loader._parse_verdict_value), so a revised verdict is not lost.
+        found: list[tuple[int, str]] = []
         for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL | re.IGNORECASE):
             cand_fenced = m.group(1).strip()
             if cand_fenced and cand_fenced not in candidates:
-                candidates.append(cand_fenced)
+                found.append((m.start(1), cand_fenced))
 
         decoder = json.JSONDecoder()
         search_pos = 0
@@ -4057,10 +4061,14 @@ class ResilientLiteLlm(LiteLlm):
                 if isinstance(_obj, dict):
                     cand_obj = text[brace_idx:end_idx].strip()
                     if cand_obj and cand_obj not in candidates:
-                        candidates.append(cand_obj)
+                        found.append((brace_idx, cand_obj))
                 search_pos = end_idx
             except Exception:
                 search_pos = brace_idx + 1
+
+        for _pos, cand_found in sorted(found, key=lambda t: t[0], reverse=True):
+            if cand_found not in candidates:
+                candidates.append(cand_found)
 
         for cand in candidates:
             try:
