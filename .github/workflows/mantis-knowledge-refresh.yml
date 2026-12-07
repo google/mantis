@@ -32,6 +32,10 @@ on:
     inputs:
       mode:
         description: delta (what landed since the last refresh) or sweep (uncovered files)
+        type: choice
+        options:
+          - delta
+          - sweep
         required: false
         default: delta
 
