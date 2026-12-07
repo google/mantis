@@ -84,9 +84,11 @@ class SecretScrubber:
         (re.compile(r"(?<![0-9a-zA-Z_-])xox[baprs]-[0-9a-zA-Z]{10,48}(?:-[0-9a-zA-Z]{10,48})?"), "[REDACTED_SLACK_TOKEN]"),
         # AWS Access Key ID & Secrets
         (re.compile(r"(?<![A-Z0-9])(?:A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}"), "[REDACTED_AWS_KEY_ID]"),
+        # The key name may be quoted or subscripted ("aws_secret_access_key": ...,
+        # os.environ["AWS_SECRET_ACCESS_KEY"] = ...); only the value is replaced.
         (
-            re.compile(r"(?i)(aws[_-]?secret[_-]?(?:access[_-]?)?key)[ \t]{0,16}[:=][ \t]{0,16}['\"]?([A-Za-z0-9/+=]{40})['\"]?"),
-            r"\1: [REDACTED_AWS_SECRET_KEY]",
+            re.compile(r"(?i)(aws[_-]?secret[_-]?(?:access[_-]?)?key['\"]?\]?[ \t]{0,16}[:=][ \t]{0,16}['\"]?)[A-Za-z0-9/+=]{40}"),
+            r"\1[REDACTED_AWS_SECRET_KEY]",
         ),
         # JSON Web Tokens (JWT)
         (
