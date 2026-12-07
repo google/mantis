@@ -1772,6 +1772,10 @@ def validate_resume_scan_mode(
     requested = normalize_scan_mode(scan_mode_override)
     if requested == norm_recorded:
         return None
+    # "auto" means "pick for me", and the run's recorded mode is applied
+    # anyway, so spelling it out is not a switch.
+    if requested == SCAN_MODE_AUTO:
+        return None
     if requested == SCAN_MODE_UNCOVERED and norm_recorded == SCAN_MODE_FILE_BY_FILE:
         return None
     return (

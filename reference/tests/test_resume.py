@@ -249,6 +249,15 @@ class ResumeRunTest(unittest.TestCase):
             self.assertIn(f"to '{other_mode}'", out)
             self.assertNotIn("Work plan", out)
 
+    def test_resume_accepts_scan_mode_auto_spelled_out(self):
+        run = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        record_spend(self.db, run, self.files["a"], "file-by-file", tokens=10, metadata={"failed": True})
+        record_spend(self.db, run, self.files["b"], "file-by-file", tokens=10, metadata={"failed": False})
+        code, out = self.run_main("--resume", run, scan_mode="auto")
+        self.assertNotEqual(code, 64, out)
+        self.assertNotIn("cannot switch --scan-mode", out)
+        self.assertIn("file-by-file", out)
+
     def test_resume_without_a_run_to_resume_is_an_error(self):
         code, out = self.run_main("--resume")
         self.assertEqual(code, 1, out)
