@@ -2348,6 +2348,8 @@ def run_snapshot_ids(db_path: str) -> dict:
         except (TypeError, ValueError):
             continue
         snap = str((meta or {}).get("snapshot_id") or "").strip()
+        # Mantis records a commit as "git:<hex>" (a "tree:<hex>" is not a commit).
+        snap = snap.removeprefix("git:")
         if snap and _COMMIT_RE.match(snap):
             out[str(run_id)] = snap
     return out

@@ -105,6 +105,14 @@ class BackfillTest(unittest.TestCase):
         record_artifact(self.db, RUN, "plan", "workspace/plan", "x", metadata={"snapshot_id": "not a commit"})
         self.assertEqual(run_snapshot_ids(self.db), {RUN: self.commit})
 
+    def test_a_git_prefixed_snapshot_id_is_the_commit(self):
+        # Mantis records snapshot ids as "git:<hex>", not as a bare hash.
+        record_artifact(self.db, RUN, "summary", "workspace/kb/summary.md", "x",
+                        metadata={"resource": self.files["a"], "snapshot_id": f"git:{self.commit}"})
+        record_artifact(self.db, "tree-run", "summary", "workspace/kb/summary.md", "x",
+                        metadata={"snapshot_id": "tree:" + "a" * 40})
+        self.assertEqual(run_snapshot_ids(self.db), {RUN: self.commit})
+
     def test_backfill_from_the_recorded_commit_sees_a_later_edit(self):
         record_artifact(self.db, RUN, "summary", "workspace/kb/summary.md", "x",
                         metadata={"resource": self.files["a"], "snapshot_id": self.commit})
