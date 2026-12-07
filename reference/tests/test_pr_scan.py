@@ -800,10 +800,12 @@ class TestEndToEnd(DriverCase):
 
     def test_unknown_base_is_infrastructure(self):
         argv = ["--repo", str(self.repo), "--base", "1" * 40,
+                "--model", "gemini/gemini-3.8-flash", "--daily-token-budget", "0",
                 "--summary", str(self.summary)]
         with contextlib.redirect_stdout(io.StringIO()):
             rc = pr_scan.main(argv, env=self.env)
         self.assertEqual(rc, pr_scan.EXIT_OK)
+        self.assertIn("1" * 40, self.summary.read_text(encoding="utf-8"))
         with contextlib.redirect_stdout(io.StringIO()):
             rc = pr_scan.main(argv + ["--fail-closed"], env=self.env)
         self.assertEqual(rc, pr_scan.EXIT_INFRA)

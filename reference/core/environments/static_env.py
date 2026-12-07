@@ -25,22 +25,8 @@ from core.paths import (
     find_traversal_component,
 )
 
+from ._constants import PROTECTED_METADATA_FILES, PROTECTED_VCS_DIRS
 from .base import BaseEnvironment
-
-PROTECTED_VCS_DIRS = {".git", ".hg", ".svn", ".jj"}
-PROTECTED_METADATA_FILES = {
-    ".gitconfig",
-    ".gitmodules",
-    ".gitattributes",
-    ".git-credentials",
-    ".netrc",
-    ".env",
-    ".env.local",
-    ".npmrc",
-    ".pypirc",
-    ".pre-commit-config.yaml",
-    ".pre-commit-config.yml",
-}
 
 MAX_STATIC_READ_BYTES = int(
     os.environ.get("MANTIS_MAX_STATIC_READ_BYTES", str(16 * 1024 * 1024))
