@@ -1575,6 +1575,25 @@ class SinkSpellingTest(unittest.TestCase):
         present, _ = check_reached_sink_evidence(crash, 1, sink_symbol="other_fn()")
         self.assertFalse(present)
 
+    def test_a_sink_that_is_not_a_plain_name_never_matches_an_unrelated_frame(self):
+        from tools.sandbox_tools import _sink_names, check_reached_sink_evidence
+
+        def crash_in(frame):
+            return f"==1==ERROR: AddressSanitizer: heap-buffer-overflow\n    #0 0x1 in {frame} /src/p.c:1\n"
+
+        # A call chain is not its first call.
+        self.assertFalse(check_reached_sink_evidence(crash_in("main"), 1, sink_symbol="main() -> other_fn()")[0])
+        # An anonymous namespace keeps its parentheses, so a sibling in it is not a match.
+        self.assertFalse(check_reached_sink_evidence(
+            crash_in("myns::(anonymous namespace)::other"), 1,
+            sink_symbol="myns::(anonymous namespace)::parse_header()")[0])
+        # A Go receiver method is not its package.
+        self.assertFalse(check_reached_sink_evidence(
+            crash_in("parser.helper"), 1, sink_symbol="parser.(*Parser).ParseHeader()")[0])
+        # Whitespace-only or space-padded segments never become a name.
+        self.assertNotIn("", _sink_names("foo: :12"))
+        self.assertEqual(_sink_names("parse_header: 12") - {"parse_header: 12"}, {"parse_header"})
+
 
 if __name__ == "__main__":
     unittest.main()

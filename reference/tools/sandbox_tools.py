@@ -274,16 +274,20 @@ def _frame_symbols(output: str, exit_code: int = 1, native_only: bool = False) -
 
 
 def _sink_names(sink_symbol: str) -> set:
-    """The spellings a sink may carry: as given, minus a call's parentheses, minus a file prefix."""
+    """The spellings a sink may carry: as given, minus a trailing call's parentheses, minus a file prefix."""
     sink = (sink_symbol or "").strip()
     names = {sink} if sink else set()
-    bare = re.sub(r"\s*\(.*\)\s*$", "", sink).strip()
+    # Only a trailing, unnested "(...)" is a call: "main() -> other_fn()" and
+    # "ns::(anonymous namespace)::f()" keep their inner parentheses.
+    bare = re.sub(r"\s*\([^()]*\)\s*$", "", sink).strip()
     if bare:
         names.add(bare)
         # "parse.c:parse_header" or "parse.c:12:parse_header": the name is the last non-numeric part.
-        parts = [x for x in re.split(r"(?<!:):(?!:)", bare) if x and not x.isdigit()]
+        parts = [x.strip() for x in re.split(r"(?<!:):(?!:)", bare)]
+        parts = [x for x in parts if x and not x.isdigit()]
         if parts:
-            names.add(parts[-1].strip())
+            names.add(parts[-1])
+    names.discard("")
     return names
 
 
