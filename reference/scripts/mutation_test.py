@@ -2083,6 +2083,11 @@ def _parse_args(argv: list[str] | None = None):
 if __name__ == "__main__":
     cli_args = _parse_args()
     selected_names: list[str] | None = list(cli_args.mutants) if cli_args.mutants else None
+    unknown = [n for n in cli_args.mutants if n not in MUTANTS]
+    if unknown:
+        # A misspelt name would otherwise evaluate nothing and pass.
+        print(f"Mutation Testing: unknown mutant name(s): {', '.join(unknown)}", file=sys.stderr)
+        sys.exit(2)
 
     changed_ref = str(cli_args.changed_from or "").strip()
     if cli_args.changed_files is not None:
@@ -2112,6 +2117,9 @@ if __name__ == "__main__":
             for name, patches in MUTANTS.items()
             if pat.search(name) or any(pat.search(p[0]) for p in patches)
         ]
+        if not matched:
+            print(f"Mutation Testing: --filter {cli_args.filter!r} matches no mutant", file=sys.stderr)
+            sys.exit(2)
         selected_names = [s for s in selected_names if s in matched] if selected_names is not None else matched
 
     sys.exit(0 if run_mutations(selected_names, jobs=cli_args.jobs) else 1)
