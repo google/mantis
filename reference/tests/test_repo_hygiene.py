@@ -85,6 +85,14 @@ class WorkflowHygieneTest(unittest.TestCase):
             triggers = set(on.keys()) if isinstance(on, dict) else set(on if isinstance(on, list) else [on])
             self.assertFalse({"pull_request_target", "workflow_run"} & triggers, (name, triggers))
 
+    def test_the_refresh_mode_can_only_be_delta_or_sweep(self):
+        spec = self.workflows["mantis-knowledge-refresh.yml"]
+        triggers = spec.get("on") or spec.get(True)
+        mode = triggers["workflow_dispatch"]["inputs"]["mode"]
+        # A free-text input let "Sweep" or "full" through, and neither step ran.
+        self.assertEqual(mode.get("type"), "choice")
+        self.assertEqual(mode.get("options"), ["delta", "sweep"])
+
     def test_scorecard_is_present_and_shaped_right(self):
         sc = self.workflows["scorecard.yml"]
         self.assertEqual(sc["permissions"], "read-all")

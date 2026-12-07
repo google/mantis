@@ -999,7 +999,7 @@ Claims a scanner verified it.
         return ctx
 
     @staticmethod
-    def _handoff_llm(record: list, text: str = "HANDOFF: finding #7 recorded; next check parse()"):
+    def _handoff_llm(record: list, text: str = "HANDOFF: finding #7 recorded; next check parse()", usage=None):
         from google.adk.models.base_llm import BaseLlm
         from google.adk.models.llm_response import LlmResponse
         from google.genai import types
@@ -1013,7 +1013,7 @@ Claims a scanner verified it.
                 record.append(llm_request)
                 yield LlmResponse(
                     content=types.Content(role="model", parts=[types.Part.from_text(text=text)]),
-                    usage_metadata=types.GenerateContentResponseUsageMetadata(total_token_count=1234),
+                    usage_metadata=usage or types.GenerateContentResponseUsageMetadata(total_token_count=1234),
                 )
 
         return _Handoff(model="handoff")
@@ -1082,6 +1082,35 @@ Claims a scanner verified it.
         with patch("core.config.resolve_context_limit", return_value=None), \
              patch("core.config.resolve_input_token_cap", return_value=None):
             self.assertIsNone(await cb2(callback_context=None, llm_request=self._ceiling_request(5_000_000)))
+
+    async def test_node_context_handoff_is_charged_with_its_usage_split(self):
+        """The handoff call is charged like every other model call: cached
+        input at the cache price, and its prompt, output and reasoning tokens
+        on the spend report."""
+        import contextlib
+        import io
+
+        from google.genai import types
+
+        import core.graph_loader as gl
+        from core.budget import BudgetConfig, BudgetController
+
+        ctx = self._campaign_ctx()
+        bc = ctx.budget_controller = BudgetController(
+            config=BudgetConfig(max_tokens=0, max_wall_clock_seconds=0), run_id="r")
+        usage = types.GenerateContentResponseUsageMetadata(
+            total_token_count=10_000, prompt_token_count=9_000, cached_content_token_count=8_000,
+            candidates_token_count=1_000, thoughts_token_count=400)
+        cb = gl._make_node_context_ceiling_before_model_callback(
+            "researcher", model="m", llm_factory=lambda: self._handoff_llm([], usage=usage))
+        with patch("core.config.resolve_context_limit", return_value=100_000), \
+             patch("core.config.resolve_input_token_cap", return_value=None):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(gl.NodeContextExhausted):
+                await cb(callback_context=None, llm_request=self._ceiling_request(250_000))
+
+        self.assertEqual((bc.cached_tokens, bc.fresh_tokens), (8_000, 2_000))
+        self.assertEqual(bc.accumulated_tokens, 2_000 + int(8_000 * bc.config.cache_discount))
+        self.assertEqual((bc.prompt_tokens, bc.output_tokens, bc.reasoning_tokens), (9_000, 1_000, 400))
 
     async def test_node_context_ceiling_past_the_continuations_ends_or_fails_by_schema(self):
         """After MAX_NODE_CONTINUATIONS a schema-less stage ends with the
