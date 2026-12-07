@@ -457,10 +457,13 @@ class TestPathContainment(unittest.TestCase):
         self.assertEqual(self.state.rel(str(self.repo / "app.py")), "app.py")
 
     @unittest.skipIf(os.sep == "\\", "a backslash separates paths on Windows")
-    def test_a_backslash_in_a_posix_name_is_not_a_separator(self):
-        self.assertEqual(self.state.rel("pkg\\util.py"), "pkg\\util.py")
-        self.assertEqual(self.state.rel(" app.py"), " app.py")
-        self.assertEqual(self.state.rel("   "), "")
+    def test_names_the_downstream_chokepoints_would_rewrite_are_refused(self):
+        for name in ("pkg\\util.py", " app.py", "app.py ", "pkg/ util.py", "..\\outside.py", "   "):
+            self.assertEqual(self.state.rel(name), "", repr(name))
+        # The same name spelled absolute is refused too, not unescaped on the way in.
+        (self.repo / "we\\ird.py").write_text("x = 1\n", encoding="utf-8")
+        self.assertEqual(self.state.rel(str(self.repo / "we\\ird.py")), "")
+        self.assertEqual(self.state.rel("app.py"), "app.py")
 
     def test_scan_change_refuses_existing_files_outside_repo(self):
         outside = Path(self.tmp) / "outside.py"
