@@ -4146,7 +4146,11 @@ def record_artifact(db_path: str, run_id: str, artifact_type: str, filepath: str
                     # record_okf_concept directly (CRUD, bundle import) are
                     # stored verbatim; the endswith guard keeps re-recorded
                     # artifacts from qualifying twice.
-                    if doc_type in repo_doc_types and is_file_scoped and parsed.get("resource"):
+                    # Entities and invariants scoped to a file collide the same way
+                    # (two campaigns each write entities/session.md), so they qualify too.
+                    # Only for a campaign's own write: a bundle import has no resource in
+                    # its metadata and keeps its verbatim ids (one row, updated in place).
+                    if is_file_scoped and candidate_resource and parsed.get("resource"):
                         res_q = str(parsed["resource"])
                         cid = str(parsed.get("concept_id") or "")
                         if cid and not cid.endswith(f"@{res_q}"):

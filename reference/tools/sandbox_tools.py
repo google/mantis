@@ -259,10 +259,12 @@ def _sentinel_verified(sentinel_content: str, expected_nonce: str = "") -> bool:
     return True
 
 
-def _frame_symbols(output: str, exit_code: int = 1) -> set:
+def _frame_symbols(output: str, exit_code: int = 1, native_only: bool = False) -> set:
+    """Frame names in `output`. `native_only` leaves out the Python and JVM/Node
+    exception traces, which any failing script prints and which are not a crash."""
     found: set = set()
     text = output or ""
-    for pat in _FRAME_SYMBOL_RES:
+    for pat in (_FRAME_SYMBOL_RES[:1] if native_only else _FRAME_SYMBOL_RES):
         found.update(m.group(1) for m in pat.finditer(text))
     if _has_go_panic_trace(text):
         found.update(m.group(1) for m in _GO_FRAME_RE.finditer(text))
@@ -287,7 +289,8 @@ def _crash_corroborated(output: str, exit_code: int) -> bool:
     Text alone is not a crash: a changelog that says "fixed Segmentation
     fault", `cat` over a fixture, or `echo` all print the same words at exit
     0. Corroboration is a sanitizer report header, a signal exit (128+N), or
-    a non-zero exit together with a backtrace frame.
+    a non-zero exit together with a native backtrace frame (a script's own
+    exception trace is not one).
     """
     try:
         code = int(exit_code)
@@ -297,7 +300,7 @@ def _crash_corroborated(output: str, exit_code: int) -> bool:
         return True
     if code >= 128 or code < 0:
         return True
-    return code != 0 and bool(_frame_symbols(output, code))
+    return code != 0 and bool(_frame_symbols(output, code, native_only=True))
 
 
 def _no_evidence(output: str, detail: str) -> Tuple[bool, str]:

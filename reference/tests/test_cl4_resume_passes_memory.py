@@ -1170,5 +1170,26 @@ class TestRound1ReviewFixes(unittest.TestCase):
             self.assertFalse(ctx.resumed_mid_invocation and ctx.pre_pause_tokens == 0)
 
 
+class RecallFromAboveTheTargetTest(unittest.TestCase):
+    def test_an_explicit_root_wins_over_the_working_directory(self):
+        from core.database import init_db, write_findings
+        from core.memory import recall
+
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="mantis_recall_"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        repo = os.path.join(tmp, "repo")
+        os.makedirs(os.path.join(repo, "src"))
+        db = os.path.join(tmp, "k.db")
+        init_db(db)
+        write_findings(db, repo, [{"title": "t", "severity": "HIGH", "description": "d", "filepath": "src/a.py",
+                                   "status": "confirmed", "line_numbers": [1]}], run_id="r1")
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        for here in (repo, tmp):
+            os.chdir(here)
+            got = recall(db, target=repo, active_root=repo)
+            self.assertEqual(len(got["confirmed"]), 1, f"from {here}")
+
+
 if __name__ == "__main__":
     unittest.main()
