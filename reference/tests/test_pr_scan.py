@@ -800,10 +800,12 @@ class TestEndToEnd(DriverCase):
 
     def test_unknown_base_is_infrastructure(self):
         argv = ["--repo", str(self.repo), "--base", "1" * 40,
+                "--model", "gemini/gemini-3.8-flash", "--daily-token-budget", "0",
                 "--summary", str(self.summary)]
         with contextlib.redirect_stdout(io.StringIO()):
             rc = pr_scan.main(argv, env=self.env)
         self.assertEqual(rc, pr_scan.EXIT_OK)
+        self.assertIn("1" * 40, self.summary.read_text(encoding="utf-8"))
         with contextlib.redirect_stdout(io.StringIO()):
             rc = pr_scan.main(argv + ["--fail-closed"], env=self.env)
         self.assertEqual(rc, pr_scan.EXIT_INFRA)
@@ -1782,6 +1784,21 @@ class TestDailyBudgetInTheRun(DriverCase):
         self.assertEqual(probe.read_text().count("\n"), 1)
         self.assertEqual(rep["coverage"]["status"], "partial")
         self.assertEqual(rc, pr_scan.EXIT_OK)
+
+    def test_a_day_that_runs_out_when_this_run_spent_nothing_launches_no_more(self):
+        # The first scan fails having spent 0 tokens; the meter then shows the whole
+        # day gone. With 0 spent here, "nothing left" must not read as "no cap".
+        readings = iter([1_000_000, 100_000_000, 100_000_000])
+        launched = Path(self.tmp) / "launched.txt"
+
+        def counting(state, target, max_llm_calls, model):
+            with open(launched, "a") as fh:
+                fh.write(target + "\n")
+            return fake_scan(code=1, tokens=0)(state, target, max_llm_calls, model)
+
+        with mock.patch.object(pr_scan, "tokens_served_today", lambda env, **kw: next(readings)):
+            self.run_main("--max-tokens", "4M", scan=counting, daily=("--daily-token-budget", "100M"))
+        self.assertEqual(launched.read_text().count("\n"), 1, "only the first file may launch")
 
     def test_a_spent_day_launches_nothing_and_floors_review(self):
         probe = Path(self.tmp) / "launched.txt"
