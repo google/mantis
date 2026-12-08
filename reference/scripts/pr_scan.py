@@ -2437,7 +2437,15 @@ def _main_body(
 
     # Refresh only: shelve what the change rewrote and the rescan did not
     # find again, then write the merged knowledge out for the next base.
-    if args.export_knowledge:
+    # A base export that exists but could not be imported leaves this run's
+    # database without the base's findings: exporting from it would overwrite the
+    # committed knowledge with an empty one and advance its head.
+    export_blocked = extracted is not None and knowledge["imported"] is None
+    if args.export_knowledge and export_blocked:
+        knowledge["error"] = ((knowledge.get("error") or "") +
+                              " Refresh skipped: the base knowledge could not be imported, so nothing "
+                              "was exported over it.").strip()
+    elif args.export_knowledge:
         head_sha = _git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options",
                         f"{args.head}^{{commit}}", check=False).stdout.strip()
         all_delta_audited = (not skipped) and all(
