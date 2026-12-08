@@ -1621,6 +1621,10 @@ def build_report(state: MantisState, diff: str, changed: Dict[str, List[int]],
             _gap(report, r["file"],
                  f"Scan of '{r['file']}' {r['status'].replace('_', ' ')}: its content is unaudited.",
                  "Check the scan log and re-run the workflow.")
+        elif r["status"] == SCAN_AUTH_REJECTED:
+            _gap(report, r["file"],
+                 f"Scan of '{r['file']}' was stopped when the provider rejected the credentials: its content is unaudited.",
+                 "Check the credentials and model configured on the workflow step, then re-run.")
         elif r["status"] == SCAN_DEADLINE_EXCEEDED:
             _gap(report, r["file"],
                  f"Scan of '{r['file']}' did not run before the workflow wall-clock deadline: its content is unaudited.",
@@ -2424,7 +2428,14 @@ def _main_body(
             "examined": False,
         })
     rejected = next((r for r in launched_results if r["status"] == SCAN_AUTH_REJECTED), None)
-    if rejected:
+    if rejected and build_report(state, diff, changed, results, skipped, log_path,
+                                 args.fail_on, max_tokens=run_budget, daily=daily,
+                                 moves=moves, fail_closed=args.fail_closed,
+                                 knowledge=knowledge,
+                                 post_diff_min_id=post_diff_min_id).get("findings_verdict") != "BLOCK":
+        # A block already found in the files scanned before the rejection is
+        # still a block: it goes on to the report, with the rejected file
+        # listed as unaudited, instead of being dropped as "not run".
         return _not_run(
             args.summary,
             f"The model provider rejected the credentials (pipeline exit {EXIT_AUTH}) while "
