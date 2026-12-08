@@ -871,5 +871,39 @@ class AwsSecretKeyScrubTest(unittest.TestCase):
                 self.assertEqual(SecretScrubber.scrub(text % self.SECRET), text % "[REDACTED_AWS_SECRET_KEY]")
 
 
+class SlackAndAssignedCredentialScrubTest(unittest.TestCase):
+    def test_every_segment_of_a_slack_token_is_redacted(self):
+        # Built at run time: a literal token-shaped string trips secret scanners.
+        for tok in (
+            "xox" + "b-" + "-".join(["1234567890123", "1234567890123", "AbCdEfGhIjKlMnOpQrStUvWx"]),
+            "xox" + "p-" + "-".join(["1234567890", "1234567890", "1234567890", "abcdef0123456789abcdef0123456789"]),
+        ):
+            self.assertEqual(SecretScrubber.scrub(tok), "[REDACTED_SLACK_TOKEN]")
+
+    def test_camel_case_typed_and_go_assignments_are_redacted(self):
+        value = "abcdEFGH12345678"
+        for text in (
+            'dbPassword = "%s"',
+            'accessToken: "%s"',
+            '{"clientSecret": "%s"}',
+            'api_key: str = "%s"',
+            'password: string = "%s"',
+            'password := "%s"',
+            "const dbPassword = '%s'",
+        ):
+            with self.subTest(text=text):
+                out = SecretScrubber.scrub(text % value)
+                self.assertNotIn(value, out)
+                self.assertIn("[REDACTED_CREDENTIAL]", out)
+
+    def test_code_that_only_looks_like_an_assignment_is_left_alone(self):
+        for text in (
+            'password = request.form.get("password")',
+            'tokenCount = "12345678901"',
+            'password = "changeme"',
+        ):
+            self.assertEqual(SecretScrubber.scrub(text), text)
+
+
 if __name__ == "__main__":
     unittest.main()
