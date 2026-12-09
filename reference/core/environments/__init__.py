@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .base import BaseEnvironment, ProxyEnvironment, get_shared_proxy_environment
+    from .floo_env import FlooEnvironment
     from .gce_env import GceEnvironment
     from .gvisor_env import GvisorEnvironment
     from .microsandbox_env import MicrosandboxEnvironment
@@ -33,6 +34,7 @@ _ENVIRONMENT_SPECS: dict[str, tuple[str, str]] = {
     "microsandbox": (".microsandbox_env", "MicrosandboxEnvironment"),
     "gce": (".gce_env", "GceEnvironment"),
     "remote": (".remote_env", "RemoteTargetEnvironment"),
+    "floo": (".floo_env", "FlooEnvironment"),
 }
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
@@ -44,6 +46,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "StaticOnlyEnvironment": (".static_env", "StaticOnlyEnvironment"),
     "GceEnvironment": (".gce_env", "GceEnvironment"),
     "RemoteTargetEnvironment": (".remote_env", "RemoteTargetEnvironment"),
+    "FlooEnvironment": (".floo_env", "FlooEnvironment"),
 }
 
 
@@ -133,6 +136,7 @@ __all__ = [
     "StaticOnlyEnvironment",
     "GceEnvironment",
     "RemoteTargetEnvironment",
+    "FlooEnvironment",
     "ENVIRONMENTS",
     "build_environment",
     "get_shared_proxy_environment",

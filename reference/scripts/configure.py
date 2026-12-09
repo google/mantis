@@ -648,6 +648,11 @@ def is_default_or_unconfigured(config: dict, nodes: Optional[List[dict]] = None)
             iso_ok, iso_msg = verify_microsandbox_isolation_primitives()
             if not iso_ok:
                 issues.append(f"Microsandbox isolation policy unverified: {iso_msg}")
+    elif sb_type == "floo":
+        if not (sb_opts.get("api_key") or os.environ.get("FLOO_KEY") or os.environ.get("FLOO_API_KEY")):
+            issues.append(
+                "Floo sandbox requires FLOO_KEY (or FLOO_API_KEY) in the environment, or 'options.api_key' in workflow.local.json."
+            )
     elif sb_type == "remote":
         has_target = (
             (sb_opts.get("container") and not is_placeholder(sb_opts.get("container")))
@@ -766,6 +771,17 @@ async def _check_sandbox_preflight(sandbox_cfg: dict, target_path: str = "") -> 
                 "(the sandbox never pulls at run time). Run ./install.sh to provision one."
             )
         return True, f"Microsandbox ready ({virt_msg} Guest image: {cached})."
+
+    if sb_type == "floo":
+        try:
+            from core.environments.floo_env import FlooEnvironment
+
+            opts = dict(sandbox_cfg.get("options", {}) or {})
+            env = FlooEnvironment(target_path=target_path, **opts)
+            await env.preflight()
+            return True, f"Floo sandbox ready (app={env.app_name}, workdir={env.working_dir}, block_network={env.block_network})."
+        except Exception as e:
+            return False, f"Floo sandbox preflight failed: {e}"
 
     if sb_type == "remote":
         try:
@@ -1814,7 +1830,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--sandbox",
         "-s",
         type=str,
-        choices=["static-only", "static", "gvisor", "microsandbox", "gce", "remote"],
+        choices=["static-only", "static", "gvisor", "microsandbox", "gce", "remote", "floo"],
         help="Sandbox execution mechanism",
     )
     parser.add_argument(
