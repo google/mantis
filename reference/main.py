@@ -4112,6 +4112,37 @@ def _stamp_member_coverage(
     return stamped
 
 
+def _without_excluded(paths, root, exclude) -> list:
+    """`paths` minus those under the operator's `--exclude` patterns. The planner
+    proposes paths from the whole scan root, so exclusions, which govern which
+    files become campaigns, have to be applied to what it proposes too."""
+    if not exclude:
+        return list(paths)
+    from core.exclusions import is_excluded
+
+    base = os.path.realpath(str(root))
+    kept = []
+    for path in paths:
+        try:
+            rel = os.path.relpath(os.path.realpath(str(path)), base).replace(os.sep, "/")
+        except ValueError:
+            kept.append(path)
+            continue
+        if not is_excluded(rel, exclude):
+            kept.append(path)
+    return kept
+
+
+def _groups_without_excluded(groups, root, exclude) -> list:
+    """Campaign groups with excluded members removed; a group left empty goes."""
+    out = []
+    for group in groups or []:
+        members = _without_excluded(group.get("targets") or [], root, exclude)
+        if members:
+            out.append({**group, "targets": members})
+    return out
+
+
 def _normalize_campaign_groups(raw_groups) -> list[dict]:
     """Normalizes planner-proposed campaign groups into one fixed shape.
 
@@ -5051,7 +5082,9 @@ async def pipeline(
                     **planner_steering,
                 )
             if campaign_plan.get("available") and campaign_plan.get("targets"):
-                targets_to_scan = list(campaign_plan["targets"])
+                planned_targets = _without_excluded(campaign_plan["targets"], target_path, exclude)
+                if planned_targets:
+                    targets_to_scan = planned_targets
                 # Multi-target campaign groups: when the plan grouped several
                 # targets into one campaign, the flattened member list is what
                 # the cost estimate, the confirmation gate, and the coverage
@@ -5059,7 +5092,9 @@ async def pipeline(
                 # grouping itself is rebuilt after the coverage reorder below.
                 # Deduplicated order-preserving: a member the planner listed
                 # twice is still one piece of ground.
-                plan_groups = _normalize_campaign_groups(campaign_plan.get("groups"))
+                plan_groups = _groups_without_excluded(
+                    _normalize_campaign_groups(campaign_plan.get("groups")), target_path, exclude
+                )
                 if plan_groups:
                     targets_to_scan = list(
                         dict.fromkeys(m for g in plan_groups for m in g["targets"])
@@ -6373,8 +6408,10 @@ async def pipeline(
                         if isinstance(replan_result, dict) and replan_result.get(
                             "available"
                         ):
-                            new_groups = _normalize_campaign_groups(
-                                replan_result.get("groups")
+                            new_groups = _groups_without_excluded(
+                                _normalize_campaign_groups(replan_result.get("groups")),
+                                target_path,
+                                exclude,
                             )
                         if new_groups:
                             # Reconcile with pops that happened while the

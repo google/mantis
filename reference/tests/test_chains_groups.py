@@ -669,6 +669,18 @@ class TestMainCampaignGroupHelpers(unittest.TestCase):
         self.assertEqual(out[0]["hypothesis"], "h")
         self.assertEqual(out[0]["chain"], {"description": "d"})
 
+    def test_planner_targets_under_an_excluded_path_are_dropped(self):
+        from main import _groups_without_excluded, _without_excluded
+
+        root = os.path.join(self.tmp, "repo")
+        paths = [os.path.join(root, p) for p in ("src/a.py", "vendor/openssl", "vendor/zlib/z.c", "lib/b.py")]
+        self.assertEqual(_without_excluded(paths, root, ()), paths, "no exclusions: unchanged")
+        self.assertEqual(_without_excluded(paths, root, ("vendor",)),
+                         [os.path.join(root, "src/a.py"), os.path.join(root, "lib/b.py")])
+        groups = [{"targets": paths[1:3], "hypothesis": "h"}, {"targets": [paths[0], paths[1]], "hypothesis": "g"}]
+        out = _groups_without_excluded(groups, root, ("vendor",))
+        self.assertEqual(out, [{"targets": [paths[0]], "hypothesis": "g"}], "a group left empty goes")
+
     def test_normalize_returns_empty_list_on_garbage(self):
         """[] is 'no usable groups': one campaign per target, exactly-current
         behaviour. Raising here would turn a bad planner reply into a dead
