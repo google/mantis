@@ -132,6 +132,17 @@ class BackfillTest(unittest.TestCase):
         self.assertEqual(again["backfilled"], [])
         self.assertEqual({s[2] for s in again["skipped"]}, {"already has content rows"})
 
+    def test_a_campaign_that_failed_first_and_was_retried_is_backfilled(self):
+        # pkg/c.py has a failed row in setUp; the retry finished it.
+        record_spend(self.db, RUN, self.files["pkg/c"], "file-by-file", tokens=10, metadata={"failed": False})
+        summary = backfill_coverage(self.db, self.repo, list(self.files.values()), at=self.commit)
+        done = {os.path.relpath(t, self.repo) for _r, t, _n, _s in summary["backfilled"]}
+        self.assertIn(os.path.join("pkg", "c.py"), done, summary)
+        # And the reverse: a campaign whose LAST row failed stays unfilled.
+        record_spend(self.db, RUN, self.files["a"], "file-by-file", tokens=0, metadata={"failed": True})
+        again = backfill_coverage(self.db, self.repo, list(self.files.values()), at=self.commit)
+        self.assertNotIn("a.py", {os.path.relpath(t, self.repo) for _r, t, _n, _s in again["backfilled"]})
+
     def test_a_campaign_that_read_nothing_gets_no_content_rows(self):
         other = "33333333-4444-5555-6666-777777777777"
         record_run(self.db, other, "vertex_ai/gemini-3.8-flash")
