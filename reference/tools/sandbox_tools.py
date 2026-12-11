@@ -273,13 +273,29 @@ def _frame_symbols(output: str, exit_code: int = 1, native_only: bool = False) -
     return found
 
 
-def _frame_names_sink(frames: set, sink_symbol: str) -> bool:
+def _sink_names(sink_symbol: str) -> set:
+    """The spellings a sink may carry: as given, minus a trailing call's parentheses, minus a file prefix."""
     sink = (sink_symbol or "").strip()
-    if not sink:
-        return False
-    for sym in frames:
-        if sym == sink or sym.endswith("::" + sink) or sym.endswith("." + sink):
-            return True
+    names = {sink} if sink else set()
+    # Only a trailing, unnested "(...)" is a call: "main() -> other_fn()" and
+    # "ns::(anonymous namespace)::f()" keep their inner parentheses.
+    bare = re.sub(r"\s*\([^()]*\)\s*$", "", sink).strip()
+    if bare:
+        names.add(bare)
+        # "parse.c:parse_header" or "parse.c:12:parse_header": the name is the last non-numeric part.
+        parts = [x.strip() for x in re.split(r"(?<!:):(?!:)", bare)]
+        parts = [x for x in parts if x and not x.isdigit()]
+        if parts:
+            names.add(parts[-1])
+    names.discard("")
+    return names
+
+
+def _frame_names_sink(frames: set, sink_symbol: str) -> bool:
+    for sink in _sink_names(sink_symbol):
+        for sym in frames:
+            if sym == sink or sym.endswith("::" + sink) or sym.endswith("." + sink):
+                return True
     return False
 
 
