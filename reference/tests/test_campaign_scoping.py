@@ -164,6 +164,32 @@ class ReadFindingsScopePathTest(_DbTest):
         )
         self.assertNotIn("decoy-citation", self._titles("app"))
 
+    def test_scope_is_case_sensitive(self):
+        # Linux has net/netfilter/xt_DSCP.c and xt_dscp.c: two files, two scopes.
+        write_findings(
+            self.db, "",
+            [_finding("lower-file", "net/netfilter/xt_dscp.c"),
+             _finding("lower-dir", "drivers/usb/core/hub.c"),
+             _finding("cited", "lib/z.c", code_paths=["net/netfilter/xt_dscp.c:42"])],
+            run_id="r1",
+        )
+        self.assertEqual(self._titles("net/netfilter/xt_DSCP.c"), set())
+        self.assertEqual(self._titles("drivers/USB"), set())
+        self.assertEqual(self._titles("net/netfilter/xt_dscp.c"), {"lower-file", "cited"})
+        self.assertEqual(self._titles("drivers/usb"), {"lower-dir"})
+        update_status(self.db, "net/netfilter/xt_DSCP.c", "r1", "static_confirmed")
+        self.assertEqual({t: s for t, s in _statuses_by_title(self.db).items() if t in ("lower-file", "cited")},
+                         {"lower-file": "reported", "cited": "reported"})
+
+    def test_underscore_and_percent_in_a_scope_are_literal(self):
+        write_findings(
+            self.db, "",
+            [_finding("under", "pkg/a_b.py"), _finding("other", "pkg/axb.py"), _finding("pct", "pkg/100%/x.py")],
+            run_id="r1",
+        )
+        self.assertEqual(self._titles("pkg/a_b.py"), {"under"})
+        self.assertEqual(self._titles("pkg/100%"), {"pct"})
+
 
 class UpdateStatusScopeSymmetryTest(_DbTest):
     """update_status must promote exactly what read_findings(scope_path=...)
