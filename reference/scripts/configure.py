@@ -1117,16 +1117,29 @@ def _apply_config_updates_to_dict(cfg: dict, updates: dict) -> None:
     if "sandbox" in updates:
         sb_update = updates["sandbox"]
         if isinstance(sb_update, str):
-            cfg["sandbox"] = {"type": sb_update, "options": {}}
-        elif isinstance(sb_update, dict):
-            current_sb = cfg.setdefault("sandbox", {})
+            # A bare type name is the same request as {"type": name, "options": {}}.
+            sb_update = {"type": sb_update, "options": {}}
+        if isinstance(sb_update, dict):
+            current_sb = cfg.get("sandbox")
+            if not isinstance(current_sb, dict):
+                current_sb = cfg["sandbox"] = {}
+            if not isinstance(current_sb.get("options"), dict):
+                current_sb["options"] = {}
             if "type" in sb_update:
                 new_type = sb_update["type"]
+                same_type = current_sb.get("type") == new_type
                 current_sb["type"] = new_type
                 if new_type in ("static-only", "static"):
                     current_sb["options"] = {}
-                elif "options" in sb_update and isinstance(sb_update["options"], dict):
-                    current_sb["options"] = dict(sb_update["options"])
+                elif isinstance(sb_update.get("options"), dict):
+                    if same_type:
+                        # Naming the type already configured keeps its options
+                        # (`--sandbox remote` sends an empty options dict).
+                        current_sb["options"].update(sb_update["options"])
+                    else:
+                        current_sb["options"] = dict(sb_update["options"])
+                elif not same_type:
+                    current_sb["options"] = {}
             elif "options" in sb_update and isinstance(sb_update["options"], dict):
                 current_opts = current_sb.setdefault("options", {})
                 current_opts.update(sb_update["options"])
@@ -1532,7 +1545,9 @@ async def ensure_configured_async(
         if updates or overrides:
             all_updates = {**updates, **overrides} if persist_overrides else dict(updates)
             # Safety net: never allow a downgraded sandbox type to be persisted to disk
-            if all_updates.get("sandbox", {}).get("type") == "static-only" and sb_type not in ("", "static-only"):
+            sb_all = all_updates.get("sandbox")
+            sb_all_type = sb_all.get("type") if isinstance(sb_all, dict) else sb_all
+            if sb_all_type == "static-only" and sb_type not in ("", "static-only"):
                 del all_updates["sandbox"]
             # Never persist a one-shot CLI --sandbox override (or sandbox options
             # derived from it) when persist_overrides is False, while still
