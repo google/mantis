@@ -871,5 +871,39 @@ class AwsSecretKeyScrubTest(unittest.TestCase):
                 self.assertEqual(SecretScrubber.scrub(text % self.SECRET), text % "[REDACTED_AWS_SECRET_KEY]")
 
 
+class SandboxOverrideMergeTest(unittest.TestCase):
+    def test_naming_the_configured_type_keeps_its_options(self):
+        from scripts.configure import _apply_config_updates_to_dict
+
+        cfg = {"sandbox": {"type": "remote", "options": {"container": "c1", "workdir": "/w"}}}
+        _apply_config_updates_to_dict(cfg, {"sandbox": {"type": "remote", "options": {}}})
+        self.assertEqual(cfg["sandbox"]["options"], {"container": "c1", "workdir": "/w"})
+        _apply_config_updates_to_dict(cfg, {"sandbox": {"type": "gvisor", "options": {}}})
+        self.assertEqual(cfg["sandbox"], {"type": "gvisor", "options": {}}, "another type starts clean")
+
+
+    def test_a_bare_type_string_behaves_like_the_dict_with_empty_options(self):
+        from scripts.configure import _apply_config_updates_to_dict
+
+        cfg = {"sandbox": {"type": "remote", "options": {"container": "c1"}}}
+        _apply_config_updates_to_dict(cfg, {"sandbox": "remote"})
+        self.assertEqual(cfg["sandbox"]["options"], {"container": "c1"}, "the launcher passes the bare name")
+        _apply_config_updates_to_dict(cfg, {"sandbox": "gvisor"})
+        self.assertEqual(cfg["sandbox"], {"type": "gvisor", "options": {}})
+
+    def test_odd_shapes_do_not_crash_and_a_new_type_without_options_starts_clean(self):
+        from scripts.configure import _apply_config_updates_to_dict
+
+        cfg = {"sandbox": {"type": "remote", "options": None}}
+        _apply_config_updates_to_dict(cfg, {"sandbox": {"type": "remote", "options": {"container": "c2"}}})
+        self.assertEqual(cfg["sandbox"]["options"], {"container": "c2"})
+        cfg = {"sandbox": {"type": "remote", "options": {"container": "c1"}}}
+        _apply_config_updates_to_dict(cfg, {"sandbox": {"type": "gce"}})
+        self.assertEqual(cfg["sandbox"], {"type": "gce", "options": {}})
+        cfg = {"sandbox": "static-only"}
+        _apply_config_updates_to_dict(cfg, {"sandbox": {"options": {"project": "p"}}})
+        self.assertEqual(cfg["sandbox"]["options"], {"project": "p"})
+
+
 if __name__ == "__main__":
     unittest.main()
