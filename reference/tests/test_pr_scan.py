@@ -975,6 +975,26 @@ class TestKnownFindingsFollowFiles(DriverCase):
         self.assertEqual(hit["relationship"], "direct")
         self.assertEqual(rep["renamed"], {"app.py": "lib/app_v2.py"})
 
+    def test_a_credential_rejection_on_a_later_file_keeps_the_block_already_found(self):
+        self.seed_known("app.py")
+
+        launched = []
+
+        def scan(state, target, *a, **k):
+            # Files are scanned one after the other: the second one is rejected.
+            launched.append(target)
+            if len(launched) > 1:
+                return [sys.executable, "-c", f"import sys; sys.exit({pr_scan.EXIT_AUTH})"]
+            return fake_scan()(state, target, *a, **k)
+
+        rc, out = self.run_with_seed("--fail-on", "block", scan=scan)
+        self.assertEqual(rc, pr_scan.EXIT_FAILED_GATE, out)
+        rep = self.report()
+        self.assertEqual(rep["findings_verdict"], "BLOCK", rep["reasons"])
+        self.assertEqual(len(launched), 2, launched)
+        self.assertEqual([g["file"] for g in rep["coverage"]["unaudited"]], ["new.py"], rep["coverage"])
+        self.assertNotEqual(rep["coverage"]["status"], "complete")
+
     def test_a_deleted_file_with_a_finding_is_a_review(self):
         # gone.py is deleted between base and head in the fixture.
         self.seed_known("gone.py", title="Hardcoded secret", severity="HIGH")
