@@ -987,6 +987,37 @@ class TestKnownFindingsFollowFiles(DriverCase):
         rc, _ = self.run_with_seed("--fail-on", "block")
         self.assertEqual(rc, pr_scan.EXIT_OK, "a deletion is a question, not a BLOCK")
 
+    def test_a_rename_is_not_blamed_on_a_finding_in_an_untouched_file_of_the_same_name(self):
+        (self.repo / "pkg").mkdir()
+        (self.repo / "pkg" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        (self.repo / "lib").mkdir()
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "add pkg/app.py")
+        self.base = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "mv", "app.py", "lib/app_v2.py")
+        _git(self.repo, "commit", "-q", "-m", "move root app.py")
+        self.seed_known("pkg/app.py")
+        rc, _ = self.run_with_seed("--fail-on", "block")
+        rep = self.report()
+        self.assertEqual(rep["findings_verdict"], "PASS", rep["reasons"])
+        self.assertEqual(rc, pr_scan.EXIT_OK)
+        self.assertFalse([f for f in rep["findings"] if f.get("renamed_from")], rep["findings"])
+
+    def test_a_deletion_is_not_blamed_on_a_finding_in_an_untouched_file_of_the_same_name(self):
+        (self.repo / "pkg").mkdir()
+        (self.repo / "pkg" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "add pkg/app.py")
+        self.base = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "rm", "-q", "app.py")
+        _git(self.repo, "commit", "-q", "-m", "delete root app.py")
+        self.seed_known("pkg/app.py")
+        rc, _ = self.run_with_seed("--fail-on", "review")
+        rep = self.report()
+        self.assertEqual(rep["findings_verdict"], "PASS", rep["reasons"])
+        self.assertEqual(rc, pr_scan.EXIT_OK)
+        self.assertFalse(any("deletes" in r for r in rep["reasons"]), rep["reasons"])
+
     def test_an_unrelated_rename_is_not_blamed(self):
         (self.repo / "lib").mkdir()
         _git(self.repo, "mv", "new.py", "lib/other.py")

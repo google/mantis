@@ -913,6 +913,46 @@ def _finding_matches(state, stored: str, query: str) -> bool:
     return _paths_match(s, q)
 
 
+def _was_at(state, stored: str, old: str) -> bool:
+    """Whether a finding stored at `stored` lived at `old`, a path this change
+    renamed or deleted. A stored path that is still a file in the checkout is
+    some other file, even when it ends in the old name (pkg/util.py is not a
+    renamed root util.py); only a path that no longer exists falls back to the
+    component-aligned suffix match.
+
+    `stored` comes from the database, not from the caller, so it is probed only
+    when it resolves inside the repository: a `..` component, an absolute path
+    outside the checkout, or a symlink that leaves it is never `stat`ed, and such
+    a path falls back to the suffix match (the pre-probe behaviour)."""
+    def clean(value: str) -> str:
+        text = str(value or "").replace("\\", "/")
+        while text.startswith("./"):
+            text = text[2:]
+        return text
+
+    s, o = clean(stored), clean(old)
+    if not s.strip("/") or not o.strip("/"):
+        return False
+    if s.strip("/") == o.strip("/"):
+        return True
+    try:
+        repo = Path(state.repo).resolve()
+        if s.startswith("/"):
+            rel = Path(s).resolve().relative_to(repo)
+        elif ".." in Path(s).parts:
+            rel = None
+        else:
+            rel = Path(s)
+        if rel is not None:
+            probe = (repo / rel).resolve()
+            probe.relative_to(repo)
+            if probe.is_file():
+                return False
+    except (OSError, ValueError):
+        pass
+    return _paths_match(s.strip("/"), o.strip("/"))
+
+
 def _uncovered(state: MantisState, rel_files: List[str]) -> Optional[List[str]]:
     """Changed files no recorded campaign ever covered, else None if unknowable.
 
@@ -1200,14 +1240,14 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
             via_rename = ""
             if not matched_files:
                 for old, new in moved.items():
-                    if _paths_match(f_fp, old) and new in changed:
+                    if _was_at(state, f_fp, old) and new in changed:
                         matched_files = [new]
                         via_rename = old
                         break
             in_file = bool(matched_files)
             in_radius = not in_file and any(_finding_matches(state, f_fp, r) for r in radius_files)
             if not in_file and not in_radius:
-                if any(_paths_match(f_fp, d) for d in removed):
+                if any(_was_at(state, f_fp, d) for d in removed):
                     sev = str(f.get("severity") or f.get("priority") or "").upper()
                     raise_to(VERDICT_REVIEW,
                              f"Open finding '{f.get('title')}' ({sev or 'unrated'}) was in "

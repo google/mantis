@@ -455,6 +455,39 @@ class TestPathContainment(unittest.TestCase):
         self.assertEqual(self.state.rel("./app.py"), "app.py")
         self.assertEqual(self.state.rel(str(self.repo / "app.py")), "app.py")
 
+    def test_was_at_never_probes_outside_the_repo(self):
+        import os
+        from unittest import mock
+
+        from scripts.mcp_server import _was_at
+
+        (self.repo / "pkg").mkdir(exist_ok=True)
+        (self.repo / "pkg" / "util.py").write_text("x = 1\n", encoding="utf-8")
+        outside = Path(self.tmp) / "outside"
+        outside.mkdir()
+        (outside / "util.py").write_text("x = 1\n", encoding="utf-8")
+        os.symlink(outside, self.repo / "esc")
+        # A file that still exists in the checkout is not the renamed root file.
+        self.assertFalse(_was_at(self.state, "pkg/util.py", "util.py"))
+        self.assertFalse(_was_at(self.state, "./pkg/util.py", "./util.py"))
+        self.assertFalse(_was_at(self.state, str(self.repo / "pkg" / "util.py"), "util.py"))
+        # A stored path that is gone does fall back to the suffix match.
+        self.assertTrue(_was_at(self.state, "gone/util.py", "util.py"))
+        self.assertTrue(_was_at(self.state, "./util.py", "util.py"))
+        self.assertTrue(_was_at(self.state, str(self.repo / "gone" / "util.py"), "util.py"))
+        # Paths that leave the repo are never stat-ed: `..`, an absolute path outside, a symlink out.
+        seen = []
+        real = Path.is_file
+
+        def spy(path_self, *a, **k):
+            seen.append(str(path_self))
+            return real(path_self, *a, **k)
+
+        with mock.patch.object(Path, "is_file", spy):
+            for stored in ("../outside/util.py", "pkg/../../outside/util.py", str(outside / "util.py"), "esc/util.py"):
+                _was_at(self.state, stored, "util.py")
+        self.assertFalse([p for p in seen if str(outside) in p], seen)
+
     def test_scan_change_refuses_existing_files_outside_repo(self):
         outside = Path(self.tmp) / "outside.py"
         outside.write_text("x = 1\n", encoding="utf-8")
