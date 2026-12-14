@@ -943,6 +943,29 @@ class DirectorySliceScopingTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ctrl.audit_code_reads, 1)
 
 
+class StemReadDotDirectoryTest(unittest.TestCase):
+    def test_a_read_inside_a_dot_directory_slice_is_in_scope(self):
+        from core.graph_loader import _is_in_scope_stem_code_read
+        from main import _is_in_scope_code_read
+
+        with tempfile.TemporaryDirectory() as td:
+            root = os.path.realpath(td)
+            ci = os.path.join(root, ".github")
+            other = os.path.join(root, "src")
+            os.makedirs(os.path.join(ci, "workflows"))
+            os.makedirs(other)
+            Path(ci, "workflows", "ci.yml").write_text("on: push\n")
+            Path(other, "a.py").write_text("x = 1\n")
+            ctx = RunContext(jail_dir=root, db_path="", target_file=ci, group_targets=(ci,),
+                             scan_mode="cross-functional")
+            for fp in (".github/workflows/ci.yml", "./.github/workflows/ci.yml"):
+                call = {"filepath": fp}
+                self.assertTrue(_is_in_scope_code_read(ctx, "read_file", call), fp)
+                self.assertTrue(_is_in_scope_stem_code_read(ctx, "read_file", call),
+                                f"the stem helper must agree with main's for {fp}")
+            self.assertFalse(_is_in_scope_stem_code_read(ctx, "read_file", {"filepath": "src/a.py"}))
+
+
 class WorkspaceReadFallbackScopeTest(unittest.IsolatedAsyncioTestCase):
     async def test_read_file_fallbacks_do_not_return_a_sibling_campaigns_notes(self):
         from core.context import RunContext, current_run_context
