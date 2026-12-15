@@ -291,6 +291,46 @@ def _install_gemini_continuation_patch() -> None:
 
 _install_gemini_continuation_patch()
 
+
+def _install_vertex_model_garden_status_patch() -> None:
+    """Preserves upstream HTTP status codes in LiteLLM's VertexAIModelGardenModels.
+
+    LiteLLM's `VertexAIModelGardenModels.completion()` catches every sync
+    exception and re-raises `VertexAIError(status_code=500, message=str(e))`,
+    erasing the original `OpenAILikeError.status_code` (400, 401, 403, 404,
+    408, 429, 503, 504) — unlike its sibling `VertexAIPartnerModels.completion()`,
+    which re-raises exceptions that already carry `status_code`. Unwrapping
+    `err.__context__` restores identical HTTP status semantics on sync and async
+    paths (so 429/503 scale-to-zero or capacity responses retry cleanly and
+    400/401/403/404 errors fail fast instead of retrying as 500).
+    """
+    try:
+        from litellm.llms.vertex_ai.vertex_model_garden.main import (
+            VertexAIModelGardenModels,
+        )
+    except Exception:
+        return
+    if getattr(VertexAIModelGardenModels, "_mantis_status_patched", False):
+        return
+    orig_completion = VertexAIModelGardenModels.completion
+
+    def _patched_completion(self, *args, **kwargs):
+        try:
+            return orig_completion(self, *args, **kwargs)
+        except Exception as err:
+            err_status = getattr(err, "status_code", None)
+            ctx = getattr(err, "__context__", None)
+            ctx_status = getattr(ctx, "status_code", None)
+            if err_status == 500 and isinstance(ctx_status, int) and ctx_status != 500:
+                raise ctx from None
+            raise
+
+    VertexAIModelGardenModels.completion = _patched_completion
+    VertexAIModelGardenModels._mantis_status_patched = True
+
+
+_install_vertex_model_garden_status_patch()
+
 try:
     from google.adk.models.lite_llm import LiteLlm, LiteLLMClient, LlmCapabilities
     from pydantic import Field, PrivateAttr
@@ -516,7 +556,7 @@ _VERSIONED_REASONING_FAMILY_RE = re.compile(
     r"(?:^|[/:_-])(?:"
     r"gemini-(?:2\.5|3(?:\.\d+|[-_]|$))"
     r"|glm-5(?:\.\d+|[-_]|$)"
-    r"|deepseek-r1(?:[-_.]|$)"
+    r"|deepseek-(?:r1|reasoner|v3\.[1-9]|v[4-9](?:\.\d+)?)(?:[-_.]|$)"
     r"|qwen3(?:[-_.]|$)"
     r"|gpt-5(?:\.\d+|[-_]|$)"
     r"|o1(?:[-_]|$)"
@@ -565,6 +605,8 @@ def normalize_model_id(model_id: str) -> str:
         "vertex_ai/openai/zai-org/glm-5.2-maas",
     ):
         return "vertex_ai/openai/zai-org/glm-5.2-maas"
+    if cleaned.startswith("deepseek-ai/") and cleaned.endswith("-maas"):
+        return f"vertex_ai/{cleaned}"
     return cleaned
 
 
@@ -593,7 +635,7 @@ def _is_deterministic_non_retryable_exc(e: Exception) -> bool:
 
 
 def is_rate_limit_error(e: Exception) -> bool:
-    """Detects whether an exception represents a 429 / RateLimitError / RESOURCE_EXHAUSTED error."""
+    """Detects whether an exception represents a 429 / 503 / 529 transient capacity or rate-limit error."""
     try:
         import litellm
         if isinstance(e, (getattr(litellm, "RateLimitError", ()), getattr(litellm.exceptions, "RateLimitError", ()))):
@@ -807,6 +849,49 @@ def output_cap_from_error(e: Exception) -> Optional[int]:
         if m.groupdict().get("bound") == "exclusive":
             cap -= 1
         return cap if 0 < cap < asked else None
+    return None
+
+
+_REASONING_EFFORT_ALLOWED_RE = re.compile(
+    r"reasoning_effort\s+(?:must be|should be|only supports|allowed(?:\s+values?)?)\s*[:=]?\s*([^\n.;]+)",
+    re.IGNORECASE,
+)
+_KNOWN_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_EFFORT_FALLBACK_PREFERENCE = {
+    "medium": ("high", "low"),
+    "xhigh": ("high", "medium", "low"),
+    "max": ("high", "xhigh", "medium", "low"),
+    "high": ("low", "medium"),
+    "minimal": ("low", "none", "medium"),
+    "low": ("minimal", "medium", "high"),
+}
+
+
+def reasoning_effort_fallback_from_error(
+    e: Exception, asked: Optional[str] = None
+) -> Optional[str]:
+    """Returns a server-accepted `reasoning_effort` when a provider rejects
+    the requested level with an explicit allowed list (e.g. vLLM DeepSeek V4.1:
+    'DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, or ...').
+    Returns None for any other error or when `asked` is already allowed."""
+    m = _REASONING_EFFORT_ALLOWED_RE.search(str(e))
+    if not m:
+        return None
+    clause = m.group(1).lower()
+    allowed = {
+        tok
+        for tok in _KNOWN_REASONING_EFFORTS
+        if re.search(rf"\b{re.escape(tok)}\b", clause)
+    }
+    if not allowed:
+        return None
+    asked_norm = str(asked or "").strip().lower()
+    if asked_norm and asked_norm in allowed:
+        return None
+    prefs = _EFFORT_FALLBACK_PREFERENCE.get(asked_norm, ("high", "low", "medium"))
+    for cand in prefs:
+        if cand in allowed:
+            return cand
     return None
 
 
@@ -1031,6 +1116,39 @@ async def _close_stream_quietly(*objs: Any) -> None:
             pass
 
 
+_VERTEX_MAAS_DATED_SUFFIX_RE = re.compile(r"-(?:\d{4}|\d{8})-maas$", re.IGNORECASE)
+
+
+def _vertex_maas_cost_fallback_candidates(model_name: str) -> list[str]:
+    """Candidate `litellm.model_cost` keys for dated or openai-routed Vertex MaaS IDs.
+
+    Vertex Model Garden often publishes dated snapshots (e.g.
+    `vertex_ai/deepseek-ai/deepseek-v4.1-flash-1017-maas`) before LiteLLM's
+    bundled cost map registers the dated ID, while the unpinned `-maas` sibling
+    (`vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas`) is already registered.
+    Similarly, `vertex_ai/openai/<publisher>/<model>-maas` routes through the
+    Model Garden OpenAPI handler even when `model_cost` indexes the model under
+    `vertex_ai/<publisher>/<model>-maas`. Only strips `openai/` when another
+    publisher segment follows it, preserving publisher IDs such as
+    `vertex_ai/openai/gpt-oss-120b-maas`.
+    """
+    cleaned = str(model_name or "").strip()
+    if not (cleaned.startswith("vertex_ai/") and cleaned.lower().endswith("-maas")):
+        return []
+    seeds = [cleaned]
+    if cleaned.startswith("vertex_ai/openai/") and cleaned.count("/") >= 3:
+        seeds.append(f"vertex_ai/{cleaned[len('vertex_ai/openai/'):]}")
+    candidates: list[str] = []
+    for seed in seeds:
+        if seed != cleaned and seed not in candidates:
+            candidates.append(seed)
+        if _VERTEX_MAAS_DATED_SUFFIX_RE.search(seed):
+            unpinned = _VERTEX_MAAS_DATED_SUFFIX_RE.sub("-maas", seed)
+            if unpinned != cleaned and unpinned not in candidates:
+                candidates.append(unpinned)
+    return candidates
+
+
 def resolve_output_ceiling(model: str) -> Optional[int]:
     """The output-token ceiling to request for `model`: the most it allows.
 
@@ -1045,26 +1163,42 @@ def resolve_output_ceiling(model: str) -> Optional[int]:
     rejects the request, and ResilientLiteLlm retries at that ceiling.
     """
     name = str(model or "")
+    raw_ceiling: Optional[int] = None
     try:
         import litellm
         known = litellm.get_max_tokens(name)
         if known:
             raw_ceiling = int(known)
-            max_input = resolve_context_limit(name)
-            if isinstance(max_input, int) and max_input > 0 and raw_ceiling >= max_input:
-                quarter = max(4096, max_input // 4) if max_input > 8192 else max(1, max_input // 2)
-                return min(raw_ceiling, quarter, 32768)
-            return raw_ceiling
     except Exception:
         pass
+    if raw_ceiling is None:
+        try:
+            import litellm
+            model_cost = getattr(litellm, "model_cost", None)
+            if isinstance(model_cost, Mapping) and name not in model_cost:
+                for cand in _vertex_maas_cost_fallback_candidates(name):
+                    entry = model_cost.get(cand)
+                    if isinstance(entry, Mapping):
+                        val = entry.get("max_output_tokens") or entry.get("max_tokens")
+                        if isinstance(val, int) and val > 0:
+                            raw_ceiling = val
+                            break
+        except Exception:
+            pass
+    if raw_ceiling is not None and raw_ceiling > 0:
+        max_input = resolve_context_limit(name)
+        if isinstance(max_input, int) and max_input > 0 and raw_ceiling >= max_input:
+            quarter = max(4096, max_input // 4) if max_input > 8192 else max(1, max_input // 2)
+            return min(raw_ceiling, quarter, 32768)
+        return raw_ceiling
     if "claude" in name.lower():
         return CLAUDE_DEFAULT_MAX_OUTPUT_TOKENS
     return None
 
 
 def extract_rate_limit_detail(e: Exception) -> str:
-    """Extracts a succinct summary of the rate limit reason from the exception."""
-    msg = str(e)
+    """Extracts a succinct summary of a 429 / 503 / 529 error from the exception."""
+    msg = str(e).strip()
     if "RESOURCE_EXHAUSTED" in msg:
         m = re.search(r"Quota exceeded for ([^.\s]+(?:\.[^.\s]+)*)", msg)
         if m:
@@ -1075,7 +1209,25 @@ def extract_rate_limit_detail(e: Exception) -> str:
         return "Tokens per minute limit exceeded"
     if "requests_per_minute" in msg:
         return "Requests per minute limit exceeded"
+    status = _http_status_of(e)
+    body = msg.split(" - ", 1)[1].strip() if " - " in msg else msg
+    first_line = " ".join(body.splitlines()).strip()
+    if len(first_line) > 160:
+        first_line = first_line[:157].rstrip() + "..."
+    if first_line and first_line.lower() not in ("429", "503", "529", "rate limit", "too many requests"):
+        return f"HTTP {status}: {first_line}" if status else first_line
+    if status == 503:
+        return "Service unavailable (503)"
+    if status == 529:
+        return "Overloaded (529)"
     return "Rate limit (429)"
+
+
+def _rate_limit_log_prefix(e: Exception, model_name: str) -> str:
+    status = _http_status_of(e)
+    if status == 503:
+        return f"[SERVICE UNAVAILABLE] HTTP 503 on '{model_name}'"
+    return f"[RATE LIMIT] HTTP {status or 429} on '{model_name}'"
 
 
 def compute_full_jitter_delay(
@@ -1507,6 +1659,14 @@ def resolve_context_limit(model: Any) -> Optional[int]:
         if m_fam:
             candidates.append(m_fam.group(1))
         for cand in candidates:
+            entry = model_cost.get(cand)
+            if isinstance(entry, Mapping):
+                val = entry.get("max_input_tokens")
+                if isinstance(val, int) and val > 0:
+                    return val
+
+    if isinstance(model_cost, Mapping) and model_name not in model_cost:
+        for cand in _vertex_maas_cost_fallback_candidates(model_name):
             entry = model_cost.get(cand)
             if isinstance(entry, Mapping):
                 val = entry.get("max_input_tokens")
@@ -3260,7 +3420,7 @@ class ResilientLiteLLMClient(LiteLLMClient):
                 if is_rate_limit_error(e):
                     _observe("rate_limit_retries")
                     err_detail = extract_rate_limit_detail(e)
-                    prefix = f"[RATE LIMIT] 429 Quota Exceeded on '{model_name}'"
+                    prefix = _rate_limit_log_prefix(e, model_name)
                 else:
                     err_detail = f"{type(e).__name__}: {e}"
                     prefix = f"[LLM RETRY] Transient error on '{model_name}'"
@@ -3461,7 +3621,7 @@ class ResilientLiteLLMClient(LiteLLMClient):
                 if is_rate_limit_error(e):
                     _observe("rate_limit_retries")
                     err_detail = extract_rate_limit_detail(e)
-                    prefix = f"[RATE LIMIT] 429 Quota Exceeded on '{model_name}'"
+                    prefix = _rate_limit_log_prefix(e, model_name)
                 else:
                     err_detail = f"{type(e).__name__}: {e}"
                     prefix = f"[LLM RETRY] Transient error on '{model_name}'"
@@ -3544,7 +3704,7 @@ class ResilientLiteLLMClient(LiteLLMClient):
                 if is_rate_limit_error(e):
                     _observe("rate_limit_retries")
                     err_detail = extract_rate_limit_detail(e)
-                    prefix = f"[RATE LIMIT] 429 Quota Exceeded on '{model_name}'"
+                    prefix = _rate_limit_log_prefix(e, model_name)
                 else:
                     err_detail = f"{type(e).__name__}: {e}"
                     prefix = f"[LLM RETRY] Transient error on '{model_name}'"
@@ -3621,7 +3781,7 @@ class ResilientLiteLLMClient(LiteLLMClient):
                 if is_rate_limit_error(e):
                     _observe("rate_limit_retries")
                     err_detail = extract_rate_limit_detail(e)
-                    prefix = f"[RATE LIMIT] 429 Quota Exceeded on '{model_name}'"
+                    prefix = _rate_limit_log_prefix(e, model_name)
                 else:
                     err_detail = f"{type(e).__name__}: {e}"
                     prefix = f"[LLM RETRY] Transient error on '{model_name}'"
@@ -4287,6 +4447,21 @@ class ResilientLiteLlm(LiteLlm):
         self._additional_args = copied
         return True
 
+    def _adjust_reasoning_effort(self, effort: str) -> bool:
+        """Adjusts this model's `reasoning_effort` for this and future calls
+        when the provider rejects the requested level with an allowed list."""
+        additional = getattr(self, "_additional_args", None)
+        if not isinstance(additional, dict):
+            return False
+        current = str(additional.get("reasoning_effort") or "").strip().lower()
+        target = str(effort or "").strip().lower()
+        if not target or current == target:
+            return False
+        copied = dict(additional)
+        copied["reasoning_effort"] = target
+        self._additional_args = copied
+        return True
+
     def _maybe_build_regression_nudge(self, response: Any) -> Optional[str]:
         """In `--scan-mode changed`, returns a one-shot reminder message when
         `researcher` or `reviewer` attempts to finish without calling
@@ -4749,6 +4924,18 @@ class ResilientLiteLlm(LiteLlm):
                     )
                     continue
 
+                asked_effort = (getattr(self, "_additional_args", None) or {}).get("reasoning_effort")
+                effort_fallback = reasoning_effort_fallback_from_error(e, asked=asked_effort)
+                if effort_fallback and self._adjust_reasoning_effort(effort_fallback):
+                    model_name = str(getattr(self, "model", getattr(llm_request, "model", "llm")))
+                    print(
+                        f"\n[LLM RETRY] '{model_name}' does not accept reasoning_effort={asked_effort!r}; "
+                        f"retrying with reasoning_effort={effort_fallback!r}...",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    continue
+
                 if is_auth_error(e):
                     if not auth_refreshed and is_token_refreshable_auth_error(e) and try_refresh_auth():
                         auth_refreshed = True
@@ -4822,7 +5009,7 @@ class ResilientLiteLlm(LiteLlm):
                 model_name = str(getattr(self, "model", llm_request.model if hasattr(llm_request, "model") else "llm"))
                 if is_rate_limit_error(e):
                     err_detail = extract_rate_limit_detail(e)
-                    prefix = f"[RATE LIMIT] 429 Quota Exceeded on '{model_name}'"
+                    prefix = _rate_limit_log_prefix(e, model_name)
                 else:
                     err_detail = f"{type(e).__name__}: {e}"
                     prefix = f"[LLM RETRY] Transient error on '{model_name}'"

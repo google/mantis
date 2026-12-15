@@ -905,5 +905,417 @@ class SandboxOverrideMergeTest(unittest.TestCase):
         self.assertEqual(cfg["sandbox"]["options"], {"project": "p"})
 
 
+class VertexDeepSeekMaasTest(unittest.TestCase):
+    """Covers Vertex AI DeepSeek MaaS normalization, reasoning forwarding, and cost-map fallback."""
+
+    def test_bare_deepseek_maas_normalizes_to_vertex_ai(self):
+        self.assertEqual(
+            C.normalize_model_id("deepseek-ai/deepseek-v4.1-flash-1017-maas"),
+            "vertex_ai/deepseek-ai/deepseek-v4.1-flash-1017-maas",
+        )
+        self.assertEqual(
+            C.normalize_model_id("vertex_ai/deepseek-ai/deepseek-v4.1-flash-1017-maas"),
+            "vertex_ai/deepseek-ai/deepseek-v4.1-flash-1017-maas",
+        )
+        # Non-Vertex providers and non-MaaS IDs must pass through unchanged.
+        for untouched in (
+            "deepseek/deepseek-v4-flash",
+            "deepseek/deepseek-reasoner",
+            "together_ai/deepseek-ai/DeepSeek-V4.1-Flash",
+            "deepseek-ai/deepseek-v4-flash",
+        ):
+            self.assertEqual(C.normalize_model_id(untouched), untouched)
+
+    def test_deepseek_reasoning_families_forward_effort_and_skip_non_reasoning(self):
+        clean_env = {"VERTEXAI_PROJECT": "test-project", "VERTEXAI_LOCATION": "global"}
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            for model_id in (
+                "deepseek-ai/deepseek-v4.1-flash-1017-maas",
+                "vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas",
+                "vertex_ai/deepseek-ai/deepseek-v3.2-maas",
+                "vertex_ai/deepseek-ai/deepseek-r1-0528-maas",
+                "deepseek/deepseek-reasoner",
+                "deepseek/deepseek-v4-pro",
+            ):
+                _, kw = C.get_llm_kwargs(model_id=model_id, reasoning_effort="medium")
+                self.assertEqual(
+                    kw.get("allowed_openai_params"),
+                    ["reasoning_effort"],
+                    f"{model_id} should preserve reasoning_effort under drop_params=True",
+                )
+
+            for non_reasoning in (
+                "deepseek/deepseek-v3",
+                "deepseek/deepseek-chat",
+                "deepseek/deepseek-coder",
+                "vertex_ai/deepseek-ai/deepseek-ocr-maas",
+                "vertex_ai/deepseek-example",
+            ):
+                _, kw = C.get_llm_kwargs(model_id=non_reasoning, reasoning_effort="medium")
+                self.assertNotIn("allowed_openai_params", kw, non_reasoning)
+
+    def test_dated_and_openai_routed_vertex_maas_fall_back_to_base_limits(self):
+        import litellm
+
+        synthetic_cost = {
+            "vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas": {
+                "max_input_tokens": 1_048_576,
+                "max_output_tokens": 1_048_576,
+                "max_tokens": 1_048_576,
+            },
+            "vertex_ai/zai-org/glm-5.2-maas": {
+                "max_input_tokens": 1_000_000,
+                "max_output_tokens": 64_000,
+                "max_tokens": 64_000,
+            },
+            "vertex_ai/openai/gpt-oss-120b-maas": {
+                "max_input_tokens": 131_072,
+                "max_output_tokens": 32_768,
+                "max_tokens": 32_768,
+            },
+        }
+        with mock.patch.object(litellm, "model_cost", synthetic_cost):
+            for dated in (
+                "vertex_ai/deepseek-ai/deepseek-v4.1-flash-1017-maas",
+                "vertex_ai/openai/deepseek-ai/deepseek-v4.1-flash-1017-maas",
+                "vertex_ai/deepseek-ai/deepseek-v4.1-flash-20261017-maas",
+            ):
+                self.assertEqual(C.resolve_context_limit(dated), 1_048_576, dated)
+                # max_output_tokens == max_input_tokens is clamped to 32768.
+                self.assertEqual(C.resolve_output_ceiling(dated), 32_768, dated)
+                ce = C.client_context_editing(
+                    dated,
+                    config={"context_editing_trigger_tokens": 180_000},
+                )
+                self.assertIsNotNone(ce, dated)
+                self.assertEqual(ce["trigger_tokens"], 180_000, dated)
+
+            self.assertEqual(
+                C.resolve_context_limit("vertex_ai/openai/zai-org/glm-5.2-maas"),
+                1_000_000,
+            )
+            self.assertEqual(
+                C.resolve_output_ceiling("vertex_ai/openai/zai-org/glm-5.2-maas"),
+                64_000,
+            )
+            # Three-segment publisher IDs starting with vertex_ai/openai/ must not strip openai/.
+            self.assertEqual(
+                C._vertex_maas_cost_fallback_candidates("vertex_ai/openai/gpt-oss-120b-maas"),
+                [],
+            )
+            self.assertIsNone(C.resolve_context_limit("vertex_ai/deepseek-ai/nonexistent-9999-maas"))
+            self.assertIsNone(C.resolve_output_ceiling("vertex_ai/deepseek-ai/nonexistent-9999-maas"))
+
+    def test_wire_request_forwards_reasoning_effort_and_strips_ccip(self):
+        clean_env = {"VERTEXAI_PROJECT": "test-project", "VERTEXAI_LOCATION": "global"}
+        captured_bodies: list[dict] = []
+        captured_urls: list[str] = []
+
+        async def _fake_send(client_self, request: httpx.Request, **kwargs):
+            captured_urls.append(str(request.url))
+            if request.content:
+                captured_bodies.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "deepseek-ai/deepseek-v4.1-flash-1017-maas",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "READY",
+                                "reasoning_content": "brief thought",
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 12,
+                        "completion_tokens": 8,
+                        "total_tokens": 20,
+                    },
+                },
+                request=request,
+            )
+
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            resolved, kw = C.get_llm_kwargs(
+                model_id="deepseek-ai/deepseek-v4.1-flash-1017-maas",
+                reasoning_effort="medium",
+            )
+            self.assertEqual(resolved, "vertex_ai/deepseek-ai/deepseek-v4.1-flash-1017-maas")
+            llm = C.ResilientLiteLlm(**kw)
+            req = LlmRequest(
+                model=resolved,
+                contents=[types.Content(role="user", parts=[types.Part.from_text(text="hi")])],
+                config=types.GenerateContentConfig(),
+            )
+            with mock.patch.object(httpx.AsyncClient, "send", _fake_send), mock.patch(
+                "litellm.llms.vertex_ai.vertex_llm_base.VertexBase._ensure_access_token",
+                return_value=("fake-token", "test-project"),
+            ):
+                responses = asyncio.run(self._collect(llm.generate_content_async(req, stream=False)))
+
+        self.assertGreaterEqual(len(responses), 1)
+        self.assertEqual(len(captured_bodies), 1)
+        self.assertIn("/locations/global/endpoints/openapi/chat/completions", captured_urls[0])
+        body = captured_bodies[0]
+        self.assertEqual(body.get("model"), "deepseek-ai/deepseek-v4.1-flash-1017-maas")
+        self.assertEqual(body.get("reasoning_effort"), "medium")
+        self.assertNotIn("cache_control_injection_points", body)
+
+    @staticmethod
+    async def _collect(agen):
+        return [item async for item in agen]
+
+
+class ScaleToZeroAndReasoningFallbackTest(unittest.TestCase):
+    """Covers Vertex Model Garden status-code preservation (sync/async parity for
+    429/503 scale-to-zero and 4xx fail-fast) and vLLM reasoning_effort fallback."""
+
+    def test_vertex_model_garden_sync_preserves_http_status_codes(self):
+        import litellm
+
+        clean_env = {"VERTEXAI_PROJECT": "test-project", "VERTEXAI_LOCATION": "us-central1"}
+        api_base = "https://example.invalid/v1/projects/1/locations/us-central1/endpoints/mg-endpoint-example"
+
+        cases = (
+            (429, "Model is not yet ready for inference. Please wait while model completes scale-up from zero.", litellm.RateLimitError),
+            (503, "upstream connect error or disconnect/reset before headers", litellm.ServiceUnavailableError),
+            (400, '{"error":{"message":"invalid param","type":"BadRequestError","code":400}}', litellm.BadRequestError),
+            (404, '{"error":{"message":"endpoint not found","code":404}}', litellm.NotFoundError),
+        )
+        for status_code, body_text, expected_exc in cases:
+            with self.subTest(status_code=status_code):
+                def _fake_sync_send(self_client, request: httpx.Request, _sc=status_code, _bt=body_text, **kwargs):
+                    return httpx.Response(_sc, text=_bt, request=request)
+
+                with mock.patch.dict(os.environ, clean_env, clear=True), mock.patch.object(
+                    httpx.Client, "send", _fake_sync_send
+                ), mock.patch(
+                    "litellm.llms.vertex_ai.vertex_llm_base.VertexBase._ensure_access_token",
+                    return_value=("fake-token", "test-project"),
+                ):
+                    with self.assertRaises(expected_exc) as ctx:
+                        litellm.completion(
+                            model="vertex_ai/openai/mg-endpoint-example",
+                            messages=[{"role": "user", "content": "hi"}],
+                            api_base=api_base,
+                            vertex_project="test-project",
+                            vertex_location="us-central1",
+                            max_tokens=8,
+                            timeout=5.0,
+                        )
+                err = ctx.exception
+                self.assertEqual(C._http_status_of(err), status_code)
+                if status_code in (429, 503):
+                    self.assertTrue(C.is_rate_limit_error(err))
+                    self.assertTrue(C.is_retryable_llm_error(err))
+                    detail = C.extract_rate_limit_detail(err)
+                    self.assertIn(f"HTTP {status_code}:", detail)
+                else:
+                    self.assertFalse(C.is_retryable_llm_error(err))
+
+    def test_configure_probe_succeeds_on_429_and_503_via_model_garden_sync(self):
+        from scripts.configure import _probe_llm_reachability
+
+        clean_env = {"VERTEXAI_PROJECT": "test-project", "VERTEXAI_LOCATION": "us-central1"}
+        api_base = "https://example.invalid/v1/projects/1/locations/us-central1/endpoints/mg-endpoint-example"
+        body = "Model is not yet ready for inference. Please wait while model completes scale-up from zero."
+
+        def _fake_sync_send(self_client, request: httpx.Request, **kwargs):
+            return httpx.Response(429, text=body, request=request)
+
+        with mock.patch.dict(os.environ, clean_env, clear=True), mock.patch.object(
+            httpx.Client, "send", _fake_sync_send
+        ), mock.patch(
+            "litellm.llms.vertex_ai.vertex_llm_base.VertexBase._ensure_access_token",
+            return_value=("fake-token", "test-project"),
+        ), mock.patch("scripts.configure.time.sleep"):
+            ok, msg = _probe_llm_reachability(
+                "vertex_ai/openai/mg-endpoint-example",
+                {
+                    "api_base": api_base,
+                    "vertex_project": "test-project",
+                    "vertex_location": "us-central1",
+                },
+                timeout=5.0,
+            )
+        self.assertTrue(ok, msg)
+        self.assertIn("HTTP 429:", msg)
+        self.assertIn("not yet ready for inference", msg)
+
+    def test_configure_probe_adjusts_rejected_reasoning_effort(self):
+        import litellm
+        from scripts.configure import _probe_llm_reachability
+
+        rejected = litellm.BadRequestError(
+            message=(
+                'Vertex_aiException BadRequestError - {"error":{"message":'
+                '"DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, '
+                'or an integer within [1, 100] in chat_template_kwargs",'
+                '"type":"BadRequestError","param":null,"code":400}}'
+            ),
+            llm_provider="vertex_ai",
+            model="vertex_ai/openai/mg-endpoint-example",
+        )
+        fake_resp = mock.MagicMock()
+        fake_resp.choices = [mock.MagicMock()]
+        seen_efforts: list[str] = []
+
+        def fake_completion(**kwargs):
+            seen_efforts.append(kwargs.get("reasoning_effort"))
+            if kwargs.get("reasoning_effort") == "medium":
+                raise rejected
+            return fake_resp
+
+        with mock.patch("litellm.completion", side_effect=fake_completion):
+            ok, msg = _probe_llm_reachability(
+                "vertex_ai/openai/mg-endpoint-example",
+                {"reasoning_effort": "medium", "allowed_openai_params": ["reasoning_effort"]},
+                timeout=5.0,
+            )
+        self.assertTrue(ok, msg)
+        self.assertEqual(seen_efforts, ["medium", "high"])
+        self.assertIn("'medium' -> 'high'", msg)
+
+    def test_stream_retry_surfaces_server_detail_on_429_and_503(self):
+        import litellm
+
+        scale_up_429 = litellm.RateLimitError(
+            message=(
+                "Vertex_aiException RateLimitError - Model is not yet ready for inference. "
+                "Please wait while model completes scale-up from zero, then try your request again."
+            ),
+            llm_provider="vertex_ai",
+            model="vertex_ai/openai/mg-endpoint-example",
+        )
+        boot_503 = litellm.ServiceUnavailableError(
+            message="Vertex_aiException ServiceUnavailableError - no healthy upstream",
+            llm_provider="vertex_ai",
+            model="vertex_ai/openai/mg-endpoint-example",
+        )
+        chunk = mock.MagicMock()
+        chunk.choices = [mock.MagicMock(finish_reason="stop", delta=mock.MagicMock(content="OK", tool_calls=None, reasoning_content=None))]
+
+        class _FakeStream:
+            def __aiter__(self):
+                return self
+
+            def __init__(self):
+                self._done = False
+
+            async def __anext__(self):
+                if self._done:
+                    raise StopAsyncIteration
+                self._done = True
+                return chunk
+
+        attempts = {"n": 0}
+
+        async def fake_acompletion(**kwargs):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise scale_up_429
+            if attempts["n"] == 2:
+                raise boot_503
+            return _FakeStream()
+
+        stderr_buf = io.StringIO()
+        with mock.patch("litellm.acompletion", side_effect=fake_acompletion), mock.patch(
+            "asyncio.sleep", new=mock.AsyncMock()
+        ), contextlib.redirect_stderr(stderr_buf):
+            client = C.ResilientLiteLLMClient()
+
+            async def _run():
+                stream = await client.acompletion(
+                    model="vertex_ai/openai/mg-endpoint-example",
+                    messages=[{"role": "user", "content": "hi"}],
+                    stream=True,
+                )
+                return [c async for c in stream]
+
+            chunks = asyncio.run(_run())
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(attempts["n"], 3)
+        stderr_out = stderr_buf.getvalue()
+        self.assertIn("HTTP 429: Model is not yet ready for inference", stderr_out)
+        self.assertIn("[SERVICE UNAVAILABLE] HTTP 503", stderr_out)
+        self.assertIn("HTTP 503: no healthy upstream", stderr_out)
+        self.assertNotIn("429 Quota Exceeded", stderr_out)
+
+    def test_resilient_litellm_adapts_reasoning_effort_on_vllm_400(self):
+        clean_env = {"VERTEXAI_PROJECT": "test-project", "VERTEXAI_LOCATION": "us-central1"}
+        seen_efforts: list[str] = []
+
+        async def _fake_send(client_self, request: httpx.Request, **kwargs):
+            body = json.loads(request.content.decode("utf-8"))
+            seen_efforts.append(body.get("reasoning_effort"))
+            if body.get("reasoning_effort") == "medium":
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "message": (
+                                "DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, "
+                                "or an integer within [1, 100] in chat_template_kwargs"
+                            ),
+                            "type": "BadRequestError",
+                            "param": None,
+                            "code": 400,
+                        }
+                    },
+                    request=request,
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-vllm",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "391", "reasoning": "17*23=391"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                },
+                request=request,
+            )
+
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            resolved, kw = C.get_llm_kwargs(
+                model_id="vertex_ai/openai/mg-endpoint-example",
+                api_base="https://example.invalid/v1/projects/1/locations/us-central1/endpoints/mg-endpoint-example",
+                reasoning_effort="medium",
+                explicit_reasoning_effort=True,
+            )
+            llm = C.ResilientLiteLlm(**kw)
+            req = LlmRequest(
+                model=resolved,
+                contents=[types.Content(role="user", parts=[types.Part.from_text(text="17*23")])],
+                config=types.GenerateContentConfig(),
+            )
+            with mock.patch.object(httpx.AsyncClient, "send", _fake_send), mock.patch(
+                "litellm.llms.vertex_ai.vertex_llm_base.VertexBase._ensure_access_token",
+                return_value=("fake-token", "test-project"),
+            ):
+                r1 = asyncio.run(VertexDeepSeekMaasTest._collect(llm.generate_content_async(req, stream=False)))
+                # Second call must remember "high" without another 400 round-trip.
+                r2 = asyncio.run(VertexDeepSeekMaasTest._collect(llm.generate_content_async(req, stream=False)))
+
+        self.assertEqual(seen_efforts, ["medium", "high", "high"])
+        self.assertGreaterEqual(len(r1), 1)
+        self.assertGreaterEqual(len(r2), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

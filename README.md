@@ -44,7 +44,9 @@ secure software in the new AI era of software development.
   `sudo apt install python3-venv`).
 - **LLM credentials** (pick one):
   - **Vertex AI**: `gcloud auth application-default login` (with an active GCP
-    project or `export GOOGLE_CLOUD_PROJECT=<project-id>`)
+    project or `export GOOGLE_CLOUD_PROJECT=<project-id>`). For Vertex AI MaaS
+    partner models such as DeepSeek, see
+    [reference/docs/models/deepseek.md](reference/docs/models/deepseek.md).
   - **Gemini API**: `export GEMINI_API_KEY=...`
   - **Anthropic / OpenAI / custom OpenAI-compatible endpoints**: export the
     provider API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc. per
