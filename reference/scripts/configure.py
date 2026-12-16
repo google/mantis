@@ -1899,16 +1899,20 @@ def main() -> int:
     if args.check_clean:
         wf_data = load_workflow_dict(target_wf, load_local=False)
         cfg = wf_data.get("config", {})
-        sb_opts = cfg.get("sandbox", {}).get("options", {})
-        proj = sb_opts.get("project", "")
-        if proj and not is_placeholder(proj):
-            print(
-                f"❌ PRE-COMMIT FAILURE: '{target_wf}' contains non-placeholder project: '{proj}'.\n"
-                f"   Please revert 'options.project' to 'YOUR_PROJECT_ID' before committing:\n"
-                f"   python3 reference/scripts/configure.py --project YOUR_PROJECT_ID --save-tracked",
-                file=sys.stderr,
-            )
-            return 1
+        sb = cfg.get("sandbox")
+        sb_opts = sb.get("options") if isinstance(sb, dict) else None
+        # The pipeline reads config.project before sandbox.options.project, and
+        # `--sandbox static-only --project ID` leaves the top-level one behind.
+        for where, proj in (("project", cfg.get("project")),
+                            ("options.project", sb_opts.get("project") if isinstance(sb_opts, dict) else "")):
+            if proj and not is_placeholder(proj):
+                print(
+                    f"❌ PRE-COMMIT FAILURE: '{target_wf}' contains non-placeholder project: '{proj}'.\n"
+                    f"   Please revert '{where}' to 'YOUR_PROJECT_ID' before committing:\n"
+                    f"   python3 reference/scripts/configure.py --project YOUR_PROJECT_ID --save-tracked",
+                    file=sys.stderr,
+                )
+                return 1
         print(f"✅ Pre-commit check passed: '{target_wf}' uses safe default placeholders.")
         return 0
 

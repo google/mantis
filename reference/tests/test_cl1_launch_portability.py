@@ -346,6 +346,26 @@ class TestStageModelInheritanceAndPreflight(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_configure_check_clean_refuses_a_real_project_at_either_place(self):
+        base = json.loads((_REF_ROOT / "workflow.json").read_text(encoding="utf-8"))
+        for where in ("top", "options"):
+            with self.subTest(where=where):
+                wf = json.loads(json.dumps(base))
+                cfg = wf["config"]
+                if where == "top":
+                    cfg["project"] = "acme-prod-4711"
+                else:
+                    cfg.setdefault("sandbox", {}).setdefault("options", {})["project"] = "acme-prod-4711"
+                with tempfile.TemporaryDirectory() as td:
+                    path = Path(td) / "workflow.json"
+                    path.write_text(json.dumps(wf), encoding="utf-8")
+                    proc = subprocess.run(
+                        [sys.executable, str(_REF_ROOT / "scripts" / "configure.py"), "--workflow", str(path), "--check-clean"],
+                        capture_output=True, text=True, timeout=60,
+                    )
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn("acme-prod-4711", proc.stderr)
+
 
 class TestWirePortabilityStripEmptyInjectionPoints(unittest.IsolatedAsyncioTestCase):
     """gap-provider-wire-portability-1: `cache_control_injection_points: []` never reaches the wire."""
