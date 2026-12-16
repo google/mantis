@@ -300,6 +300,20 @@ class TestGateVerdicts(unittest.TestCase):
         out = mcp_server.check_change(self.state, diff=diff)
         self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
 
+    def test_block_on_trailing_space_path(self):
+        # Regression test for #166: a trailing space in a diff header path
+        # must not be stripped, otherwise app.py  is misread as app.py and
+        # the gate can PASS instead of BLOCK.
+        (self.repo / "app.py ").write_text(APP_PY, encoding="utf-8")
+        mcp_server.reindex(self.state)
+        self._write_finding("HIGH", filepath="app.py ")
+        # Git writes an unquoted path with a trailing space followed by a tab.
+        diff = DIFF_IN_HELPER.replace("a/app.py", "a/app.py ").replace(
+            "b/app.py", "b/app.py \t")
+        out = mcp_server.check_change(self.state, diff=diff)
+        self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+        self.assertEqual(out["findings"][0]["relationship"], "direct")
+
     def test_unrelated_finding_in_same_file_reviews_not_blocks(self):
         # A HIGH finding at line 20 (outside helper's 1..2 extent and past
         # the diff hunk proximity window) is pre-existing file debt: the gate
