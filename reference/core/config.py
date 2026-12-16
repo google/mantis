@@ -3737,6 +3737,164 @@ def _persist_reviewer_fallback_artifact(
         pass
 
 
+def _schema_allowed_types(
+    schema: Any,
+    defs: Mapping[str, Any],
+    _seen: frozenset[str] = frozenset(),
+) -> set[str]:
+    """Resolves the JSON Schema types allowed for a tool parameter schema.
+
+    Handles both `parameters_json_schema` dicts (including `$ref` into `$defs` /
+    `definitions` and `anyOf` / `oneOf` / `allOf`) and `google.genai.types.Schema`
+    objects.
+    """
+    if schema is None:
+        return set()
+    if isinstance(schema, Mapping):
+        ref = schema.get("$ref")
+        if isinstance(ref, str) and ref not in _seen:
+            ref_name = ref.rsplit("/", 1)[-1]
+            target = defs.get(ref_name)
+            if target is not None:
+                return _schema_allowed_types(target, defs, _seen | {ref})
+        types_found: set[str] = set()
+        raw_type = schema.get("type")
+        if isinstance(raw_type, str):
+            types_found.add(raw_type.lower())
+        elif isinstance(raw_type, (list, tuple)):
+            for t in raw_type:
+                if isinstance(t, str):
+                    types_found.add(t.lower())
+        for comb in ("anyOf", "oneOf", "allOf"):
+            sub = schema.get(comb)
+            if isinstance(sub, (list, tuple)):
+                for item in sub:
+                    types_found |= _schema_allowed_types(item, defs, _seen)
+        if not types_found and ("properties" in schema or "additionalProperties" in schema):
+            types_found.add("object")
+        if not types_found and "items" in schema:
+            types_found.add("array")
+        return types_found
+
+    types_found = set()
+    raw_type = getattr(schema, "type", None)
+    if raw_type is not None:
+        t_str = getattr(raw_type, "value", str(raw_type)).lower()
+        if "." in t_str:
+            t_str = t_str.rsplit(".", 1)[-1]
+        types_found.add(t_str)
+    for item in getattr(schema, "any_of", None) or ():
+        types_found |= _schema_allowed_types(item, defs, _seen)
+    return types_found
+
+
+def _tool_param_types_map(llm_request: Any) -> dict[str, dict[str, set[str]]]:
+    """Maps `{tool_name: {param_name: allowed_json_types}}` from `llm_request.config.tools`."""
+    config = getattr(llm_request, "config", None)
+    tools = getattr(config, "tools", None) if config is not None else None
+    if not tools:
+        return {}
+    result: dict[str, dict[str, set[str]]] = {}
+    for tool in tools:
+        decls = getattr(tool, "function_declarations", None) or ()
+        for decl in decls:
+            name = getattr(decl, "name", None)
+            if not name:
+                continue
+            param_map: dict[str, set[str]] = {}
+            js = getattr(decl, "parameters_json_schema", None)
+            if isinstance(js, Mapping):
+                defs = js.get("$defs") or js.get("definitions") or {}
+                props = js.get("properties") or {}
+                if isinstance(props, Mapping):
+                    for pname, pschema in props.items():
+                        param_map[str(pname)] = _schema_allowed_types(pschema, defs)
+            else:
+                params = getattr(decl, "parameters", None)
+                props = getattr(params, "properties", None) if params is not None else None
+                if isinstance(props, Mapping):
+                    for pname, pschema in props.items():
+                        param_map[str(pname)] = _schema_allowed_types(pschema, {})
+            if param_map:
+                result[str(name)] = param_map
+    return result
+
+
+def coerce_stringified_tool_args(response: Any, llm_request: Any) -> Any:
+    """Decodes JSON-stringified structured tool arguments when the tool schema
+    expects a non-string type (object, array, boolean, integer, or number).
+
+    XML-based tool-call parsers (such as SGLang's `qwen3_coder`) inspect only a
+    parameter's top-level JSON Schema `type` and emit `$ref` or `anyOf` object /
+    array parameters (like `report_findings.report`) as raw JSON strings. Never
+    touches parameters whose schema permits `string`.
+    """
+    if getattr(response, "partial", False):
+        return response
+    content = getattr(response, "content", None)
+    parts = getattr(content, "parts", None) if content is not None else None
+    if not parts:
+        return response
+    if not any(getattr(p, "function_call", None) is not None for p in parts):
+        return response
+    schema_map = _tool_param_types_map(llm_request)
+    if not schema_map:
+        return response
+
+    for part in parts:
+        fc = getattr(part, "function_call", None)
+        if fc is None or not isinstance(getattr(fc, "args", None), Mapping):
+            continue
+        param_types = schema_map.get(str(getattr(fc, "name", "") or ""))
+        if not param_types:
+            continue
+        new_args = None
+        for k, v in fc.args.items():
+            if not isinstance(v, str):
+                continue
+            allowed = param_types.get(str(k))
+            if not allowed or "string" in allowed:
+                continue
+            stripped = v.strip()
+            if not stripped:
+                continue
+            coerced = None
+            has_coerced = False
+            if "object" in allowed and stripped.startswith("{"):
+                try:
+                    parsed = json.loads(stripped)
+                    if isinstance(parsed, dict):
+                        coerced, has_coerced = parsed, True
+                except Exception:
+                    pass
+            elif "array" in allowed and stripped.startswith("["):
+                try:
+                    parsed = json.loads(stripped)
+                    if isinstance(parsed, list):
+                        coerced, has_coerced = parsed, True
+                except Exception:
+                    pass
+            elif "boolean" in allowed and stripped.lower() in ("true", "false"):
+                coerced, has_coerced = (stripped.lower() == "true"), True
+            elif "integer" in allowed or "number" in allowed:
+                try:
+                    parsed = json.loads(stripped)
+                    if not isinstance(parsed, bool):
+                        if "integer" in allowed and isinstance(parsed, int):
+                            coerced, has_coerced = parsed, True
+                        elif "number" in allowed and isinstance(parsed, (int, float)):
+                            coerced, has_coerced = parsed, True
+                except Exception:
+                    pass
+            if has_coerced:
+                if new_args is None:
+                    new_args = dict(fc.args)
+                new_args[k] = coerced
+        if new_args is not None:
+            fc.args = new_args
+    return response
+
+
 class ResilientLiteLlm(LiteLlm):
     """LiteLlm wrapper with resilient full jitter retry (min 5s offset, 1h patience) on quota and rate limits."""
 
@@ -4647,6 +4805,7 @@ class ResilientLiteLlm(LiteLlm):
                         yielded_any = True
                         if not getattr(response, "partial", False):
                             yielded_final = True
+                        response = coerce_stringified_tool_args(response, active_request)
                         yield self._sanitize_structured_response(
                             response, schema_cls, allow_set_model_response_tool=has_smr_tool
                         )
