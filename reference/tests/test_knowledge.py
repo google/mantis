@@ -301,6 +301,19 @@ class TestImport(unittest.TestCase):
         finally:
             current_run_context.reset(token)
 
+    def test_a_coverage_file_with_fields_of_the_wrong_type_does_not_stop_the_import(self):
+        # Everything but the manifest degrades: a bad coverage.json costs the
+        # coverage, not the findings.
+        for bad in ({"runs": 5}, {"scanned": 7}, {"runs": [{"run_id": "r", "examined": 3}]},
+                    {"runs": {"a": 1}, "scanned": "x"}):
+            with self.subTest(bad=bad):
+                Path(self.export, K.COVERAGE).write_text(json.dumps({"schema_version": 1, **bad}), encoding="utf-8")
+                db = os.path.join(self.tmp, "bad.db")
+                counts = K.import_knowledge(db, self.export, run_id="run-bad", repo_root=self.repo)
+                self.assertGreaterEqual(counts["findings"], 1, counts)
+                if os.path.exists(db):
+                    os.unlink(db)
+
     def test_markdown_exports_carry_no_html_or_invisible_characters(self):
         init_db(self.db)
         record_artifact(self.db, "run-1", "kb", "workspace/kb/THREAT_MODEL.md",

@@ -826,6 +826,12 @@ def _iter_jsonl(path: Path) -> Iterable[Dict[str, Any]]:
             yield obj
 
 
+def _as_list(value: Any) -> list:
+    """`value` when it is a list, else an empty one: an export is read from a
+    repository, so a field of the wrong type is skipped, not a crash."""
+    return value if isinstance(value, list) else []
+
+
 def _short(value: Any) -> str:
     return _scrub(value, MAX_SHORT_CHARS) if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
 
@@ -1011,7 +1017,7 @@ def _import_runs(db_path: str, runs_path: Path, *record_paths: Path, repo_root: 
             except ValueError:
                 data = {}
             if isinstance(data, dict):
-                for entry in list(data.get("runs") or []) + list(data.get("scanned") or []):
+                for entry in _as_list(data.get("runs")) + _as_list(data.get("scanned")):
                     if not isinstance(entry, dict):
                         continue
                     run_id = _short(entry.get("run_id") or entry.get("last_run_id"))
@@ -1062,11 +1068,11 @@ def _import_coverage(db_path: str, path: Path, repo_root: str, targets: List[str
         except Exception:
             present[target] = set()
     runs = 0
-    for entry in (data.get("runs") or [])[:1000]:
+    for entry in _as_list(data.get("runs"))[:1000]:
         if not isinstance(entry, dict):
             continue
         examined = []
-        for p in (entry.get("examined") or [])[:100_000]:
+        for p in _as_list(entry.get("examined"))[:100_000]:
             rel = _clean_rel_path(p) if p != "." else "."
             if rel:
                 examined.append(root if rel == "." else os.path.join(root, rel))
@@ -1093,7 +1099,7 @@ def _import_coverage(db_path: str, path: Path, repo_root: str, targets: List[str
             conn.close()
     except sqlite3.Error:
         already = set()
-    for entry in (data.get("scanned") or [])[:100_000]:
+    for entry in _as_list(data.get("scanned"))[:100_000]:
         if not isinstance(entry, dict):
             continue
         rel = _clean_rel_path(entry.get("path")) if entry.get("path") != "." else "."
