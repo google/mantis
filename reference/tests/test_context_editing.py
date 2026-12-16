@@ -79,6 +79,15 @@ class ParameterTest(unittest.TestCase):
             self.assertEqual(capped["edits"][0]["clear_at_least"]["value"], 25_600)
             os.environ.pop("MANTIS_MAX_INPUT_TOKENS", None)
 
+    def test_the_env_cap_takes_the_spellings_the_cli_flag_takes(self):
+        try:
+            for raw, want in (("128000", 128_000), ("128k", 128_000), ("128K", 128_000), ("1.5M", 1_500_000),
+                              ("0", None), ("", None), ("junk", None), ("-5", None)):
+                os.environ["MANTIS_MAX_INPUT_TOKENS"] = raw
+                self.assertEqual(C.resolve_input_token_cap(), want, raw)
+        finally:
+            os.environ.pop("MANTIS_MAX_INPUT_TOKENS", None)
+
     def test_get_llm_kwargs_carries_it_for_claude_and_nothing_else(self):
         os.environ["VERTEXAI_PROJECT"] = "example-project"
         with patch.object(C, "resolve_context_limit", return_value=1_000_000):

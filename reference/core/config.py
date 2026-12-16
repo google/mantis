@@ -1780,8 +1780,11 @@ def resolve_input_token_cap() -> Optional[int]:
     if not raw:
         return None
     try:
-        value = int(raw)
-    except ValueError:
+        # The spellings the --max-input-tokens flag takes (128k, 1.5M, 128000).
+        from core.budget import parse_token_budget
+
+        value = parse_token_budget(raw)
+    except (ValueError, ImportError):
         return None
     return value if value > 0 else None
 
