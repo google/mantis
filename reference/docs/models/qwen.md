@@ -82,10 +82,10 @@ cd reference
   matching your deployment's context length (for example `256000` for a 256k
   deployment) so client-side context editing, tool-output caps, and pre-dispatch
   window guards remain active.
-- **Increase `--timeout` on single-GPU replicas:** When SGLang buffers
-  reasoning tokens and XML tool calls before flushing tool-call chunks, time to
-  first chunk on long turns can approach `workflow.json`'s default `180`s
-  timeout. Pass `--timeout 600` (or set `LLM_TIMEOUT=600`) on smaller/single-GPU
+- **Increase `--timeout` on single-GPU replicas:** When SGLang buffers reasoning
+  tokens and XML tool calls before flushing tool-call chunks, time to first
+  chunk on long turns can approach `workflow.json`'s default `180`s timeout.
+  Pass `--timeout 600` (or set `LLM_TIMEOUT=600`) on smaller/single-GPU
   deployments.
 - **Scale-to-zero deployments (`minReplicaCount: 0`):** Vertex AI responds with
   HTTP `429` or `503` while scaling up from zero. Mantis waits with full-jitter
@@ -102,10 +102,10 @@ Model Garden deployments above.
 
 ## Troubleshooting
 
-- **`"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser
-  to be set`:** Redeploy vLLM with `--enable-auto-tool-choice` and a
-  Qwen3-compatible `--tool-call-parser`, or use an SGLang deployment configured
-  with `--tool-call-parser=qwen3_coder`.
+- **`"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set`:**
+  Redeploy vLLM with `--enable-auto-tool-choice` and a Qwen3-compatible
+  `--tool-call-parser`, or use an SGLang deployment configured with
+  `--tool-call-parser=qwen3_coder`.
 - **Stream timeout waiting for first chunk on a single-GPU replica:** Pass
   `--timeout 600` (or higher) so buffered thinking/tool-call turns are not cut
   off at the default `180`s workflow timeout.
