@@ -2070,19 +2070,21 @@ def _campaign_scope_clause(norm_path: str) -> "tuple[str, List[str]]":
     triaged must also be the finding its reproducer stamp confirms.
     """
     base = norm_path.rstrip("/") or norm_path
-    escaped = base.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    # instr and substr compare bytes as written: LIKE ignores ASCII case, which
+    # let a campaign on xt_DSCP.c read and stamp the findings of xt_dscp.c.
     clause = (
-        "(filepath = ? OR filepath LIKE ? ESCAPE '\\'"
-        " OR code_paths LIKE ? ESCAPE '\\'"
-        " OR code_paths LIKE ? ESCAPE '\\'"
-        " OR code_paths LIKE ? ESCAPE '\\')"
+        "(filepath = ? OR substr(filepath, 1, ?) = ?"
+        " OR instr(code_paths, ?) > 0"
+        " OR instr(code_paths, ?) > 0"
+        " OR instr(code_paths, ?) > 0)"
     )
     params = [
         base,
-        escaped + "/%",
-        '%"' + escaped + '"%',
-        '%"' + escaped + '/%',
-        '%"' + escaped + ':%',
+        len(base) + 1,
+        base + "/",
+        '"' + base + '"',
+        '"' + base + "/",
+        '"' + base + ":",
     ]
     return clause, params
 
