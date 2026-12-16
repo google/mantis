@@ -60,7 +60,7 @@ def _relaxed(kwargs) -> bool:
 
 class DefaultModelTest(unittest.TestCase):
     def test_default_is_a_supported_gemini_flash(self):
-        self.assertEqual(DEFAULT_MODEL, "vertex_ai/gemini-3.8-flash")
+        self.assertEqual(DEFAULT_MODEL, "vertex_ai/gemini-4-hydrogen")
 
     def test_bare_gemini_routes_by_credentials(self):
         with _clean_env(GEMINI_API_KEY="k"):
@@ -185,10 +185,10 @@ class NonVertexOnboardingConfigureTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(local_path.exists(), "workflow.local.json should persist auto-resolved gemini/ model")
             persisted = json.loads(local_path.read_text(encoding="utf-8"))
-            self.assertEqual(persisted["config"]["default_model"], "gemini/gemini-3.8-flash")
+            self.assertEqual(persisted["config"]["default_model"], "gemini/gemini-4-hydrogen")
             self.assertTrue(ok, msgs)
             out = buf.getvalue()
-            self.assertIn("Auto-configured model: 'gemini/gemini-3.8-flash'", out)
+            self.assertIn("Auto-configured model: 'gemini/gemini-4-hydrogen'", out)
             self.assertIn("Auto-configured Mantis settings saved to", out)
 
     def test_auto_with_anthropic_or_openai_key_prints_model_hint_and_does_not_claim_save(self):
@@ -363,7 +363,7 @@ class NonVertexOnboardingConfigureTest(unittest.TestCase):
                         save=True,
                         persist_overrides=False,
                     )
-                    self.assertEqual(cfg_plain.get("default_model"), "vertex_ai/gemini-3.8-flash")
+                    self.assertEqual(cfg_plain.get("default_model"), "vertex_ai/gemini-4-hydrogen")
                     self.assertFalse(local_path.exists(), "must not rewrite workflow.local.json to gemini/*")
 
                     # 2. With a CLI override (forcing past the early preflight shortcut into
@@ -376,7 +376,7 @@ class NonVertexOnboardingConfigureTest(unittest.TestCase):
                         save=True,
                         persist_overrides=False,
                     )
-                self.assertEqual(cfg.get("default_model"), "vertex_ai/gemini-3.8-flash")
+                self.assertEqual(cfg.get("default_model"), "vertex_ai/gemini-4-hydrogen")
                 self.assertEqual(os.environ.get("VERTEXAI_PROJECT"), "adc-vertex-proj")
                 self.assertFalse(local_path.exists(), "must not rewrite workflow.local.json to gemini/*")
 
@@ -534,7 +534,7 @@ class NonVertexOnboardingConfigureTest(unittest.TestCase):
                     save=True,
                     persist_overrides=False,
                 )
-            self.assertEqual(cfg.get("default_model"), "vertex_ai/gemini-3.8-flash")
+            self.assertEqual(cfg.get("default_model"), "vertex_ai/gemini-4-hydrogen")
             self.assertFalse(local_path.exists())
             self.assertIn("probe timed out", buf.getvalue())
 
@@ -608,11 +608,11 @@ class NonVertexOnboardingConfigureTest(unittest.TestCase):
                     save=True,
                     persist_overrides=False,
                 )
-            self.assertEqual(cfg.get("default_model"), "gemini/gemini-3.8-flash")
+            self.assertEqual(cfg.get("default_model"), "gemini/gemini-4-hydrogen")
             self.assertEqual(cfg.get("sandbox", {}).get("type"), "gvisor")
             self.assertTrue(local_path.exists(), "auto-selected model must persist despite one-shot --sandbox")
             persisted = json.loads(local_path.read_text(encoding="utf-8"))
-            self.assertEqual(persisted["config"].get("default_model"), "gemini/gemini-3.8-flash")
+            self.assertEqual(persisted["config"].get("default_model"), "gemini/gemini-4-hydrogen")
             self.assertNotIn("sandbox", persisted["config"], "one-shot --sandbox must stay non-sticky")
 
 

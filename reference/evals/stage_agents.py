@@ -178,7 +178,7 @@ def build_stage_agent(
     import functools
 
     wf_cfg, _ = _load_shipped_workflow_meta()
-    model_id = model_id or os.environ.get('EVAL_MODEL', 'vertex_ai/gemini-3.8-flash')
+    model_id = model_id or os.environ.get('EVAL_MODEL', 'vertex_ai/gemini-4-hydrogen')
     reasoning_effort = (
         reasoning_effort
         or os.environ.get('EVAL_REASONING_EFFORT')

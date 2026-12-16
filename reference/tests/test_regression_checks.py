@@ -1043,7 +1043,7 @@ class ChangedModeSettlementFixesTest(_Base):
         record_run(
             self.db,
             full_run,
-            "vertex_ai/gemini-3.8-flash",
+            "vertex_ai/gemini-4-hydrogen",
             metadata={"target_root": os.path.realpath(self.target), "target": os.path.realpath(self.target)},
         )
         record_spend(self.db, full_run, self.target, "whole", tokens=100, metadata={"failed": False})

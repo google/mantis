@@ -568,7 +568,7 @@ pull_request event GitHub runs the pull request's copy of this file.
           env:
             GOOGLE_CLOUD_PROJECT: \${{ secrets.GCP_PROJECT }}
           with:
-            model: vertex_ai/gemini-3.8-flash
+            model: vertex_ai/gemini-4-hydrogen
             base-sha: \${{ github.event.pull_request.base.sha || inputs.base-sha }}
 
 Still yours to do:

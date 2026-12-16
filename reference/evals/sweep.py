@@ -41,7 +41,7 @@ Usage::
 
     python3 evals/sweep.py --out runs/sweep-1 --arms baseline,structural \\
         --seeds 1000-1009 --repeats 3 --size medium --max-tokens 1500000 \\
-        --model vertex_ai/gemini-3.8-flash --effort low
+        --model vertex_ai/gemini-4-hydrogen --effort low
     python3 evals/compare.py runs/sweep-1 --baseline baseline --candidate structural
 
     # Fresh vs forked researcher after a planner (an arm is toolset@shape):
@@ -109,7 +109,7 @@ class SweepConfig:
 
     def __post_init__(self) -> None:
         if not self.model:
-            self.model = os.environ.get("EVAL_MODEL", "vertex_ai/gemini-3.8-flash")
+            self.model = os.environ.get("EVAL_MODEL", "vertex_ai/gemini-4-hydrogen")
         if not self.effort:
             self.effort = os.environ.get("EVAL_REASONING_EFFORT", "low")
         from evals.research_eval import DEFAULT_CAMPAIGN_FILES, campaign_shape

@@ -2940,7 +2940,7 @@ class TestMantisReferenceSuite(unittest.IsolatedAsyncioTestCase):
         wf_path = os.path.join(os.path.dirname(__file__), "workflow.json")
         wf, wf_config = load_workflow_from_json(wf_path, load_local=False)
         self.assertIsNotNone(wf)
-        self.assertEqual(wf_config.get("default_model"), "vertex_ai/gemini-3.8-flash")
+        self.assertEqual(wf_config.get("default_model"), "vertex_ai/gemini-4-hydrogen")
         self.assertEqual(wf_config.get("reasoning_effort"), "medium")
         # P4: on_enter_status is exported empty -- completion stamps moved to
         # success-only after_agent_callback so a crashed node cannot stamp
@@ -4139,7 +4139,7 @@ class TestMantisConfigureAndLaunch(unittest.IsolatedAsyncioTestCase):
         self.assertIn("vertex_ai/claude-opus-5", RECOMMENDED_MODELS)
         self.assertNotIn("anthropic/claude-opus-5", RECOMMENDED_MODELS)
         self.assertIn("vertex_ai/zai_org/glm-5.2-maas", RECOMMENDED_MODELS)
-        self.assertEqual(DEFAULT_MODEL, "vertex_ai/gemini-3.8-flash")
+        self.assertEqual(DEFAULT_MODEL, "vertex_ai/gemini-4-hydrogen")
 
     def test_model_normalization_and_routing(self):
         from core.config import normalize_model_id, get_llm_kwargs

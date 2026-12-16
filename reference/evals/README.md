@@ -81,7 +81,7 @@ belongs only in `research_target/ground_truth.json`.
 python3 evals/run_eval.py --stage research --runs 3
 
 # Single configuration, explicit toolset A/B:
-python3 evals/research_eval.py --model vertex_ai/gemini-3.8-flash \
+python3 evals/research_eval.py --model vertex_ai/gemini-4-hydrogen \
     --effort low --toolset baseline --json-out /tmp/baseline.json
 
 # Two arms at equal spend; the score is recall at the cap:
@@ -171,7 +171,7 @@ a change must clear:
 
 ```bash
 python3 evals/sweep.py --out runs/dev-1 --arms baseline,structural --seeds dev:10 \
-    --repeats 3 --size medium --max-tokens 1500000 --model vertex_ai/gemini-3.8-flash
+    --repeats 3 --size medium --max-tokens 1500000 --model vertex_ai/gemini-4-hydrogen
 python3 evals/compare.py runs/dev-1 --baseline baseline --candidate structural
 # after it passes on dev, once:
 python3 evals/sweep.py --out runs/holdout-1 --seeds holdout:8 --confirm-holdout ...
@@ -269,7 +269,7 @@ of anonymised findings reports. A selector failure adopts nothing.
 ```bash
 # one iteration over your repository (k=1: 4 pipeline rollouts + 3 proposer sessions)
 python3 -m evals.evolve.run run --target /path/to/repo --out runs/evolve-1 \
-    --model vertex_ai/gemini-3.8-flash --token-budget 1500000
+    --model vertex_ai/gemini-4-hydrogen --token-budget 1500000
 # read runs/evolve-1/tasks/<repo>/adoption.json (unified diff, selection, experience, warnings), then
 python3 -m evals.evolve.run adopt runs/evolve-1/tasks/<repo>/adopted            # prints the diff
 python3 -m evals.evolve.run adopt runs/evolve-1/tasks/<repo>/adopted --yes      # writes workflow.json (.bak kept)

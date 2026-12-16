@@ -425,13 +425,15 @@ except Exception:  # pragma: no cover - only when pydantic itself is absent
     ExtendedReviewVerdict = None
     ExtendedCriticVerdict = None
 
-DEFAULT_MODEL = "vertex_ai/gemini-3.8-flash"
+DEFAULT_MODEL = "vertex_ai/gemini-4-hydrogen"
 DEFAULT_VERTEX_FAST_MODEL = "vertex_ai/gemini-3.5-flash-lite"
 SUPPORTED_SANDBOXES = ("static-only", "static", "gvisor", "microsandbox", "gce", "remote")
 RECOMMENDED_MODELS = (
+    "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
     "claude-opus-5",
+    "vertex_ai/gemini-4-hydrogen",
     "vertex_ai/gemini-3.8-flash",
     "vertex_ai/gemini-3.5-flash-lite",
     "vertex_ai/claude-opus-5",
@@ -554,7 +556,7 @@ def _is_discard_loopback_api_base(api_base: Any) -> bool:
 
 _VERSIONED_REASONING_FAMILY_RE = re.compile(
     r"(?:^|[/:_-])(?:"
-    r"gemini-(?:2\.5|3(?:\.\d+|[-_]|$))"
+    r"gemini-(?:2\.5|[3-9](?:\.\d+|[-_]|$))"
     r"|glm-5(?:\.\d+|[-_]|$)"
     r"|deepseek-(?:r1|reasoner|v3\.[1-9]|v[4-9](?:\.\d+)?)(?:[-_.]|$)"
     r"|qwen3(?:[-_.]|$)"
@@ -1672,6 +1674,25 @@ def resolve_context_limit(model: Any) -> Optional[int]:
                 val = entry.get("max_input_tokens")
                 if isinstance(val, int) and val > 0:
                     return val
+
+    # Cyber-permissive Gemini variants (e.g. vertex_ai/gemini-4-neon-cyber-permissive)
+    # share the base model's context window even when LiteLLM's local model_cost
+    # map only lists the base entry.
+    if (
+        isinstance(model_cost, Mapping)
+        and model_name not in model_cost
+        and "gemini-" in model_name.lower()
+    ):
+        m_cyber = re.match(r"^(.+?)-cyber(?:-permissive)?$", model_name, re.IGNORECASE)
+        if m_cyber:
+            base_full = m_cyber.group(1)
+            base_bare = base_full.rsplit("/", 1)[-1]
+            for cand in (base_full, base_bare):
+                entry = model_cost.get(cand)
+                if isinstance(entry, Mapping):
+                    val = entry.get("max_input_tokens")
+                    if isinstance(val, int) and val > 0:
+                        return val
 
     try:
         info = litellm.get_model_info(model_name)
@@ -5398,7 +5419,7 @@ def get_llm_kwargs(
                 )
             elif os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
                 extra_hint = (
-                    " Detected GEMINI_API_KEY; pass '--model gemini/gemini-3.8-flash' "
+                    " Detected GEMINI_API_KEY; pass '--model gemini/gemini-4-hydrogen' "
                     "(or run 'scripts/configure.py --auto')."
                 )
             raise ValueError(

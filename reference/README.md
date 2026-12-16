@@ -24,7 +24,7 @@ gcloud auth application-default login        # Vertex AI ADC (+ active gcloud pr
 .venv/bin/python3 scripts/configure.py --auto
 
 # Non-Vertex providers other than GEMINI_API_KEY require an explicit --model:
-# .venv/bin/python3 scripts/configure.py --model gemini-3.8-flash
+# .venv/bin/python3 scripts/configure.py --model gemini-4-hydrogen
 # .venv/bin/python3 scripts/configure.py --model anthropic/claude-sonnet-5-5
 # .venv/bin/python3 scripts/configure.py --model openai/gpt-4o --api-base https://api.openai.com/v1
 
@@ -36,6 +36,10 @@ gcloud auth application-default login        # Vertex AI ADC (+ active gcloud pr
 ./run.sh path/to/code --depth 10 # fast triage
 ./run.sh path/to/code --depth 100 # exhaustive multi-pass audit
 ```
+
+See [docs/models/gemini.md](docs/models/gemini.md) for Gemini model options
+(including `gemini-4-hydrogen`, Vertex AI endpoints, cyber-permissive models,
+and the Fairwind Program).
 
 ### Local Configuration Overlay (`workflow.local.json`)
 
@@ -63,7 +67,7 @@ You can customize the sandbox execution mechanism (`static-only`, `gvisor`,
 .venv/bin/python3 scripts/configure.py --sandbox static-only
 
 # Or pass runtime overrides directly to launch:
-./run.sh path/to/code --sandbox static-only --model gemini-3.8-flash
+./run.sh path/to/code --sandbox static-only --model gemini-4-hydrogen
 ```
 
 For model-specific setup notes (such as DeepSeek on Vertex AI MaaS or Model

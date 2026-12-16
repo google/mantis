@@ -246,7 +246,7 @@ day, and the action's own limits are for the one that lasts a run.
            env:
              GOOGLE_CLOUD_PROJECT: ${{ secrets.GCP_PROJECT }}
            with:
-             model: vertex_ai/gemini-3.8-flash
+             model: vertex_ai/gemini-4-hydrogen
              base-sha: ${{ github.event.pull_request.base.sha || inputs.base-sha }}
    ```
 
@@ -478,21 +478,21 @@ the more expensive failure.
 
 ## Inputs
 
-| Input                | Default            | Meaning                                                                                                                                                                                                         |
-| -------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `base-sha`           | the PR's base SHA  | Commit the diff is taken against.                                                                                                                                                                               |
-| `model`              | `gemini-3.8-flash` | Model id; a bare `gemini-*` id routes to the Gemini API when `GEMINI_API_KEY` is set, otherwise to the Agent Platform when a project is.                                                                        |
-| `api-base`           | empty              | Custom OpenAI-compatible endpoint. Skips the credential check.                                                                                                                                                  |
-| `max-llm-calls`      | `400`              | LLM call ceiling **per changed file**; a loop guard, not the spend control.                                                                                                                                     |
-| `max-tokens`         | `10M`              | Token budget **per run**, every token at full price, shared equally over the files left to scan; files it cannot reach are reported unscanned (REVIEW). `0` removes it.                                         |
-| `daily-token-budget` | `100M`             | Tokens the project may be served in any 24 hours, read from Cloud Monitoring before the run; the run's budget is cut to what is left, and re-read before every file. Unreadable: not run. `0` disables.         |
-| `max-input-tokens`   | `262144`           | Input tokens one model request may carry; larger requests are refused before dispatch, for any model. `0` leaves only the model's window.                                                                       |
-| `max-files`          | `25`               | Files scanned per run; the rest are reported unscanned (REVIEW).                                                                                                                                                |
-| `per-file-timeout`   | `1800`             | Seconds before one file's scan is abandoned.                                                                                                                                                                    |
-| `ignore`             | `default`          | Comma-separated fnmatch patterns left out of the scan and the gate. `default` is the built-in list (prose and images; not manifests or lockfiles); an empty string ignores nothing.                             |
-| `fail-on`            | `none`             | What the findings do to the job. `none`: advisory. `block`: fail on BLOCK. `review`: fail on REVIEW or BLOCK.                                                                                                   |
-| `fail-closed`        | `false`            | Whether Mantis being unable to look fails the job (setup failure, model outage, a changed file not scanned, a crash). `false`: never; the summary says what was not audited. `true`: green means fully audited. |
-| `python-version`     | `3.13`             | Interpreter for the pipeline (3.12 or newer).                                                                                                                                                                   |
+| Input                | Default             | Meaning                                                                                                                                                                                                         |
+| -------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `base-sha`           | the PR's base SHA   | Commit the diff is taken against.                                                                                                                                                                               |
+| `model`              | `gemini-4-hydrogen` | Model id; a bare `gemini-*` id routes to the Gemini API when `GEMINI_API_KEY` is set, otherwise to the Agent Platform when a project is.                                                                        |
+| `api-base`           | empty               | Custom OpenAI-compatible endpoint. Skips the credential check.                                                                                                                                                  |
+| `max-llm-calls`      | `400`               | LLM call ceiling **per changed file**; a loop guard, not the spend control.                                                                                                                                     |
+| `max-tokens`         | `10M`               | Token budget **per run**, every token at full price, shared equally over the files left to scan; files it cannot reach are reported unscanned (REVIEW). `0` removes it.                                         |
+| `daily-token-budget` | `100M`              | Tokens the project may be served in any 24 hours, read from Cloud Monitoring before the run; the run's budget is cut to what is left, and re-read before every file. Unreadable: not run. `0` disables.         |
+| `max-input-tokens`   | `262144`            | Input tokens one model request may carry; larger requests are refused before dispatch, for any model. `0` leaves only the model's window.                                                                       |
+| `max-files`          | `25`                | Files scanned per run; the rest are reported unscanned (REVIEW).                                                                                                                                                |
+| `per-file-timeout`   | `1800`              | Seconds before one file's scan is abandoned.                                                                                                                                                                    |
+| `ignore`             | `default`           | Comma-separated fnmatch patterns left out of the scan and the gate. `default` is the built-in list (prose and images; not manifests or lockfiles); an empty string ignores nothing.                             |
+| `fail-on`            | `none`              | What the findings do to the job. `none`: advisory. `block`: fail on BLOCK. `review`: fail on REVIEW or BLOCK.                                                                                                   |
+| `fail-closed`        | `false`             | Whether Mantis being unable to look fails the job (setup failure, model outage, a changed file not scanned, a crash). `false`: never; the summary says what was not audited. `true`: green means fully audited. |
+| `python-version`     | `3.13`              | Interpreter for the pipeline (3.12 or newer).                                                                                                                                                                   |
 
 Outputs: `verdict` (`PASS`, `REVIEW`, or `BLOCK`) and `report` (path of the JSON
 report with findings, blast radius, per-file scan results, and `usage`: tokens
@@ -763,7 +763,7 @@ application default credentials for a project with the API enabled:
 cd reference && ./install.sh
 gcloud auth application-default login
 GOOGLE_CLOUD_PROJECT=<project> .venv/bin/python scripts/pr_scan.py \
-  --repo /path/to/checkout --base <base-sha> --model vertex_ai/gemini-3.8-flash \
+  --repo /path/to/checkout --base <base-sha> --model vertex_ai/gemini-4-hydrogen \
   --output-json /tmp/report.json
 ```
 

@@ -329,11 +329,11 @@ class TestStageModelInheritanceAndPreflight(unittest.TestCase):
 
         self.assertEqual(agent_models["history"], "vertex_ai/gemini-3.5-flash-lite")
         self.assertEqual(agent_models["deduplicator"], "vertex_ai/gemini-3.5-flash-lite")
-        self.assertEqual(agent_models["researcher"], "vertex_ai/gemini-3.8-flash")
-        self.assertEqual(agent_models["critic"], "vertex_ai/gemini-3.8-flash")
+        self.assertEqual(agent_models["researcher"], "vertex_ai/gemini-4-hydrogen")
+        self.assertEqual(agent_models["critic"], "vertex_ai/gemini-4-hydrogen")
         self.assertEqual(
             cfg.get("resolved_node_models"),
-            ["vertex_ai/gemini-3.5-flash-lite", "vertex_ai/gemini-3.8-flash"],
+            ["vertex_ai/gemini-3.5-flash-lite", "vertex_ai/gemini-4-hydrogen"],
         )
         self.assertTrue(bool(cfg.get("harness_fingerprint")))
 

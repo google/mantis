@@ -420,7 +420,12 @@ class TestP2Cl1ForkCacheEfficiency(unittest.IsolatedAsyncioTestCase):
             mock.patch("litellm.llms.vertex_ai.context_caching.vertex_ai_context_caching.ContextCachingEndpoints._ensure_access_token_async", new=mock.AsyncMock(return_value=("fake-bearer-tok", "test-proj"))),
             mock.patch.object(httpx.AsyncClient, "send", _fake_send),
         ):
-            workflow, cfg = gl.load_workflow_from_json(str(_REF_ROOT / "workflow.json"), load_local=False)
+            # Explicit Vertex cachedContents applies to Gemini 3.x (Gemini 4 uses implicit caching).
+            workflow, cfg = gl.load_workflow_from_json(
+                str(_REF_ROOT / "workflow.json"),
+                model_override="vertex_ai/gemini-3.8-flash",
+                load_local=False,
+            )
             ctrl = BudgetController(config=BudgetConfig(max_tokens=0, max_wall_clock_seconds=0), run_id="r_cache")
             rc = RunContext(
                 jail_dir=self.repo,
