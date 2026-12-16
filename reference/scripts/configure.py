@@ -813,6 +813,7 @@ def _probe_llm_reachability(
 
     from core.config import (
         is_rate_limit_error,
+        reasoning_effort_fallback_from_error,
         extract_retry_after,
         extract_rate_limit_detail,
         compute_full_jitter_delay,
@@ -827,6 +828,7 @@ def _probe_llm_reachability(
     _strip_empty_injection_points(call_kwargs)
 
     max_probe_attempts = 3
+    effort_note = ""
     for attempt in range(max_probe_attempts):
         try:
             response = litellm.completion(
@@ -834,8 +836,8 @@ def _probe_llm_reachability(
                 **call_kwargs,
             )
             if response and getattr(response, "choices", None) and len(response.choices) > 0:
-                return True, f"LLM reachability verified for '{resolved_model}'."
-            return True, f"LLM probe received response for '{resolved_model}'."
+                return True, f"LLM reachability verified for '{resolved_model}'{effort_note}."
+            return True, f"LLM probe received response for '{resolved_model}'{effort_note}."
         except Exception as e:
             err_msg = str(e)
             err_type = type(e).__name__
@@ -847,6 +849,12 @@ def _probe_llm_reachability(
                     f"Missing dependency for Vertex AI partner models: {err_msg}. "
                     f"Run 'pip install google-cloud-aiplatform anthropic' or re-run './install.sh'."
                 )
+            asked_effort = call_kwargs.get("reasoning_effort")
+            effort_fallback = reasoning_effort_fallback_from_error(e, asked=asked_effort)
+            if effort_fallback and attempt + 1 < max_probe_attempts:
+                call_kwargs["reasoning_effort"] = effort_fallback
+                effort_note = f" (endpoint adjusted reasoning_effort {asked_effort!r} -> {effort_fallback!r})"
+                continue
             if is_rate_limit_error(e):
                 if attempt + 1 < max_probe_attempts:
                     retry_after = extract_retry_after(e)
@@ -862,7 +870,7 @@ def _probe_llm_reachability(
                 detail = extract_rate_limit_detail(e)
                 return (
                     True,
-                    f"LLM reachability verified for '{resolved_model}' (Endpoint & credentials verified; currently rate-limited: {detail}).",
+                    f"LLM reachability verified for '{resolved_model}' (Endpoint & credentials verified; currently rate-limited / temporarily unavailable: {detail}).",
                 )
             return False, f"LLM reachability probe failed ({err_type}): {err_msg}"
 
@@ -949,6 +957,9 @@ def _check_single_llm_preflight(
         )
         if not probe_ok:
             return False, probe_msg
+        if "temporarily unavailable:" in probe_msg:
+            detail = probe_msg.split("temporarily unavailable:", 1)[1].rstrip(").").strip()
+            return True, f"{static_msg} [Live probe: OK — {detail}]"
         return True, f"{static_msg} [Live probe: OK]"
 
     return True, static_msg

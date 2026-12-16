@@ -66,6 +66,10 @@ You can customize the sandbox execution mechanism (`static-only`, `gvisor`,
 ./run.sh path/to/code --sandbox static-only --model gemini-3.8-flash
 ```
 
+For model-specific setup notes (such as DeepSeek on Vertex AI MaaS or Model
+Garden dedicated endpoints), see
+[docs/models/deepseek.md](docs/models/deepseek.md).
+
 Once you have run it you can add the mantis-advise skill to your favorite coding
 agent and use that while developing your code to have your coding agent attempt
 to create fewer vulnerabilities. To try it manually you can run the script:
