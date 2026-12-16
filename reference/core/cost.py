@@ -2460,12 +2460,12 @@ def backfill_coverage(db_path: str, target_root: str, discovered_files: Iterable
     finally:
         conn.close()
 
-    seen: set = set()
+    # The latest ledger row of a campaign is its outcome (run_ledger's rule): a
+    # failed first try that a retry finished is a finished campaign.
+    latest: dict = {}
     for run_id, target, meta in rows:
-        key = (str(run_id), str(target))
-        if key in seen:
-            continue
-        seen.add(key)
+        latest[(str(run_id), str(target))] = (run_id, target, meta)
+    for key, (run_id, target, meta) in latest.items():
         # Like the coverage readers: a campaign that failed, read nothing or only
         # deleted files never recorded content, so none is invented for it.
         if _row_failed(meta) or _row_unexamined(meta) or _row_deleted_only(meta):
