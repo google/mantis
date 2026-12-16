@@ -870,7 +870,7 @@ def _probe_llm_reachability(
                 detail = extract_rate_limit_detail(e)
                 return (
                     True,
-                    f"LLM reachability verified for '{resolved_model}' (Endpoint & credentials verified; temporarily unavailable: {detail}).",
+                    f"LLM reachability verified for '{resolved_model}' (Endpoint & credentials verified; currently rate-limited / temporarily unavailable: {detail}).",
                 )
             return False, f"LLM reachability probe failed ({err_type}): {err_msg}"
 
