@@ -17,14 +17,14 @@ inputs:
     default: ${{ github.event.pull_request.base.sha }}
   model:
     description: >-
-      Model id, any provider the pipeline (litellm) accepts: gemini-3.8-flash,
-      vertex_ai/gemini-3.8-flash, vertex_ai/claude-opus-5,
+      Model id, any provider the pipeline (litellm) accepts: gemini-4-hydrogen,
+      vertex_ai/gemini-4-hydrogen, vertex_ai/claude-opus-5,
       anthropic/claude-opus-5, openai/<name> with api-base, ... Credentials for
       the chosen provider go in env on the step. A bare gemini-* name routes to
       the Gemini API when GEMINI_API_KEY is set, otherwise to the Gemini
       Enterprise Agent Platform (vertex_ai/) when a Google Cloud project is.
     required: false
-    default: gemini-3.8-flash
+    default: gemini-4-hydrogen
   api-base:
     description: >-
       Base URL of an OpenAI-compatible endpoint (self-hosted or gateway).

@@ -43,7 +43,7 @@ Usage:
     python3 evals/run_eval.py --stage research --runs 3
 
     # Direct, single configuration, explicit toolset:
-    python3 evals/research_eval.py --model vertex_ai/gemini-3.8-flash \\
+    python3 evals/research_eval.py --model vertex_ai/gemini-4-hydrogen \\
         --effort low --toolset baseline --json-out /tmp/baseline.json
 
     # Two arms at equal spend (recall@cap):
@@ -850,7 +850,7 @@ async def eval_researcher(
     gt_path = target_dir / GROUND_TRUTH_BASENAME
     gt_entries = load_research_ground_truth(gt_path)
     gt_version = ground_truth_version(gt_path)
-    model_id = model_id or os.environ.get("EVAL_MODEL", "vertex_ai/gemini-3.8-flash")
+    model_id = model_id or os.environ.get("EVAL_MODEL", "vertex_ai/gemini-4-hydrogen")
     effort = effort or os.environ.get("EVAL_REASONING_EFFORT", "low")
     tool_names = resolve_toolset(toolset)
     prompt_text = prompt_override or (RESEARCH_PROMPT_FILE if per_file else RESEARCH_PROMPT)

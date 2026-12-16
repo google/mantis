@@ -22,7 +22,7 @@ name: Mantis knowledge refresh
 # the other. The spend is additive -- each model gets the full per-run
 # budget below -- so list the expensive one knowingly.
 env:
-  MANTIS_MODELS: vertex_ai/gemini-3.8-flash
+  MANTIS_MODELS: vertex_ai/gemini-4-hydrogen
 
 on:
   schedule:

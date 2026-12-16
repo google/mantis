@@ -611,7 +611,7 @@ def _non_vertex_model_hint(
     if has_gemini:
         return (
             "Detected GEMINI_API_KEY; run '.venv/bin/python3 scripts/configure.py --auto' "
-            "or '.venv/bin/python3 scripts/configure.py --model gemini/gemini-3.8-flash'."
+            "or '.venv/bin/python3 scripts/configure.py --model gemini/gemini-4-hydrogen'."
         )
     return ""
 
@@ -1291,7 +1291,7 @@ def _model_choice_is_explicit(workflow_path: str) -> bool:
     """True when the local overlay (`workflow.local.json`) explicitly sets a
     non-placeholder `default_model`.
 
-    The tracked `workflow.json` ships with `vertex_ai/gemini-3.8-flash` as a
+    The tracked `workflow.json` ships with `vertex_ai/gemini-4-hydrogen` as a
     default, not a per-machine choice; only the local overlay pins the model
     so auto-configuration will not overwrite an explicit operator choice
     (`r4-vertex-to-gemini-autoselect`).
@@ -1716,7 +1716,8 @@ def run_interactive_wizard(workflow_path: str) -> dict:
     # 2. Select Model
     print("\nStep 2: Select AI Model")
     model_choices = [
-        ("vertex_ai/gemini-3.8-flash", "Gemini 3.8 Flash via Vertex AI (Recommended)"),
+        ("vertex_ai/gemini-4-hydrogen", "Gemini 4 Hydrogen via Vertex AI (Recommended)"),
+        ("vertex_ai/gemini-3.8-flash", "Gemini 3.8 Flash via Vertex AI"),
         ("vertex_ai/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite via Vertex AI (Fast & Low Cost)"),
         ("vertex_ai/claude-opus-5", "Claude Opus 5 via Vertex AI Model Garden"),
         ("vertex_ai/zai_org/glm-5.2-maas", "GLM 5.2 via Vertex AI Model Garden"),
@@ -1847,7 +1848,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         "-m",
         type=str,
-        help="Default LLM model (e.g. gemini-3.8-flash, vertex_ai/claude-opus-5, openai/my-model)",
+        help="Default LLM model (e.g. gemini-4-hydrogen, vertex_ai/claude-opus-5, openai/my-model)",
     )
     parser.add_argument("--api-base", type=str, help="Custom LLM API Base URL")
     parser.add_argument(

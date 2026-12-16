@@ -107,7 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         "-m",
         type=str,
-        help="Global LLM model override (e.g. gemini-3.8-flash, vertex_ai/claude-opus-5, openai/my-model)",
+        help="Global LLM model override (e.g. gemini-4-hydrogen, vertex_ai/claude-opus-5, openai/my-model)",
     )
     parser.add_argument("--api-base", type=str, help="Custom LLM API Base URL for OpenAI-compatible models")
     parser.add_argument(

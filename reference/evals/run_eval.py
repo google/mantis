@@ -42,6 +42,8 @@ DEFAULT_MODELS = [
     ("vertex_ai/gemini-3.6-flash", "high"),
     ("vertex_ai/gemini-3.8-flash", "low"),
     ("vertex_ai/gemini-3.8-flash", "high"),
+    ("vertex_ai/gemini-4-hydrogen", "low"),
+    ("vertex_ai/gemini-4-hydrogen", "high"),
 ]
 
 def _parse_merged_target_title(description: Any) -> str:

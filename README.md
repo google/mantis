@@ -72,7 +72,7 @@ no container/VM tooling is available, Mantis falls back cleanly to
 .venv/bin/python3 scripts/configure.py --auto
 
 # Non-Vertex providers: set --model explicitly (required for Anthropic, OpenAI, and --api-base)
-# Gemini API:    .venv/bin/python3 scripts/configure.py --model gemini-3.8-flash
+# Gemini API:    .venv/bin/python3 scripts/configure.py --model gemini-4-hydrogen
 # Anthropic:     .venv/bin/python3 scripts/configure.py --model anthropic/claude-sonnet-5-5
 # OpenAI/custom: .venv/bin/python3 scripts/configure.py --model openai/gpt-4o --api-base https://api.openai.com/v1
 
@@ -82,6 +82,10 @@ no container/VM tooling is available, Mantis falls back cleanly to
 # Fast preflight check (~1s) + live LLM reachability probe
 .venv/bin/python3 scripts/configure.py --test --probe
 ```
+
+See [reference/docs/models/gemini.md](reference/docs/models/gemini.md) for
+Gemini model setup (including `gemini-4-hydrogen`, Vertex AI endpoints,
+cyber-permissive models, and the Fairwind Program).
 
 ### 3. Run your first scan
 
@@ -132,7 +136,7 @@ path via `--db`):
 
 ```bash
 # One-shot model or sandbox override without changing workflow.local.json
-./run.sh /path/to/repo --sandbox static-only --model vertex_ai/gemini-3.8-flash
+./run.sh /path/to/repo --sandbox static-only --model vertex_ai/gemini-4-hydrogen
 
 # Steer the planner in plain language, or exclude vendored/generated paths
 ./run.sh /path/to/repo --focus "look for IDOR"

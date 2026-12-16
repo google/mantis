@@ -3,7 +3,7 @@
   "config": {
     "db_path": "knowledge.db",
     "retry_attempts": 3,
-    "default_model": "vertex_ai/gemini-3.8-flash",
+    "default_model": "vertex_ai/gemini-4-hydrogen",
     "reasoning_effort": "medium",
     "context_editing_trigger_tokens": 180000,
     "timeout": 180,
