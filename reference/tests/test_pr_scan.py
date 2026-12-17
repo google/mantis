@@ -975,6 +975,19 @@ class TestKnownFindingsFollowFiles(DriverCase):
         self.assertEqual(hit["relationship"], "direct")
         self.assertEqual(rep["renamed"], {"app.py": "lib/app_v2.py"})
 
+    def test_the_coverage_sentence_does_not_double_the_negative(self):
+        base = {"verdict": "REVIEW", "reasons": [], "findings": [], "blast_radius": [], "next_actions": [],
+                "scan": {"files": [], "results": [], "skipped": [], "over_budget": [], "deadline_exceeded": []},
+                "usage": {}, "fail_on": "review"}
+        none = pr_scan.render_summary({**base, "coverage": {"status": pr_scan.COVERAGE_NONE, "unaudited": []},
+                                       "fail_closed": True})
+        self.assertIn("No changed file was fully audited, and `fail-closed` is on", none)
+        self.assertNotIn("No changed file was not", none)
+        partial = pr_scan.render_summary({**base, "coverage": {"status": pr_scan.COVERAGE_PARTIAL,
+                                                               "unaudited": [{"file": "a.py"}, {"file": "b.py"}]},
+                                          "fail_closed": False})
+        self.assertIn("2 changed file(s) were not fully audited. The job does not fail", partial)
+
     def test_a_deleted_file_with_a_finding_is_a_review(self):
         # gone.py is deleted between base and head in the fixture.
         self.seed_known("gone.py", title="Hardcoded secret", severity="HIGH")

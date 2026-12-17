@@ -1897,15 +1897,14 @@ def render_summary(report: Dict[str, Any]) -> str:
         lines.append("")
     if coverage.get("status") in (COVERAGE_PARTIAL, COVERAGE_NONE):
         n = len(coverage.get("unaudited") or [])
-        what = "No changed file" if coverage["status"] == COVERAGE_NONE else f"{n} changed file(s)"
+        claim = ("No changed file was fully audited" if coverage["status"] == COVERAGE_NONE
+                 else f"{n} changed file(s) were not fully audited")
         if report.get("fail_closed"):
-            lines.append(f"**Coverage {coverage['status']}:** {what} "
-                         f"{'was' if coverage['status'] == COVERAGE_NONE else 'were'} not fully "
-                         "audited, and `fail-closed` is on, so the job fails.")
+            lines.append(f"**Coverage {coverage['status']}:** {claim}, "
+                         "and `fail-closed` is on, so the job fails.")
         else:
-            lines.append(f"**Coverage {coverage['status']}:** {what} "
-                         f"{'was' if coverage['status'] == COVERAGE_NONE else 'were'} not fully "
-                         "audited. The job does not fail for that (`fail-closed` is off); "
+            lines.append(f"**Coverage {coverage['status']}:** {claim}. "
+                         "The job does not fail for that (`fail-closed` is off); "
                          "the verdict is REVIEW so a person knows.")
         lines.append("")
     findings = report.get("findings") or []
