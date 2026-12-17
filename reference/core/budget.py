@@ -592,6 +592,8 @@ class BudgetController:
         if node_name:
             self.node_visit_counts[node_name] = self.node_visit_counts.get(node_name, 0) + 1
             if self.config.max_node_visits > 0 and self.node_visit_counts[node_name] > self.config.max_node_visits:
+                self.is_paused = True
+                self.pause_trigger = "node_visits_ceiling"
                 raise BudgetExceededError(
                     trigger="node_visits_ceiling",
                     current_value=self.node_visit_counts[node_name],
