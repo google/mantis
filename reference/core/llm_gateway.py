@@ -67,6 +67,10 @@ class SecretScrubber:
         r"-----END (?:[A-Z0-9_-]{1,32}[ \t]{1,16})?PRIVATE KEY(?: BLOCK)?-----"
     )
 
+    # A type annotation: a name (dots allowed) with at most one bracket pair, and `|` unions.
+    _TYPE_ATOM_RE = r"[A-Za-z_][A-Za-z0-9_.]{0,40}(?:\[[^\[\]\"'\r\n]{0,40}\])?"
+    _TYPE_RE = _TYPE_ATOM_RE + r"(?:[ \t]{0,4}\|[ \t]{0,4}" + _TYPE_ATOM_RE + r"){0,4}"
+
     PATTERNS: List[Tuple[Pattern[str], str]] = [
         # Google / Gemini API Keys (AIza + 30-40 characters)
         (re.compile(r"(?<![0-9A-Za-z_-])AIza[0-9A-Za-z-_]{30,40}"), "[REDACTED_GOOGLE_API_KEY]"),
@@ -81,7 +85,7 @@ class SecretScrubber:
         (re.compile(r"(?<![0-9a-zA-Z_])github_pat_[0-9a-zA-Z_]{82}"), "[REDACTED_GITHUB_FINE_GRAINED_PAT]"),
         (re.compile(r"(?<![0-9a-zA-Z_])gh[osru]_[0-9a-zA-Z]{36}"), "[REDACTED_GITHUB_TOKEN]"),
         # Slack Tokens (Bot, User, App)
-        (re.compile(r"(?<![0-9a-zA-Z_-])xox[baprs]-[0-9a-zA-Z]{10,48}(?:-[0-9a-zA-Z]{10,48})?"), "[REDACTED_SLACK_TOKEN]"),
+        (re.compile(r"(?<![0-9a-zA-Z_-])xox[baprs]-[0-9a-zA-Z]{10,48}(?:-[0-9a-zA-Z]{10,48}){0,3}"), "[REDACTED_SLACK_TOKEN]"),
         # AWS Access Key ID & Secrets
         (re.compile(r"(?<![A-Z0-9])(?:A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}"), "[REDACTED_AWS_KEY_ID]"),
         # The key name may be quoted or subscripted ("aws_secret_access_key": ...,
@@ -101,16 +105,24 @@ class SecretScrubber:
             r"\1[REDACTED_BEARER_TOKEN]",
         ),
         # Quoted literal credential assignments (preserves assignment syntax and leaves
-        # unquoted code expressions like `password = request.form.get("password")` intact)
+        # unquoted code expressions like `password = request.form.get("password")` intact).
+        # The key may carry any identifier prefix (db_password, dbPassword, accessToken),
+        # a quoted or subscripted form, and either `=`, `:` or Go's `:=`. A type
+        # annotation is accepted only as `key: <type> = "..."`, where <type> is a name
+        # with at most one bracket pair (commas and spaces only inside it) and `|`
+        # unions: `{ token: req.token, url: "..." }` and `f(secret: str, alg="x")` are
+        # not assignments of a credential.
         (
             re.compile(
-                r'(?i)(\b(?:[A-Za-z0-9_]{1,32}_)?(?:password|passwd|pwd|secret|api[_-]?key|access_token|auth_token|client_secret|private_key|token)\b[\'"]?\]?[ \t]{0,16}[:=][ \t]{0,16})"(?!(?:password|passwd|changeme|change_me|placeholder|redacted|example|none|null|undefined|your_[a-z0-9_]+)"|\$\{|\{\{|\[REDACTED_|<<<UNTRUSTED_)([^"\s\r\n]{8,})"'
+                r'(?i)(\b[A-Za-z0-9_]{0,32}(?:password|passwd|pwd|secret|api[_-]?key|access_token|auth_token|client_secret|private_key|token)\b[\'"]?\]?'
+                r'(?:(?:[ \t]{0,16}:[ \t]{0,16}' + _TYPE_RE + r'[ \t]{0,16}=)|[ \t]{0,16}(?::=|[:=]))[ \t]{0,16})"(?!(?:password|passwd|changeme|change_me|placeholder|redacted|example|none|null|undefined|your_[a-z0-9_]+)"|\$\{|\{\{|\[REDACTED_|<<<UNTRUSTED_)([^"\s\r\n]{8,})"'
             ),
             r'\1"[REDACTED_CREDENTIAL]"',
         ),
         (
             re.compile(
-                r"(?i)(\b(?:[A-Za-z0-9_]{1,32}_)?(?:password|passwd|pwd|secret|api[_-]?key|access_token|auth_token|client_secret|private_key|token)\b['\"]?\]?[ \t]{0,16}[:=][ \t]{0,16})'(?!(?:password|passwd|changeme|change_me|placeholder|redacted|example|none|null|undefined|your_[a-z0-9_]+)'|\$\{|\{\{|\[REDACTED_|<<<UNTRUSTED_)([^'\s\r\n]{8,})'"
+                r"(?i)(\b[A-Za-z0-9_]{0,32}(?:password|passwd|pwd|secret|api[_-]?key|access_token|auth_token|client_secret|private_key|token)\b['\"]?\]?"
+                r"(?:(?:[ \t]{0,16}:[ \t]{0,16}" + _TYPE_RE + r"[ \t]{0,16}=)|[ \t]{0,16}(?::=|[:=]))[ \t]{0,16})'(?!(?:password|passwd|changeme|change_me|placeholder|redacted|example|none|null|undefined|your_[a-z0-9_]+)'|\$\{|\{\{|\[REDACTED_|<<<UNTRUSTED_)([^'\s\r\n]{8,})'"
             ),
             r"\1'[REDACTED_CREDENTIAL]'",
         ),
