@@ -313,6 +313,19 @@ class TestIgnoreAndFilter(unittest.TestCase):
         self.assertFalse(pr_scan.is_ignored("README.md", pats))
         self.assertEqual(pr_scan.parse_ignore(""), [])
 
+    def test_backslash_is_part_of_a_name_on_posix(self):
+        # On POSIX `.mantis\evil.py` and `vendor\x.py` are files at the repo
+        # root; reading the backslash as a separator would hide them.
+        with mock.patch.object(pr_scan.os, "sep", "/"):
+            pats = pr_scan.parse_ignore(None) + [".mantis/*"]
+            self.assertFalse(pr_scan.is_ignored(".mantis\\evil.py", pats))
+            self.assertFalse(pr_scan.is_ignored("vendor\\x.py", ["vendor/*"]))
+            self.assertTrue(pr_scan.is_ignored(".mantis/evil.py", pats))
+        # On Windows the backslash is a separator and is still normalised.
+        with mock.patch.object(pr_scan.os, "sep", "\\"):
+            self.assertTrue(pr_scan.is_ignored(".mantis\\evil.py", [".mantis/*"]))
+            self.assertTrue(pr_scan.is_ignored("vendor\\x.py", ["vendor/*"]))
+
     def test_filter_diff_drops_whole_sections(self):
         diff = (
             "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1,2 @@\n one\n+two\n"

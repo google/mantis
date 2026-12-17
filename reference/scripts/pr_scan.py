@@ -251,7 +251,11 @@ def is_ignored(rel_path: str, patterns: List[str]) -> bool:
     """Matches a pattern against the whole repo-relative path or its basename."""
     import fnmatch
 
-    p = str(rel_path or "").replace("\\", "/")
+    p = str(rel_path or "")
+    # A backslash only separates paths on Windows. On POSIX it is part of the
+    # name: `.mantis\evil.py` is a file at the repo root, not under `.mantis/`.
+    if os.sep == "\\":
+        p = p.replace("\\", "/")
     base = p.rsplit("/", 1)[-1]
     return any(fnmatch.fnmatch(p, pat) or fnmatch.fnmatch(base, pat) for pat in patterns)
 
