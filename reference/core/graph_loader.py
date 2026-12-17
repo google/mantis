@@ -3407,7 +3407,11 @@ def _is_in_scope_stem_code_read(ctx: Any, tool_name: str, call_args: Any) -> boo
     raw_fp = str(call_args.get("filepath") or "").strip()
     if not raw_fp:
         return False
-    clean_fp = raw_fp.replace("\\", "/").lstrip("./")
+    clean_fp = raw_fp.replace("\\", "/")
+    # Only "./" and "/" prefixes go: lstrip("./") would also eat the dot of
+    # `.github/` or `.circleci/` and read the wrong directory.
+    while clean_fp.startswith("./") or clean_fp.startswith("/"):
+        clean_fp = clean_fp[2:] if clean_fp.startswith("./") else clean_fp[1:]
     if (
         clean_fp in ("workspace", "findings", "mantis-summary.md", "learnings.jsonl")
         or clean_fp.startswith("workspace/")
