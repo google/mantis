@@ -1637,6 +1637,35 @@ class TestKnowledgeRefresh(KnowledgeCase):
         cov = json.loads((out_dir / "coverage.json").read_text())
         self.assertIn("app.py", [s["path"] for s in cov["scanned"]])
 
+    def test_a_base_export_that_cannot_be_imported_is_not_exported_over(self):
+        _git(self.repo, "checkout", "-q", self.base)
+        (self.repo / ".mantis/knowledge/manifest.json").write_text(json.dumps({"schema_version": 99}))
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "broken manifest")
+        self.base = _git(self.repo, "rev-parse", "HEAD")
+        (self.repo / "app.py").write_text(HEAD_APP, encoding="utf-8")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "head")
+        _git(self.repo, "checkout", "-q", "-B", "main")
+        rc, out, out_dir = self.refresh(scan=fake_scan())
+        rep = self.report()
+        self.assertIn("Refresh skipped", rep["knowledge"]["error"])
+        self.assertNotIn("exported", rep["knowledge"])
+        self.assertFalse((out_dir / "findings.jsonl").exists(), "an empty export must not replace the committed one")
+        self.assertFalse((out_dir / "manifest.json").exists())
+
+    def test_a_base_export_over_the_size_limit_is_not_exported_over(self):
+        out_dir = Path(self.tmp) / "export"
+        out_dir.mkdir()
+        (out_dir / "findings.jsonl").write_text("COMMITTED\n", encoding="utf-8")
+        (out_dir / "manifest.json").write_text("COMMITTED\n", encoding="utf-8")
+        with mock.patch.object(pr_scan, "MAX_KNOWLEDGE_FILE_BYTES", 10):
+            rc, out, _ = self.refresh(scan=fake_scan())
+        rep = self.report()
+        self.assertIn("Refresh skipped", rep["knowledge"]["error"])
+        self.assertEqual((out_dir / "findings.jsonl").read_text(encoding="utf-8"), "COMMITTED\n")
+        self.assertEqual((out_dir / "manifest.json").read_text(encoding="utf-8"), "COMMITTED\n")
+
     def test_refound_lineage_stays_open(self):
         refound = {"title": "Known issue in helper", "severity": "HIGH", "status": "confirmed",
                    "description": "Still here.", "line_numbers": [2], "filepath": "app.py",
