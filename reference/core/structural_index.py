@@ -2008,7 +2008,7 @@ def resolve_state_dir_for_target(
     """Resolves a target-verified structural index directory for `(db_path, target_root)`,
     returning `None` if no published catalog matches `target_root`."""
     base = Path(state_dir_for_db(db_path))
-    raw_target = str(target_root or "").strip()
+    raw_target = str(target_root or "").rstrip("\r\n")
     if not raw_target:
         return str(base) if (base / "catalog.sqlite").exists() else None
     active_real = os.path.realpath(raw_target)
