@@ -1708,7 +1708,7 @@ class StructuralIndex:
         if not self.available():
             return {"results": [], "total": 0, "ambiguous": False,
                     "coverage": {"partition_status": self.partition_status()}}
-        clean_fp = str(filepath or "").strip().replace("\\", "/").removeprefix("./").lstrip("/")
+        clean_fp = str(filepath or "").rstrip("\r\n").replace("\\", "/").removeprefix("./").lstrip("/")
         where = "(name = ? OR qualified_name = ?)"
         params: List[Any] = [name, name]
         order_sql = "ORDER BY file_path, start_line"
@@ -1842,7 +1842,7 @@ class StructuralIndex:
         empty = {"found": False, "coverage": {"partition_status": self.partition_status()}}
         if not self.available():
             return empty
-        path = str(file_path or "").strip().lstrip("/")
+        path = str(file_path or "").rstrip("\r\n").lstrip("/")
         if not path:
             return empty
 

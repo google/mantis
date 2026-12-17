@@ -252,13 +252,13 @@ def canonical_filepath(fp: str, target_file: str = "") -> str:
     """Normalizes finding and risk score filepaths to a consistent repo-relative canonical representation."""
     if not fp and not target_file:
         return ""
-    raw = (fp or target_file).strip().replace("\\", "/")
+    raw = (fp or target_file).rstrip("\r\n").replace("\\", "/")
     if raw.startswith("file://"):
         raw = raw[7:]
     while raw.startswith("./"):
         raw = raw[2:]
 
-    tf_clean = (target_file or "").strip().replace("\\", "/")
+    tf_clean = (target_file or "").rstrip("\r\n").replace("\\", "/")
     if tf_clean.startswith("file://"):
         tf_clean = tf_clean[7:]
     while tf_clean.startswith("./"):
@@ -1576,7 +1576,7 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
             # promotion, and missed by FP learning -- the same class of defect
             # is_suppressed() was built to end, one layer further upstream.
             finding_status = (status or finding.get("status") or "reported").strip().lower()
-            raw_fp = (finding.get("filepath") or "").strip()
+            raw_fp = (finding.get("filepath") or "").rstrip("\r\n")
             is_dir_or_root = False
             if raw_fp:
                 if filepath and os.path.isdir(filepath) and raw_fp in (filepath, os.path.basename(filepath), "."):
