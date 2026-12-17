@@ -2367,6 +2367,20 @@ class TestNonPipelineChangedFiles(DriverCase):
         self.assertEqual(rep["verdict"], "PASS", rep["reasons"])
         self.assertEqual(rc, pr_scan.EXIT_OK, out)
 
+    def test_unresolvable_changed_path_is_recorded_as_refused(self):
+        state = mock.Mock()
+        state.repo = self.repo
+        state.rel.return_value = ""
+        non_scannable = []
+
+        rels, skipped = pr_scan.select_scan_files(
+            state, {"unresolvable.py": [1]}, 0, non_scannable_out=non_scannable
+        )
+
+        self.assertEqual(rels, [])
+        self.assertEqual(skipped, [])
+        self.assertEqual(non_scannable, [("unresolvable.py", pr_scan.SCAN_REFUSED)])
+
     def test_nul_in_source_and_symlink_are_refused_and_fail_closed(self):
         launched = []
 
