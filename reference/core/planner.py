@@ -1108,6 +1108,7 @@ def _gate_proposals(
     token_budget: int,
     db_path: str,
     scan_mode: str,
+    exclude: Any = (),
 ) -> Dict[str, Any]:
     """Applies every deterministic gate to a parsed plan. Never raises.
 
@@ -1194,6 +1195,14 @@ def _gate_proposals(
                 except ValueError:
                     rejected_paths += 1
                     continue
+                if exclude:
+                    # The operator's --exclude binds the plan too: an excluded
+                    # path must not take a group slot or budget from a valid one.
+                    from core.exclusions import is_excluded
+
+                    if is_excluded(resolved.relative_to(base).as_posix(), exclude):
+                        rejected_paths += 1
+                        continue
                 key = str(resolved)
                 if key in seen:
                     continue
@@ -1392,6 +1401,7 @@ async def propose_campaigns(
     focus: str = "",
     seed_report: str = "",
     astm: Optional[Dict[str, Any]] = None,
+    exclude: Any = (),
 ) -> Dict[str, Any]:
     """The H-3 planning pass: asks an LLM what to examine next, gated structurally.
 
@@ -1576,7 +1586,7 @@ async def propose_campaigns(
         if plan is None:
             return empty
 
-        return _gate_proposals(plan, target, token_budget, db_path, scan_mode)
+        return _gate_proposals(plan, target, token_budget, db_path, scan_mode, exclude=exclude)
     except Exception as exc:
         # The inner stream handler re-raises auth and budget errors -- but that
         # re-raise unwinds INTO this handler, so the same test must be applied
@@ -1628,6 +1638,7 @@ async def replan_campaigns(
     budget_controller: Any = None,
     focus: str = "",
     seed_report: str = "",
+    exclude: Any = (),
 ) -> Dict[str, Any]:
     """The mid-run replan: revises the remaining campaign queue against live results.
 
@@ -1831,7 +1842,7 @@ async def replan_campaigns(
         if plan is None:
             return empty
 
-        gated = _gate_proposals(plan, scan_root, remaining_budget, db_path, scan_mode)
+        gated = _gate_proposals(plan, scan_root, remaining_budget, db_path, scan_mode, exclude=exclude)
 
         # The zero-campaign floor. `_gate_proposals` already reports an empty result
         # as unavailable, but that is an implementation fact of TODAY's gate; this
