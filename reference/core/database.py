@@ -252,13 +252,13 @@ def canonical_filepath(fp: str, target_file: str = "") -> str:
     """Normalizes finding and risk score filepaths to a consistent repo-relative canonical representation."""
     if not fp and not target_file:
         return ""
-    raw = (fp or target_file).strip().replace("\\", "/")
+    raw = (fp or target_file).rstrip("\r\n").replace("\\", "/")
     if raw.startswith("file://"):
         raw = raw[7:]
     while raw.startswith("./"):
         raw = raw[2:]
 
-    tf_clean = (target_file or "").strip().replace("\\", "/")
+    tf_clean = (target_file or "").rstrip("\r\n").replace("\\", "/")
     if tf_clean.startswith("file://"):
         tf_clean = tf_clean[7:]
     while tf_clean.startswith("./"):
@@ -1351,7 +1351,7 @@ def _canonical_query_filepath(
     """Normalizes a query `filepath` relative to its matched recorded `target_root`
     (or `eff_root`), preventing an absolute file path outside `RunContext` from
     collapsing to `""` (whole-repository scope)."""
-    raw = str(filepath or "").strip()
+    raw = str(filepath or "").rstrip("\r\n")
     if not raw:
         return ""
     if not os.path.isabs(raw):
@@ -1576,7 +1576,7 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
             # promotion, and missed by FP learning -- the same class of defect
             # is_suppressed() was built to end, one layer further upstream.
             finding_status = (status or finding.get("status") or "reported").strip().lower()
-            raw_fp = (finding.get("filepath") or "").strip()
+            raw_fp = (finding.get("filepath") or "").rstrip("\r\n")
             is_dir_or_root = False
             if raw_fp:
                 if filepath and os.path.isdir(filepath) and raw_fp in (filepath, os.path.basename(filepath), "."):
@@ -1626,7 +1626,7 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
 
             finding_filepath = canonical_filepath(raw_fp, target_file=filepath if (filepath and not os.path.isdir(filepath)) else "")
             if matched_id_row:
-                prev_fp = str(matched_id_row[1] or "").strip()
+                prev_fp = str(matched_id_row[1] or "").rstrip("\r\n")
                 if prev_fp and not prev_fp.startswith(("workspace/", "/workspace/")):
                     if (
                         not finding_filepath
@@ -2524,7 +2524,7 @@ def read_regression_checks(db_path: str, run_id: Optional[str] = None,
 def _strip_leading_dotslash(raw_path: str) -> str:
     """Normalizes slashes and strips leading `./` segments without eating the
     leading dot of dotfiles like `.github/workflows/ci.yml` or `.env`."""
-    s = str(raw_path or "").strip().replace("\\", "/")
+    s = str(raw_path or "").rstrip("\r\n").replace("\\", "/")
     if s.startswith("file://"):
         s = s[7:]
     while s.startswith("./"):

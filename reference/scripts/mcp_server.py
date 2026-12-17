@@ -204,7 +204,7 @@ class MantisState:
         etc/passwd and passed ../escape through verbatim, handing the scan
         tier paths outside the repository it serves.
         """
-        clean = str(filepath or "").replace("\\", "/").strip()
+        clean = str(filepath or "").replace("\\", "/").rstrip("\r\n")
         if not clean:
             return ""
         p = Path(clean)
@@ -565,7 +565,7 @@ _HUNK_FULL_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 def _unescape_git_path(raw: str, *, strip_prefix: bool = True) -> str:
     """Normalizes a git diff header path (including C-quoted paths with octals)."""
-    text = str(raw or "").strip()
+    text = str(raw or "").rstrip("\r\n")
     if not text:
         return ""
     if text.startswith('"'):
@@ -590,7 +590,7 @@ def _unescape_git_path(raw: str, *, strip_prefix: bool = True) -> str:
             i += 1
         text = out.decode("utf-8", "replace")
     else:
-        text = text.split("\t")[0].strip()
+        text = text.split("\t")[0].rstrip("\r\n")
     if text == "/dev/null":
         return "/dev/null"
     if strip_prefix and (text.startswith("a/") or text.startswith("b/")):
@@ -798,7 +798,7 @@ def parse_diff_moves(diff_text: str) -> Dict[str, Any]:
 
         if raw.startswith("diff --git "):
             _flush_section()
-            rest = raw[len("diff --git "):].strip()
+            rest = raw[len("diff --git "):].rstrip("\r\n")
             m_ab = re.match(r"^a/(.+?) b/(.+)$", rest)
             if m_ab:
                 sec_git_old = m_ab.group(1)

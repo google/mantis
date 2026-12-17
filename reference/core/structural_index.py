@@ -1708,7 +1708,7 @@ class StructuralIndex:
         if not self.available():
             return {"results": [], "total": 0, "ambiguous": False,
                     "coverage": {"partition_status": self.partition_status()}}
-        clean_fp = str(filepath or "").strip().replace("\\", "/").removeprefix("./").lstrip("/")
+        clean_fp = str(filepath or "").rstrip("\r\n").replace("\\", "/").removeprefix("./").lstrip("/")
         where = "(name = ? OR qualified_name = ?)"
         params: List[Any] = [name, name]
         order_sql = "ORDER BY file_path, start_line"
@@ -1842,7 +1842,7 @@ class StructuralIndex:
         empty = {"found": False, "coverage": {"partition_status": self.partition_status()}}
         if not self.available():
             return empty
-        path = str(file_path or "").strip().lstrip("/")
+        path = str(file_path or "").rstrip("\r\n").lstrip("/")
         if not path:
             return empty
 
@@ -2008,7 +2008,7 @@ def resolve_state_dir_for_target(
     """Resolves a target-verified structural index directory for `(db_path, target_root)`,
     returning `None` if no published catalog matches `target_root`."""
     base = Path(state_dir_for_db(db_path))
-    raw_target = str(target_root or "").strip()
+    raw_target = str(target_root or "").rstrip("\r\n")
     if not raw_target:
         return str(base) if (base / "catalog.sqlite").exists() else None
     active_real = os.path.realpath(raw_target)
