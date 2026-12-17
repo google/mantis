@@ -1128,7 +1128,7 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
                     all_caller_paths = idx.caller_file_paths(sym)
                     entry["caller_files"] = all_caller_paths
                     entry["callers_total"] = int(callers.get("total") or len(entry["callers"]))
-                    entry["callers_truncated"] = bool(callers.get("truncated"))
+                    entry["callers_truncated"] = bool(callers.get("has_more", callers.get("truncated")))
                     radius_files.update(all_caller_paths)
                 blast.append(entry)
 

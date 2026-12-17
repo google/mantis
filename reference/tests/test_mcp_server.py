@@ -384,6 +384,18 @@ class TestGateVerdicts(unittest.TestCase):
         self.assertIn("caller_radius",
                       {f["relationship"] for f in out["findings"]})
 
+    def test_a_long_caller_list_is_reported_as_truncated(self):
+        # More callers than the gate lists: the client must be told the list is cut.
+        for i in range(mcp_server.MAX_CALLERS_SHOWN + 3):
+            (self.repo / f"caller_{i}.py").write_text(
+                f"from app import helper\n\n\ndef use_{i}(v):\n    return helper(v)\n", encoding="utf-8")
+        mcp_server.reindex(self.state)
+        out = mcp_server.check_change(self.state, diff=DIFF_IN_HELPER)
+        entry = next(b for b in out["blast_radius"] if "helper" in str(b["function"]))
+        self.assertEqual(len(entry["callers"]), mcp_server.MAX_CALLERS_SHOWN)
+        self.assertGreater(entry["callers_total"], mcp_server.MAX_CALLERS_SHOWN)
+        self.assertTrue(entry["callers_truncated"], entry)
+
     def test_resolve_mitigated_closes_the_loop(self):
         self._write_finding("HIGH")
         out = mcp_server.check_change(self.state, diff=DIFF_IN_HELPER)
