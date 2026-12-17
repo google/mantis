@@ -176,6 +176,35 @@ class TestChainLifecycle(unittest.TestCase):
                          "planner graded its own hypothesis.")
         self.assertEqual(list(res.keys()), [0])
 
+    def test_a_short_directory_name_does_not_touch_a_component_that_merely_contains_it(self):
+        """A campaign on lib/io, routed to dismissal with no findings, must not refute
+        a link through "session store": "io" is inside "session", not a mention of it."""
+        group = {"targets": ["/repo/lib/auth"], "chain": {
+            "description": "upload to session",
+            "links": [{"source_component": "upload handler", "sink_component": "session store",
+                       "claim": "a tainted name reaches the store"}]}}
+        cid = chains.open_chains(self.db, "run1", [group])[0]
+        chains.update_chain_from_campaign(
+            self.db, cid, "dismissal", {"target": "/repo/lib/io", "findings": 0})
+        self.assertEqual(self._links_of(cid)["a tainted name reaches the store"], "open")
+        chains.update_chain_from_campaign(
+            self.db, cid, "dismissal", {"target": "/repo/lib/session store", "findings": 0})
+        self.assertIsNone(self._links_of(cid), "a campaign that really covers the component still settles "
+                                               "(and closes) the chain")
+
+    def test_component_touches_matches_whole_tokens_only(self):
+        for component, path, want in (
+            ("session store", "/repo/lib/io", False),
+            ("auth", "/repo/src/authentication.py", False),
+            ("auth.py", "/repo/lib/auth.py", True),
+            ("app/upload.py", "/repo/app/upload.py", True),
+            ("the auth.py module", "/repo/lib/auth.py", True),
+            ("io", "/repo/lib/io/reader.py", True),
+            ("db", "/repo/lib/db.py", True),
+            ("", "/repo/x", False),
+        ):
+            self.assertEqual(chains._component_touches(component, path), want, (component, path))
+
     # ----------------------------------------------------- supported rules
 
     def test_findings_plus_touch_supports_the_touched_link_only(self):

@@ -177,25 +177,33 @@ def _ensure_table(conn: sqlite3.Connection) -> None:
     )
 
 
+def _has_word(haystack: str, needle: str) -> bool:
+    """Whether `needle` appears in `haystack` as a whole token: not inside a longer
+    run of letters or digits ("io" is in "io/", "lib/io.py" and "the io layer", not in
+    "session" or "iot")."""
+    return bool(re.search(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])", haystack))
+
+
 def _component_touches(component: str, path: str) -> bool:
     """Whether a campaign path plausibly covers a link component.
 
-    Case-insensitive, both directions: the component appears in the path, or
-    the path's basename appears in the component. Deliberately looser than the
-    component-boundary matching in core.memory: a link names a COMPONENT the
-    planner described in prose ("the upload handler", "auth.py"), not a
-    validated path, and a missed match here only delays settling a link --
-    which is the safe direction (see update_chain_from_campaign).
+    Case-insensitive, both directions, on whole tokens: the component appears in
+    the path, or the path's basename appears in the component. A link names a
+    COMPONENT the planner described in prose ("the upload handler", "auth.py"),
+    not a validated path, so the match is loose about wording but not about
+    letters: a substring match let a campaign on `lib/io` refute a link through
+    "session store", and a false touch is the unsafe direction here, because it
+    can settle a link nobody examined (see update_chain_from_campaign).
     Empty strings never match anything.
     """
     c = str(component or "").strip().lower()
     p = str(path or "").strip().lower().replace("\\", "/")
     if not c or not p:
         return False
-    if c in p:
+    if _has_word(p, c):
         return True
     base = posixpath.basename(p.rstrip("/"))
-    return bool(base) and base in c
+    return bool(base) and _has_word(c, base)
 
 
 def open_chains(db_path: str, run_id: str, groups: list[dict]) -> dict[int, str]:
