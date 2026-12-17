@@ -385,11 +385,18 @@ class GvisorEnvironment(BaseEnvironment):
         resolved_dir = str(self._resolve_guest_path(directory)) if directory else str(self._workdir)
 
         def _list():
+            # The guest reports a missing directory itself (exit 44), like the
+            # other backends; a host or runtime failure never looks like one.
             find_cmd = [
                 self.tool, "exec", self.container_name,
-                "find", resolved_dir, "-maxdepth", "25", "-not", "-path", "*/.*", "-type", "f"
+                "/bin/sh", "-c",
+                'if [ ! -d "$1" ]; then exit 44; fi; '
+                'exec find "$1" -maxdepth 25 -not -path "*/.*" -type f',
+                "sh", resolved_dir,
             ]
             rc, out = self._run_cmd(find_cmd)
+            if rc == 44:
+                raise FileNotFoundError(f"Directory not found in gVisor container: {directory}")
             if rc != 0:
                 raise RuntimeError(f"Failed to list files in gVisor container: {out}")
             file_list = []

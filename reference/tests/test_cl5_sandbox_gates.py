@@ -1595,5 +1595,43 @@ class SinkSpellingTest(unittest.TestCase):
         self.assertEqual(_sink_names("parse_header: 12") - {"parse_header: 12"}, {"parse_header"})
 
 
+class GvisorMissingDirectoryTest(unittest.IsolatedAsyncioTestCase):
+    def _env(self, answer):
+        gv = GvisorEnvironment.__new__(GvisorEnvironment)
+        gv._workdir = Path("/workspace")
+        gv.tool = "docker"
+        gv.container_name = "c"
+        gv._started = True
+
+        async def _ensure():
+            return None
+
+        gv._ensure = _ensure
+        gv._run_cmd = lambda argv, **kw: answer
+        return gv
+
+    async def test_only_the_guests_own_missing_directory_answer_is_file_not_found(self):
+        with self.assertRaises(FileNotFoundError):
+            await self._env((44, "")).list_files("srcc")
+        # A host or runtime failure that happens to mention a missing file stays fatal.
+        for rc, out in (
+            (-1, "SANDBOX-ERROR: [Errno 2] No such file or directory: 'docker'"),
+            (125, "docker: Error: No such file or directory"),
+            (127, "exec: find: No such file or directory"),
+            (1, "find: '/workspace/a': No such file or directory"),
+        ):
+            with self.assertRaises(RuntimeError, msg=f"rc={rc}"):
+                await self._env((rc, out)).list_files("src")
+
+    async def test_the_probe_runs_in_the_guest_with_the_directory_as_a_positional_argument(self):
+        seen = []
+        gv = self._env((0, "/workspace/a.py\n"))
+        gv._run_cmd = lambda argv, **kw: (seen.append(argv), (0, "/workspace/a.py\n"))[1]
+        self.assertEqual(await gv.list_files("src"), ["a.py"])
+        argv = seen[0]
+        self.assertEqual(argv[-2:], ["sh", "/workspace/src"])
+        self.assertIn("exit 44", argv[argv.index("-c") + 1])
+
+
 if __name__ == "__main__":
     unittest.main()
