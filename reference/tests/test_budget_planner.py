@@ -561,6 +561,31 @@ class TestGateRejectsEscapingPaths(_PlannerGateBase):
         self.assertEqual(gated["proposals"], [])
 
 
+
+class TestGateHonoursExclude(_PlannerGateBase):
+    """--exclude binds what the planner may propose: an excluded path is rejected
+    in the gate, so it takes no group slot or budget from a valid one."""
+
+    def _plan(self, paths):
+        return _make_plan([{"kind": "coverage", "mode": "cross-functional",
+                            "target_paths": [str(self.root / p) for p in paths], "hypothesis": "look"}])
+
+    def test_excluded_paths_are_rejected_and_counted(self):
+        gated = planner._gate_proposals(self._plan(["a.py", "sub/c.py", "b.py"]), str(self.root), 0, "",
+                                        "cross-functional", exclude=("sub",))
+        self.assertTrue(gated["available"])
+        self.assertEqual([Path(t).name for t in gated["targets"]], ["a.py", "b.py"])
+        self.assertEqual(gated["counts"]["rejected_paths"], 1)
+        none = planner._gate_proposals(self._plan(["a.py", "sub/c.py"]), str(self.root), 0, "", "cross-functional")
+        self.assertEqual(len(none["targets"]), 2, "no exclusion: unchanged")
+
+    def test_a_plan_of_only_excluded_paths_is_no_plan(self):
+        gated = planner._gate_proposals(self._plan(["sub/c.py"]), str(self.root), 0, "", "cross-functional",
+                                        exclude=("sub",))
+        self.assertFalse(gated["available"])
+        self.assertEqual(gated["targets"], [])
+
+
 class TestGateRejectsTraversalAndNonexistent(_PlannerGateBase):
     """Test 9: relative traversal and phantom paths die at validate_scan_target."""
 
@@ -1386,6 +1411,67 @@ class TestReplanSpendReachesTheRun(unittest.TestCase):
         spend = out.getvalue().split("Spend: ", 1)[-1]
         self.assertIn("1,000 input tokens", spend)
         self.assertIn("234 output tokens", spend)
+
+    def test_pipeline_hands_the_exclusions_to_both_planner_calls(self):
+        import asyncio
+        import contextlib
+        import io
+
+        import main as mantis_main
+        from core.database import init_db
+
+        tmp = tempfile.TemporaryDirectory(prefix="mantis_test_plan_exclude_")
+        self.addCleanup(tmp.cleanup)
+        root = Path(os.path.realpath(tmp.name))
+        repo = root / "repo"
+        targets = []
+        for name in ("svc_a", "svc_b", "vendor"):
+            (repo / name).mkdir(parents=True)
+            (repo / name / "app.py").write_text("x = 1\n", encoding="utf-8")
+            targets.append(str(repo / name))
+        db = str(root / "knowledge.db")
+        init_db(db)
+        seen = {"propose": [], "replan": []}
+
+        async def _propose(*_args, **kwargs):
+            seen["propose"].append(kwargs.get("exclude"))
+            return {"available": True, "targets": targets[:2],
+                    "groups": [{"targets": [t], "hypothesis": "check"} for t in targets[:2]]}
+
+        async def _replan(_llm, **kwargs):
+            seen["replan"].append(kwargs.get("exclude"))
+            return {"available": False}
+
+        async def _campaign(_runner, _ss, _filepath, _rid, **kwargs):
+            kwargs["budget_controller"].audit_code_reads += 1
+            return False
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "dummy", "MANTIS_LLM_STREAM": "0"}, clear=True), \
+             patch.object(planner, "propose_campaigns", side_effect=_propose), \
+             patch.object(planner, "replan_campaigns", side_effect=_replan), \
+             patch.object(mantis_main, "execute_sub_task", side_effect=_campaign), \
+             contextlib.redirect_stdout(out), \
+             contextlib.redirect_stderr(err):
+            rc = asyncio.run(
+                mantis_main.pipeline(
+                    scan_target=str(repo),
+                    db_override=db,
+                    model_override="openai/gpt-5",
+                    api_base_override="http://127.0.0.1:9",
+                    sandbox_override="static-only",
+                    scan_mode_override="cross-functional",
+                    auto_configure=False,
+                    load_local=False,
+                    assume_yes=True,
+                    focus="authorization checks",
+                    no_memory=True,
+                    exclude_override=["vendor"],
+                )
+            )
+        self.assertEqual(rc, 0, out.getvalue() + err.getvalue())
+        self.assertEqual(seen["propose"], [("vendor",)])
+        self.assertTrue(seen["replan"] and all(e == ("vendor",) for e in seen["replan"]), seen)
 
 
 class TestSteeringTrustSplit(unittest.IsolatedAsyncioTestCase):

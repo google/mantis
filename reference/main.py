@@ -4985,6 +4985,10 @@ async def pipeline(
         planner_steering["focus"] = str(focus)
     if seed_report:
         planner_steering["seed_report"] = seed_report
+    if exclude:
+        # The operator's exclusions bind what the planner may propose, not only
+        # what discovery lists: its paths are checked against them in the gate.
+        planner_steering["exclude"] = tuple(exclude)
     # The focus reaches the work-plan disclosure through the module latch: the
     # _confirm_work_plan call below is gate-matrix pinned byte-for-byte and
     # cannot gain a kwarg.
