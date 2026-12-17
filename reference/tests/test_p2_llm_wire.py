@@ -1317,5 +1317,59 @@ class ScaleToZeroAndReasoningFallbackTest(unittest.TestCase):
         self.assertGreaterEqual(len(r2), 1)
 
 
+class SlackAndAssignedCredentialScrubTest(unittest.TestCase):
+    def test_every_segment_of_a_slack_token_is_redacted(self):
+        # Built at run time: a literal token-shaped string trips secret scanners.
+        for tok in (
+            "xox" + "b-" + "-".join(["1234567890123", "1234567890123", "AbCdEfGhIjKlMnOpQrStUvWx"]),
+            "xox" + "p-" + "-".join(["1234567890", "1234567890", "1234567890", "abcdef0123456789abcdef0123456789"]),
+        ):
+            self.assertEqual(SecretScrubber.scrub(tok), "[REDACTED_SLACK_TOKEN]")
+
+    def test_camel_case_typed_and_go_assignments_are_redacted(self):
+        value = "abcdEFGH12345678"
+        for text in (
+            'dbPassword = "%s"',
+            'accessToken: "%s"',
+            '{"clientSecret": "%s"}',
+            'api_key: str = "%s"',
+            'password: string = "%s"',
+            'password := "%s"',
+            "const dbPassword = '%s'",
+        ):
+            with self.subTest(text=text):
+                out = SecretScrubber.scrub(text % value)
+                self.assertNotIn(value, out)
+                self.assertIn("[REDACTED_CREDENTIAL]", out)
+
+    def test_a_type_annotation_is_taken_only_as_key_type_equals_value(self):
+        value = "abcdEFGH12345678"
+        for text in (
+            'my_token: Optional[str] = "%s"',
+            'secret: str | None = "%s"',
+            'token: Dict[str, str] = "%s"',
+            "api_key: str = '%s'",
+        ):
+            with self.subTest(text=text):
+                out = SecretScrubber.scrub(text % value)
+                self.assertNotIn(value, out)
+                self.assertIn("[REDACTED_CREDENTIAL]", out)
+
+    def test_code_that_only_looks_like_an_assignment_is_left_alone(self):
+        for text in (
+            'password = request.form.get("password")',
+            'tokenCount = "12345678901"',
+            'password = "changeme"',
+            # A key, a colon and a later string are not an annotated assignment.
+            '{ token: req.token, baseUrl: "https://api.example.com" }',
+            'Client{Token: cfg.Token, Endpoint: "https://api.example.com"}',
+            'def verify_jwt(secret: str, algorithm="HS256_NONE"):',
+            'ERROR token: invalid issuer="https://evil.example.com"',
+            "ERROR token: invalid issuer='https://evil.example.com'",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(SecretScrubber.scrub(text), text)
+
+
 if __name__ == "__main__":
     unittest.main()
