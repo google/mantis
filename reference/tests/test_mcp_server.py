@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -396,6 +397,26 @@ class TestGateVerdicts(unittest.TestCase):
         self.assertGreater(entry["callers_total"], mcp_server.MAX_CALLERS_SHOWN)
         self.assertTrue(entry["callers_truncated"], entry)
 
+    def test_a_rename_to_a_refused_name_still_matches_findings_at_the_old_path(self):
+        self._write_finding("HIGH", filepath="app.py")
+        out = mcp_server.check_change(self.state, files=["util.py"], renamed={"app.py": " app.py"})
+        self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+        self.assertTrue(any("' app.py'" in r for r in out["reasons"]), out["reasons"])
+
+    def test_a_rename_to_a_refused_name_leaves_a_nested_file_of_the_same_name_alone(self):
+        (self.repo / "pkg").mkdir(exist_ok=True)
+        (self.repo / "pkg" / "util.py").write_text("x = 1\n", encoding="utf-8")
+        self._write_finding("HIGH", filepath="pkg/util.py")
+        out = mcp_server.check_change(self.state, files=["app.py"], renamed={"util.py": " util.py"})
+        self.assertEqual(out["verdict"], "REVIEW", out["reasons"])
+        self.assertEqual(out["findings"], [])
+
+    def test_a_deletion_with_a_refused_name_is_a_review_that_names_the_file(self):
+        self._write_finding("HIGH", filepath="app.py")
+        out = mcp_server.check_change(self.state, files=["util.py"], deleted=[" app.py"])
+        self.assertEqual(out["verdict"], "REVIEW", out["reasons"])
+        self.assertTrue(any("' app.py'" in r for r in out["reasons"]), out["reasons"])
+
     def test_resolve_mitigated_closes_the_loop(self):
         self._write_finding("HIGH")
         out = mcp_server.check_change(self.state, diff=DIFF_IN_HELPER)
@@ -503,6 +524,23 @@ class TestPathContainment(unittest.TestCase):
             for stored in ("../outside/util.py", "pkg/../../outside/util.py", str(outside / "util.py"), "esc/util.py"):
                 _was_at(self.state, stored, "util.py")
         self.assertFalse([p for p in seen if str(outside) in p], seen)
+
+    def test_edge_whitespace_is_refused_on_every_platform(self):
+        # Also before the absolute-path and `..` tests: on Windows " C:\\x" and " ../x" are
+        # neither absolute nor start with `..` to Path, and must not walk past them.
+        for name in (" app.py", "app.py ", "pkg/ util.py", " ../outside.py", " C:/outside/secret.py",
+                     " //server/share/file.py", "   "):
+            self.assertEqual(self.state.rel(name), "", repr(name))
+        self.assertEqual(self.state.rel("app.py"), "app.py")
+
+    @unittest.skipIf(os.sep == "\\", "a backslash separates paths on Windows")
+    def test_a_backslash_in_a_posix_name_is_refused(self):
+        for name in ("pkg\\util.py", "..\\outside.py"):
+            self.assertEqual(self.state.rel(name), "", repr(name))
+        # The same name spelled absolute is refused too, not unescaped on the way in.
+        (self.repo / "we\\ird.py").write_text("x = 1\n", encoding="utf-8")
+        self.assertEqual(self.state.rel(str(self.repo / "we\\ird.py")), "")
+        self.assertEqual(self.state.rel("app.py"), "app.py")
 
     def test_scan_change_refuses_existing_files_outside_repo(self):
         outside = Path(self.tmp) / "outside.py"

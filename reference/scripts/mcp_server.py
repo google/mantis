@@ -204,18 +204,33 @@ class MantisState:
         etc/passwd and passed ../escape through verbatim, handing the scan
         tier paths outside the repository it serves.
         """
-        clean = str(filepath or "").replace("\\", "/").strip()
-        if not clean:
+        # On POSIX a backslash or a leading or trailing space is part of a name, but
+        # the stores and tools downstream rewrite or strip them, so the same text
+        # would name a different file there (`pkg\\util.py` is read as `pkg/util.py`,
+        # " app.py" is stored as "app.py"). Such a path is refused here, not mapped.
+        clean = str(filepath or "")
+        if os.sep == "\\":
+            clean = clean.replace("\\", "/")
+        if not clean.strip():
+            return ""
+        # Edge whitespace in any component, checked before the absolute-path and `..`
+        # tests: " C:/outside" and " ../x" are not absolute or `..` paths to Path on
+        # Windows, and would walk past both.
+        if any(part != part.strip() for part in clean.split("/")):
             return ""
         p = Path(clean)
         if p.is_absolute():
             try:
-                clean = str(p.resolve().relative_to(self.repo)).replace("\\", "/")
+                clean = str(p.resolve().relative_to(self.repo))
             except (OSError, ValueError):
                 return ""
+            if os.sep == "\\":
+                clean = clean.replace("\\", "/")
         else:
             clean = clean.removeprefix("./")
         if ".." in Path(clean).parts:
+            return ""
+        if os.sep != "\\" and "\\" in clean:
             return ""
         return clean
 
@@ -1057,16 +1072,26 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
     merged_renamed: Dict[str, str] = dict(diff_moves.get("renamed") or {})
     merged_renamed.update(renamed or {})
     moved: Dict[str, str] = {}
+    # A name the gate refuses (a backslash, edge whitespace, outside the repo) in a
+    # rename or deletion is not skipped: a rename from a valid path still matches the
+    # findings at the old path, and every such name is named in a REVIEW reason.
+    refused_moves: Dict[str, str] = {}
+    refused_names: List[str] = []
     for old, new in merged_renamed.items():
         o, n = state.rel(old), state.rel(new)
         if o and n:
             moved[o] = n
             changed.setdefault(n, [])
+        else:
+            if o:
+                refused_moves[o] = str(new)
+            refused_names.extend(repr(x) for x, ok in ((old, o), (new, n)) if not ok)
 
     merged_deleted = list(
         dict.fromkeys(list(diff_moves.get("deleted") or []) + list(deleted or []))
     )
     removed = [r for r in (state.rel(d) for d in merged_deleted) if r]
+    refused_names.extend(repr(d) for d in merged_deleted if not state.rel(d))
 
     verdict = VERDICT_PASS
     reasons: List[str] = []
@@ -1086,7 +1111,14 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
         if include_coverage:
             raise_to(VERDICT_REVIEW, reason, action)
 
-    if not changed and not rejected and not removed:
+    for name in dict.fromkeys(refused_names):
+        raise_to(VERDICT_REVIEW,
+                 f"{name} is renamed or deleted by this change, and its name cannot be mapped "
+                 "into this repository (a backslash, leading or trailing space, or a path "
+                 "outside it): findings on it were not matched.",
+                 "Check the renamed or deleted file by hand.")
+
+    if not changed and not rejected and not removed and not refused_names:
         return {"verdict": VERDICT_REVIEW,
                 "reasons": ["No changed files given: pass `files` or a unified `diff`."],
                 "blast_radius": [], "findings": [], "next_actions": [],
@@ -1240,11 +1272,19 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
             # path now, and to every changed line of it: the lines it was
             # recorded at mean nothing after the move.
             via_rename = ""
+            to_refused = False
             if not matched_files:
                 for old, new in moved.items():
                     if _was_at(state, f_fp, old) and new in changed:
                         matched_files = [new]
                         via_rename = old
+                        break
+            if not matched_files:
+                for old in refused_moves:
+                    if _was_at(state, f_fp, old):
+                        matched_files = [old]
+                        via_rename = old
+                        to_refused = True
                         break
             in_file = bool(matched_files)
             in_radius = not in_file and any(_finding_matches(state, f_fp, r) for r in radius_files)
@@ -1323,11 +1363,12 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
                 view["relationship"] = "caller_radius"
             hits.append(view)
             sev = str(f.get("severity") or f.get("priority") or "").upper()
-            if via_rename:
+            if via_rename and not to_refused:
                 view["filepath"] = matched_files[0]
                 view["renamed_from"] = via_rename
             if direct and sev in BLOCKING_SEVERITIES:
-                where = (f"{matched_files[0]} (renamed from {via_rename})" if via_rename else f_fp)
+                where = (f"{matched_files[0]} (renamed to a name the gate cannot map)" if to_refused
+                         else f"{matched_files[0]} (renamed from {via_rename})" if via_rename else f_fp)
                 raise_to(VERDICT_BLOCK,
                          f"Open {sev} finding '{f.get('title')}' touches changed file {where}.",
                          "Fix the finding (or mark it false_positive with evidence) before merging.")
