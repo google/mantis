@@ -157,6 +157,7 @@ def measure(
 
         weaknesses = {str(f.get("cwe") or "").strip() for f in kept}
         weaknesses.discard("")
+        with_cwe = sum(1 for f in kept if str(f.get("cwe") or "").strip())
 
         severities: Dict[str, int] = {}
         for f in kept:
@@ -196,6 +197,7 @@ def measure(
             "areas_with_findings": len(areas_with_findings),
             "silent_targets": silent,
             "distinct_weaknesses": len(weaknesses),
+            "findings_with_cwe": with_cwe,
             "severity_spread": severities,
             "concentration": round(concentration, 3),
         }
@@ -240,7 +242,19 @@ def render_metrics(metrics: Dict[str, Any]) -> List[str]:
 
     if kept >= 3:
         distinct = metrics.get("distinct_weaknesses", 0)
-        if distinct <= 1:
+        with_cwe = metrics.get("findings_with_cwe", kept)
+        if distinct == 0:
+            # No CWE recorded at all: nothing to compare, so nothing to claim.
+            lines.append(
+                f"None of the {kept} findings carries a CWE, so their weakness classes "
+                f"cannot be compared."
+            )
+        elif distinct == 1 and with_cwe < kept:
+            lines.append(
+                f"The {with_cwe} finding(s) that carry a CWE share one weakness class; "
+                f"{kept - with_cwe} carry none."
+            )
+        elif distinct == 1:
             lines.append(
                 f"All {kept} findings share one weakness class. That is either a "
                 f"systemic flaw worth pursuing everywhere, or one observation counted "
