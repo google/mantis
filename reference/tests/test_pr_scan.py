@@ -1013,6 +1013,48 @@ class TestKnownFindingsFollowFiles(DriverCase):
         rc, _ = self.run_with_seed("--fail-on", "block")
         self.assertEqual(rc, pr_scan.EXIT_OK, "a deletion is a question, not a BLOCK")
 
+    def test_a_rename_is_not_blamed_on_a_finding_in_an_untouched_file_of_the_same_name(self):
+        (self.repo / "pkg").mkdir()
+        (self.repo / "pkg" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        (self.repo / "lib").mkdir()
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "add pkg/app.py")
+        self.base = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "mv", "app.py", "lib/app_v2.py")
+        _git(self.repo, "commit", "-q", "-m", "move root app.py")
+        self.seed_known("pkg/app.py")
+        rc, _ = self.run_with_seed("--fail-on", "block")
+        rep = self.report()
+        self.assertEqual(rep["findings_verdict"], "PASS", rep["reasons"])
+        self.assertEqual(rc, pr_scan.EXIT_OK)
+        self.assertFalse([f for f in rep["findings"] if f.get("renamed_from")], rep["findings"])
+
+    def test_a_deletion_is_not_blamed_on_a_finding_in_an_untouched_file_of_the_same_name(self):
+        (self.repo / "pkg").mkdir()
+        (self.repo / "pkg" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "add pkg/app.py")
+        self.base = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "rm", "-q", "app.py")
+        # A source file is edited in the same commit, so a scan runs and the finding
+        # is written: without one this test never reaches the deletion branch.
+        (self.repo / "new.py").write_text("def fresh():\n    return 2\n", encoding="utf-8")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "delete root app.py, edit new.py")
+        self.seed_known("pkg/app.py")
+        rc, _ = self.run_with_seed("--fail-on", "review")
+        rep = self.report()
+        from core.database import read_findings
+
+        dbs = list(self.state_root.rglob("knowledge.db"))
+        self.assertTrue(dbs, "the run left no database")
+        stored = [f for f in read_findings(str(dbs[0]), run_id="run-base") if f["filepath"] == "pkg/app.py"]
+        self.assertEqual(len(stored), 1, "the known finding must be in the database before the verdict is read")
+        self.assertEqual(rep["deleted"], ["app.py"])
+        self.assertEqual(rep["findings_verdict"], "PASS", rep["reasons"])
+        self.assertEqual(rc, pr_scan.EXIT_OK)
+        self.assertFalse(any("deletes" in r for r in rep["reasons"]), rep["reasons"])
+
     def test_an_unrelated_rename_is_not_blamed(self):
         (self.repo / "lib").mkdir()
         _git(self.repo, "mv", "new.py", "lib/other.py")
