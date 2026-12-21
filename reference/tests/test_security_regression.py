@@ -7739,6 +7739,20 @@ class TestARunDescribesItsOwnShape(unittest.TestCase):
         text = " ".join(render_metrics(metrics))
         self.assertIn("one observation counted 20 times", text)
 
+    def test_findings_without_a_cwe_are_not_called_one_weakness_class(self):
+        """No CWE is no information, not one class: three findings with none must not be
+        reported as sharing one, and a mix is described for what it is."""
+        from core.diversity import measure, render_metrics
+
+        none = " ".join(render_metrics(measure(
+            [self._f(f"svc/auth/mod{i}.py", cwe="") for i in range(3)], ["svc/auth"])))
+        self.assertNotIn("share one weakness class", none)
+        self.assertIn("None of the 3 findings carries a CWE", none)
+        mixed = [self._f("svc/a/x.py"), self._f("svc/b/y.py"), self._f("svc/c/z.py", cwe="")]
+        text = " ".join(render_metrics(measure(mixed, ["svc/a", "svc/b", "svc/c"])))
+        self.assertNotIn("All 3 findings share one weakness class", text)
+        self.assertIn("The 2 finding(s) that carry a CWE share one weakness class; 1 carry none", text)
+
     def test_a_single_real_defect_is_not_called_a_failure(self):
         """The deliberate non-threshold. A repository with one real defect SHOULD
         produce one finding in one area, and a metric that called that failure would
