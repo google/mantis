@@ -38,7 +38,10 @@ Design rules, in force everywhere in this file:
   the verdict at REVIEW with a reason that names it. No base commit,
   missing or rejected credentials, or nothing launching exit 3 -- a setup
   failure for the workflow's owner, never a verdict code -- so a broken
-  installation is a red check rather than a silent pass. What the model
+  installation is a red check rather than a silent pass. One exception: when
+  the credentials are rejected after a file was scanned and the findings are
+  a BLOCK or fail the job under `--fail-on`, that verdict is reported, with
+  the files left out listed as unaudited and no knowledge exported. What the model
   found or did not find is reported as-is: the verdict is a function of
   findings only.
 - Spend is bounded by this process, in the unit the invoice uses. The run
@@ -1307,7 +1310,9 @@ def run_scans(state: MantisState, rels: List[str], max_llm_calls: int, model: st
     A scan the provider rejected for credentials -- known from the exit
     status the pipeline reserves for it, not from anything in the log --
     ends the loop: every later file would fail the same way, and the caller
-    reports a setup failure rather than N failed scans.
+    reports a setup failure rather than N failed scans, unless a file was
+    scanned first and the findings are a BLOCK or fail the job under
+    `--fail-on`.
 
     With a daily budget in force the platform's meter is read again before
     each file, not only once at the start. The meter lags by minutes, so
