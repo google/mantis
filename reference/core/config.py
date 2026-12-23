@@ -1333,6 +1333,59 @@ class MantisEmptyResponseError(RuntimeError):
 # day on a prompt the model will never fill.
 DEFAULT_EMPTY_TURN_MAX_ATTEMPTS = 6
 
+_CHANGED_ONLY_TOOL_NAMES = frozenset({"record_regression_check", "list_prior_findings"})
+
+
+def _copy_with_updates(obj: Any, **updates: Any) -> Any:
+    import copy
+
+    if hasattr(obj, "model_copy"):
+        return obj.model_copy(update=updates)
+    cloned = copy.copy(obj)
+    for k, v in updates.items():
+        setattr(cloned, k, v)
+    return cloned
+
+
+def _strip_changed_only_tools_for_request(llm_request: Any) -> Any:
+    """Returns a shallow copy of `llm_request` with changed-mode-only tool
+    declarations omitted when the active RunContext is in a non-changed scan
+    mode. Leaves `tools_dict` and unset/changed scan modes untouched."""
+    try:
+        from core.context import current_run_context
+
+        rc = current_run_context.get()
+        scan_mode = str(getattr(rc, "scan_mode", "") or "").strip().lower() if rc is not None else ""
+        if not scan_mode or scan_mode == "changed":
+            return llm_request
+        cfg = getattr(llm_request, "config", None)
+        tools = getattr(cfg, "tools", None) if cfg is not None else None
+        if not tools:
+            return llm_request
+        changed = False
+        new_tools = []
+        for tool in tools:
+            decls = getattr(tool, "function_declarations", None)
+            if not decls:
+                new_tools.append(tool)
+                continue
+            filtered = [
+                d for d in decls
+                if str(getattr(d, "name", "") or "") not in _CHANGED_ONLY_TOOL_NAMES
+            ]
+            if len(filtered) != len(decls):
+                changed = True
+                if filtered:
+                    new_tools.append(_copy_with_updates(tool, function_declarations=filtered))
+            else:
+                new_tools.append(tool)
+        if not changed:
+            return llm_request
+        cfg_copy = _copy_with_updates(cfg, tools=(new_tools or None))
+        return _copy_with_updates(llm_request, config=cfg_copy)
+    except Exception:
+        return llm_request
+
 def _declared_tool_names(llm_request: Any) -> set[str]:
     cfg = getattr(llm_request, "config", None)
     tools = getattr(cfg, "tools", None) if cfg is not None else ()
@@ -4918,7 +4971,7 @@ class ResilientLiteLlm(LiteLlm):
             if raw_allowed_tools is not None
             else None
         )
-        active_request = llm_request
+        active_request = _strip_changed_only_tools_for_request(llm_request)
         stem_cache_meta = getattr(llm_request, "_mantis_stem_cache", None)
         while True:
             streamed_content = False  # per attempt: has this turn yielded an answer yet
