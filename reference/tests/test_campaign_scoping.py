@@ -984,12 +984,16 @@ class StemReadDotDirectoryTest(unittest.TestCase):
             Path(other, "a.py").write_text("x = 1\n")
             ctx = RunContext(jail_dir=root, db_path="", target_file=ci, group_targets=(ci,),
                              scan_mode="cross-functional")
-            for fp in (".github/workflows/ci.yml", "./.github/workflows/ci.yml"):
+            for fp in (".github/workflows/ci.yml", "./.github/workflows/ci.yml",
+                       os.path.join(ci, "workflows", "ci.yml")):
                 call = {"filepath": fp}
                 self.assertTrue(_is_in_scope_code_read(ctx, "read_file", call), fp)
                 self.assertTrue(_is_in_scope_stem_code_read(ctx, "read_file", call),
                                 f"the stem helper must agree with main's for {fp}")
-            self.assertFalse(_is_in_scope_stem_code_read(ctx, "read_file", {"filepath": "src/a.py"}))
+            for fp in ("src/a.py", os.path.join(other, "a.py"), os.path.join(root, "workspace", "n.py"),
+                       os.path.join(os.path.dirname(root), "x.py")):
+                self.assertFalse(_is_in_scope_code_read(ctx, "read_file", {"filepath": fp}), fp)
+                self.assertFalse(_is_in_scope_stem_code_read(ctx, "read_file", {"filepath": fp}), fp)
 
 
 class WorkspaceReadFallbackScopeTest(unittest.IsolatedAsyncioTestCase):
