@@ -6452,7 +6452,7 @@ async def pipeline(
                     # Its own token share spent is a pause for that campaign,
                     # resumable; a runaway guard is a failure.
                     _note_campaign_spend(
-                        scan_item, campaign_files, budget_ctrl,
+                        pass_resource or scan_item, campaign_files, budget_ctrl,
                         "paused" if be.trigger == "campaign_tokens" else "failed",
                         pause_trigger=str(be.trigger or ""),
                         elapsed_seconds=budget_ctrl.elapsed_seconds - spend_t0)
@@ -6462,7 +6462,7 @@ async def pipeline(
                 # recorded here rather than there.
                 if not run_budget.pause_trigger:
                     run_budget.pause_trigger = str(be.trigger or "budget_exceeded")
-                _note_campaign_spend(scan_item, campaign_files, budget_ctrl, "paused",
+                _note_campaign_spend(pass_resource or scan_item, campaign_files, budget_ctrl, "paused",
                                      pause_trigger=str(be.trigger or "budget_exceeded"),
                                      elapsed_seconds=budget_ctrl.elapsed_seconds - spend_t0)
                 # Report COVERAGE, not just budget. The banner already prints tokens,
@@ -6477,7 +6477,8 @@ async def pipeline(
                 if not pause_banner_shown:
                     pause_banner_shown = True
                     examined_n = len(examined_areas)
-                    planned_n = len(targets_to_scan)
+                    # With several passes each target is planned once per pass.
+                    planned_n = len(campaign_groups) if total_passes > 1 else len(targets_to_scan)
                     pct = (100.0 * examined_n / planned_n) if planned_n else 0.0
                     print("\n" + budget_ctrl.format_pause_banner(
                         trigger=be.details,
@@ -6499,7 +6500,7 @@ async def pipeline(
                     return EXIT_AUTH
                 print(f"PIPELINE CRITICAL ABORT IN TASK ({scan_item}): {e}", file=sys.stderr)
                 failures += 1
-                _note_campaign_spend(scan_item, campaign_files, budget_ctrl, "failed",
+                _note_campaign_spend(pass_resource or scan_item, campaign_files, budget_ctrl, "failed",
                                      elapsed_seconds=budget_ctrl.elapsed_seconds - spend_t0)
             finally:
                 await sandbox.aclose()
