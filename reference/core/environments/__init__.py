@@ -122,6 +122,15 @@ def build_environment(cfg: dict, target_path: str = "") -> "BaseEnvironment":
         # `configure.py --project/--zone/--subnet` stores these for any sandbox type.
         for k in ("project", "zone", "subnet"):
             kwargs.pop(k, None)
+    if kind == "microsandbox" and not str(kwargs.get("image") or "").strip():
+        try:
+            from .microsandbox_env import find_cached_microsandbox_image
+
+            cached = find_cached_microsandbox_image()
+            if cached:
+                kwargs["image"] = cached
+        except Exception:
+            pass
     return ENVIRONMENTS[kind](target_path, **kwargs)
 
 

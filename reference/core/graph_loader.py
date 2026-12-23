@@ -49,6 +49,7 @@ from core.config import (
     ExtendedCriticVerdict,
     ExtendedReviewVerdict,
     ResilientLiteLlm,
+    _CHANGED_ONLY_TOOL_NAMES,
     _HANDOFF_PLAIN_TEXT_TURN,
     _HandoffLiteLlm,
     _is_discard_loopback_api_base,
@@ -471,19 +472,77 @@ def _persist_finding_promotions(
         rc = current_run_context.get()
         if rc is None or not rc.db_path or not rc.run_id:
             return
-        from core.database import CONFIRMED_LIVE_STATUSES, read_findings, update_finding_status_by_id, update_status
+        from core.database import (
+            CONFIRMED_LIVE_STATUSES,
+            campaign_key,
+            read_findings,
+            update_finding_status_by_id,
+            update_status,
+        )
 
         scope = getattr(rc, "target_file", None) or None
         rc_pass = int(getattr(rc, "pass_index", 1) or 1)
         prior_promoted = getattr(rc, "promoted_finding_ids", None)
 
         if entries:
-            open_ids = set(
-                _active_campaign_finding_ids(rc.db_path, rc.target_file, rc.run_id, pass_index=rc_pass)
-            )
+            scope_key = campaign_key(scope) if scope else ""
+            all_rows: list[dict[str, Any]] = []
+            try:
+                all_rows = list(
+                    read_findings(
+                        rc.db_path,
+                        run_id=rc.run_id,
+                        scope_path=scope,
+                        campaign=scope,
+                        pass_index=rc_pass,
+                    )
+                    or []
+                )
+            except Exception:
+                all_rows = []
+            if all_rows:
+                closed_statuses = {
+                    "false_positive",
+                    "duplicate_merged",
+                    "non_viable",
+                    "sample_or_test",
+                    "mitigated",
+                    "patch_verified",
+                }
+                open_ids = {
+                    int(r["id"])
+                    for r in all_rows
+                    if r.get("id") is not None
+                    and str(r.get("status") or "").lower() not in closed_statuses
+                }
+                all_campaign_ids = {
+                    int(r["id"]) for r in all_rows if r.get("id") is not None
+                }
+                if scope_key:
+                    omitted_scope_ids = {
+                        int(r["id"])
+                        for r in all_rows
+                        if r.get("id") is not None
+                        and int(r["id"]) in open_ids
+                        and (not r.get("campaign") or str(r.get("campaign") or "") == scope_key)
+                    }
+                else:
+                    omitted_scope_ids = set(open_ids)
+            else:
+                open_ids = set(
+                    _active_campaign_finding_ids(rc.db_path, rc.target_file, rc.run_id, pass_index=rc_pass)
+                )
+                all_campaign_ids = set(open_ids)
+                omitted_scope_ids = set(open_ids)
+            closed_campaign_ids = all_campaign_ids - open_ids
             mentioned_ids = {int(e["finding_id"]) for e in entries if e.get("finding_id") is not None}
-            omitted = sorted(open_ids - mentioned_ids)
-            unknown = sorted(mentioned_ids - open_ids)
+            is_critic_stage = "critic" in node_id or any(
+                e.get("route") in ("viable", "non_viable") for e in entries
+            )
+            if is_critic_stage and prior_promoted is not None:
+                omitted_scope_ids &= {int(i) for i in prior_promoted}
+            omitted = sorted(omitted_scope_ids - mentioned_ids)
+            unknown = sorted(mentioned_ids - open_ids - closed_campaign_ids)
             if omitted or unknown:
                 print(
                     f"[{node_id}] partial finding_verdicts coverage (omitted={omitted}, out_of_scope={unknown}).",
@@ -500,9 +559,6 @@ def _persist_finding_promotions(
                 e.get("finding_id") is not None
                 and not str(e.get("reason") or "").lstrip().startswith("Fallback:")
                 for e in entries
-            )
-            is_critic_stage = "critic" in node_id or any(
-                e.get("route") in ("viable", "non_viable") for e in entries
             )
             surviving: set[int] = set()
             for e in promo_entries:
@@ -2448,6 +2504,7 @@ _SHORTCIRCUIT_ANCESTOR_PHRASES = (
     "] Reused repo-root ",
     "] Recorded deterministic single-file ",
     "Skipped stage in static-only sandbox mode.",
+    "Skipped stage (sandbox active).",
     "Skipped dynamic reproduction in static-only sandbox mode.",
 )
 
@@ -3722,10 +3779,11 @@ def _make_static_skip_before_agent_callback(
             ctx = current_run_context.get()
             if ctx is None or ctx.sandbox is None:
                 return None
-            if node_id != "history" and type(ctx.sandbox).__name__ not in (
+            is_static_sandbox = type(ctx.sandbox).__name__ in (
                 "StaticOnlyEnvironment",
                 "StaticOnlySandbox",
-            ):
+            )
+            if node_id != "history" and not is_static_sandbox:
                 return None
             ctx.active_node = node_id
             if norm_stamp:
@@ -3738,12 +3796,17 @@ def _make_static_skip_before_agent_callback(
                     db = resolve_db_path(ctx.db_path)
                     if os.path.exists(db):
                         own_res = str(getattr(ctx, "artifact_resource", "") or getattr(ctx, "target_file", "") or "")
+                        hist_status = (
+                            "SKIPPED_STATIC_SANDBOX"
+                            if is_static_sandbox
+                            else "SKIPPED_SANDBOX_ACTIVE"
+                        )
                         record_artifact(
                             db,
                             ctx.run_id,
                             "workspace_file",
                             "workspace/historical_learnings.jsonl",
-                            '{"history_status": "SKIPPED_STATIC_SANDBOX"}',
+                            json.dumps({"history_status": hist_status}),
                             metadata={"resource": own_res, "snapshot_id": getattr(ctx, "snapshot_id", "")},
                         )
                 except Exception:
@@ -3755,9 +3818,14 @@ def _make_static_skip_before_agent_callback(
                 })
                 _store_callback_state_value(callback_context, "verdict", verdict_text)
                 return types.Content(role="model", parts=[types.Part.from_text(text=verdict_text)])
+            skip_msg = (
+                f"[{node_id}] Skipped stage in static-only sandbox mode."
+                if is_static_sandbox
+                else f"[{node_id}] Skipped stage (sandbox active)."
+            )
             return types.Content(
                 role="model",
-                parts=[types.Part.from_text(text=f"[{node_id}] Skipped stage in static-only sandbox mode.")],
+                parts=[types.Part.from_text(text=skip_msg)],
             )
         except Exception:
             return None
@@ -3808,6 +3876,26 @@ def _store_callback_state_value(callback_context: Any, key: str, value: str) -> 
             sess_state[key] = value
     except Exception:
         pass
+
+
+def _filter_changed_only_tools_in_permissions_text(text: str, scan_mode: str) -> str:
+    """Omits changed-mode-only tool names from the runtime `STAGE TOOL PERMISSIONS`
+    line when `scan_mode` is set to a non-changed mode."""
+    mode = str(scan_mode or "").strip().lower()
+    if not mode or mode == _SCAN_MODE_CHANGED or "STAGE TOOL PERMISSIONS:" not in text:
+        return text
+
+    def _repl(match: re.Match[str]) -> str:
+        raw_items = [item.strip() for item in match.group(2).split(",") if item.strip()]
+        kept = [item for item in raw_items if item not in _CHANGED_ONLY_TOOL_NAMES]
+        return f"{match.group(1)}{', '.join(kept)}]"
+
+    return re.sub(
+        r"(STAGE TOOL PERMISSIONS:.*?\[)([^\]]+)\]",
+        _repl,
+        text,
+        count=1,
+    )
 
 
 def _make_prefix_group_before_model_callback(
@@ -3939,7 +4027,11 @@ def _make_prefix_group_before_model_callback(
                 u_stage_text = cached_u
 
         if not u_stage_text:
-            sections: list[str] = [f"{ACTIVE_STAGE_HEADER_PREFIX}{node_id}]\n{stage_role_prompt}"]
+            effective_role_prompt = _filter_changed_only_tools_in_permissions_text(
+                stage_role_prompt,
+                str(getattr(ctx, "scan_mode", "") or "") if ctx is not None else "",
+            )
+            sections: list[str] = [f"{ACTIVE_STAGE_HEADER_PREFIX}{node_id}]\n{effective_role_prompt}"]
             if inherited and parent_id:
                 sections.append(
                     f"\n\n{FORK_NOTICE_MARKER} The conversation turns before this message are the "
