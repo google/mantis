@@ -1338,7 +1338,7 @@ DEFAULT_EMPTY_TURN_MAX_ATTEMPTS = 6
 # patience window on a deterministic server-side stream/tool-parser error.
 DEFAULT_REPEATED_STREAM_ERROR_MAX_ATTEMPTS = 3
 
-_TRANSIENT_STREAM_ERROR_TOKENS = (
+_TRANSIENT_STREAM_ERROR_TOKENS = frozenset({
     "timeout",
     "timed out",
     "connection reset",
@@ -1360,7 +1360,7 @@ _TRANSIENT_STREAM_ERROR_TOKENS = (
     "service unavailable",
     "bad gateway",
     "gateway timeout",
-)
+})
 
 _TRANSIENT_STREAM_EXC_NAMES = frozenset({
     "TransportError",
