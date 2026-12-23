@@ -883,10 +883,13 @@ class TestDynamicSandboxesAndOperatorConfig(IsolatedAsyncioTestCase):
         import core.environments.microsandbox_env as msb_env
 
         msb_env.clear_cached_microsandbox_image_cache()
-        with mock.patch.object(
-            msb_env,
-            "find_cached_microsandbox_image",
-            return_value="mirror.gcr.io/library/python:3.13-slim",
+        with (
+            mock.patch.object(msb_env.os, "access", return_value=True),
+            mock.patch.object(
+                msb_env,
+                "find_cached_microsandbox_image",
+                return_value="mirror.gcr.io/library/python:3.13-slim",
+            ),
         ):
             env_default = build_environment({"type": "microsandbox", "options": {}}, "")
             self.assertEqual(env_default.image, "mirror.gcr.io/library/python:3.13-slim")
@@ -899,7 +902,10 @@ class TestDynamicSandboxesAndOperatorConfig(IsolatedAsyncioTestCase):
             )
             self.assertEqual(env_explicit.image, "explicit:1")
 
-        with mock.patch.object(msb_env, "find_cached_microsandbox_image", return_value=None):
+        with (
+            mock.patch.object(msb_env.os, "access", return_value=True),
+            mock.patch.object(msb_env, "find_cached_microsandbox_image", return_value=None),
+        ):
             env_none = build_environment({"type": "microsandbox", "options": {}}, "")
             self.assertEqual(env_none.image, "mantis-sandbox:latest")
 
