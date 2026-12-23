@@ -4228,6 +4228,20 @@ def _render_group_campaign_context(group: dict, plan: dict) -> str:
         return ""
 
 
+def _keep_chain_records(old_groups: list, new_groups: list) -> None:
+    """Hands a group's chain record to the group a replan kept (same targets).
+
+    The planner builds every group anew, without a chain_id: the kept group
+    would open a duplicate record, or, with no chain restated, file its result
+    against none.
+    """
+    held = {tuple(g["targets"]): g for g in old_groups if g.get("chain_id")}
+    for group in new_groups:
+        prior = held.get(tuple(group["targets"]))
+        if prior:
+            group["chain"], group["chain_id"] = prior["chain"], prior["chain_id"]
+
+
 def _open_chains_for_groups(db_path: str, run_id: str, groups: list) -> None:
     """Opens persistent chain records for groups whose plan carried a chain.
 
@@ -6392,6 +6406,7 @@ async def pipeline(
                             ]
                         if new_groups:
                             replan_diff = _planner_mod.diff_campaign_queues(campaign_queue, new_groups)
+                            _keep_chain_records(campaign_queue, new_groups)
                             campaign_queue = new_groups
                             # Groups a replan added may carry new chains; ones
                             # it kept keep their chain_id and are skipped.
