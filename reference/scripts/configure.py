@@ -57,7 +57,7 @@ from core.config import (
 # the version- and digest-pinned FROM image in sandbox/Dockerfile so Dependabot
 # patch bumps stay automatically in sync across Dockerfile, configure.py, and
 # install.sh (mirror.gcr.io first because some networks block Docker Hub).
-from core.environments.microsandbox_env import (
+from core.environments.microsandbox_images import (
     MICROSANDBOX_DEFAULT_IMAGE,
     MICROSANDBOX_FALLBACK_IMAGES,
     _PINNED_SANDBOX_BASE_RE,
