@@ -672,7 +672,7 @@ class BudgetController:
         if self.cached_tokens > 0:
             token_str = (
                 f"{self.accumulated_tokens:,} effective / {token_limit} "
-                f"({self.fresh_tokens:,} fresh + {self.cached_tokens:,} cached @ 0.1x)"
+                f"({self.fresh_tokens:,} fresh + {self.cached_tokens:,} cached @ {self.config.cache_discount:g}x)"
             )
         else:
             token_str = f"{self.accumulated_tokens:,} / {token_limit}"
@@ -751,6 +751,8 @@ class BudgetController:
             parts.append(f"--max-llm-calls {self.config.max_llm_calls * 2}")
         if self.config.max_node_tool_calls > 0:
             parts.append(f"--max-node-tool-calls {self.config.max_node_tool_calls * 2}")
+        if self.config.cache_discount != BudgetConfig.cache_discount:
+            parts.append(f"--cache-discount {self.config.cache_discount:g}")
         # One-shot CLI overrides (--db, --model, ...) are deliberately NOT
         # persisted to workflow.local.json, so the resume command must carry
         # them itself: a paste that omits --db resumes against the configured
@@ -762,6 +764,8 @@ class BudgetController:
                 continue
             if value is True:
                 parts.append(str(flag))
+            elif isinstance(value, list):
+                parts.extend(f"{flag} {shlex.quote(str(v))}" for v in value)
             else:
                 parts.append(f"{flag} {shlex.quote(str(value))}")
         if workflow:
