@@ -878,6 +878,31 @@ class TestDynamicSandboxesAndOperatorConfig(IsolatedAsyncioTestCase):
             self.assertTrue(all(not p.startswith("..") and "TRUNCATION" not in p for p in listed))
             self.assertTrue(any("-maxdepth 25" in c for c in seen_cmds), seen_cmds)
 
+    async def test_build_environment_microsandbox_uses_cached_image_when_unset(self) -> None:
+        from core.environments import build_environment
+        import core.environments.microsandbox_env as msb_env
+
+        msb_env.clear_cached_microsandbox_image_cache()
+        with mock.patch.object(
+            msb_env,
+            "find_cached_microsandbox_image",
+            return_value="mirror.gcr.io/library/python:3.13-slim",
+        ):
+            env_default = build_environment({"type": "microsandbox", "options": {}}, "")
+            self.assertEqual(env_default.image, "mirror.gcr.io/library/python:3.13-slim")
+
+            env_ws = build_environment({"type": "microsandbox", "options": {"image": "  "}}, "")
+            self.assertEqual(env_ws.image, "mirror.gcr.io/library/python:3.13-slim")
+
+            env_explicit = build_environment(
+                {"type": "microsandbox", "options": {"image": "explicit:1"}}, ""
+            )
+            self.assertEqual(env_explicit.image, "explicit:1")
+
+        with mock.patch.object(msb_env, "find_cached_microsandbox_image", return_value=None):
+            env_none = build_environment({"type": "microsandbox", "options": {}}, "")
+            self.assertEqual(env_none.image, "mantis-sandbox:latest")
+
     async def test_a_partial_sandbox_update_keeps_a_sandbox_kept_at_the_top_level_of_the_local_file(self) -> None:
         wf_path = os.path.join(self.tmp, "workflow.json")
         local_path = os.path.join(self.tmp, "workflow.local.json")

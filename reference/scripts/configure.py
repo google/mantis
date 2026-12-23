@@ -57,30 +57,13 @@ from core.config import (
 # the version- and digest-pinned FROM image in sandbox/Dockerfile so Dependabot
 # patch bumps stay automatically in sync across Dockerfile, configure.py, and
 # install.sh (mirror.gcr.io first because some networks block Docker Hub).
-_PINNED_SANDBOX_BASE_RE = re.compile(
-    r"^FROM\s+(python:[0-9][A-Za-z0-9_.-]+@sha256:[0-9a-f]{64})\s*$",
-    re.MULTILINE,
+from core.environments.microsandbox_env import (
+    MICROSANDBOX_DEFAULT_IMAGE,
+    MICROSANDBOX_FALLBACK_IMAGES,
+    _PINNED_SANDBOX_BASE_RE,
+    _load_microsandbox_fallback_images,
+    find_cached_microsandbox_image,
 )
-
-
-def _load_microsandbox_fallback_images() -> Tuple[str, ...]:
-    dockerfile = Path(__file__).resolve().parent.parent / "sandbox" / "Dockerfile"
-    try:
-        text = dockerfile.read_text(encoding="utf-8")
-    except OSError:
-        return ()
-    m = _PINNED_SANDBOX_BASE_RE.search(text)
-    if not m:
-        return ()
-    base_ref = m.group(1)
-    return (
-        f"mirror.gcr.io/library/{base_ref}",
-        f"docker.io/library/{base_ref}",
-    )
-
-
-MICROSANDBOX_DEFAULT_IMAGE = "mantis-sandbox:latest"
-MICROSANDBOX_FALLBACK_IMAGES = _load_microsandbox_fallback_images()
 
 
 def get_local_workflow_path(base_workflow_path: str) -> str:
@@ -287,49 +270,6 @@ def verify_microsandbox_isolation_primitives() -> Tuple[bool, str]:
         return False, f"microsandbox isolation check failed: {e}"
 
     return True, "Microsandbox Network.none() egress/ingress DENY policy verified."
-
-
-def find_cached_microsandbox_image(preferred: str = "") -> Optional[str]:
-    """Returns the first locally cached guest image usable by the microsandbox tier.
-
-    The runtime boots with PullPolicy.NEVER, so an image missing from the local
-    cache means every reproducer campaign fails at first execute. Checks the
-    operator's configured image first, then the install.sh-built image, then
-    the pinned fallback base images. Returns None when nothing is cached.
-    """
-    candidates = []
-    if preferred:
-        candidates.append(preferred)
-    candidates.append(MICROSANDBOX_DEFAULT_IMAGE)
-    candidates.extend(MICROSANDBOX_FALLBACK_IMAGES)
-
-    async def _probe() -> Optional[str]:
-        from microsandbox import Image, ImageNotFoundError
-
-        for cand in candidates:
-            try:
-                await Image.get(cand)
-                return cand
-            except ImageNotFoundError:
-                continue
-            except Exception:
-                # Cache DB unavailable (locked/permissions): treat as no image
-                # rather than crashing configuration.
-                return None
-        return None
-
-    try:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop and loop.is_running():
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                return executor.submit(asyncio.run, _probe()).result()
-        return asyncio.run(_probe())
-    except Exception:
-        return None
 
 
 def _adc_credentials_candidates() -> List[str]:
