@@ -1688,11 +1688,14 @@ def run_interactive_wizard(workflow_path: str) -> dict:
     try:
         choice = input(f"\nSelect sandbox [1-4] (default: {def_idx} -> {def_sb}): ").strip()
         idx = int(choice) if choice else def_idx
-        selected_sb = sb_choices[idx - 1][0]
+        selected_sb = sb_choices[idx - 1][0] if choice else def_sb
     except Exception:
         selected_sb = def_sb
 
+    # The same sandbox keeps its options; another one starts without them.
     sb_options: dict[str, Any] = {}
+    if selected_sb == cfg.get("sandbox", {}).get("type"):
+        sb_options = dict(cfg.get("sandbox", {}).get("options") or {})
     if selected_sb == "gce":
         cur_proj = cfg.get("sandbox", {}).get("options", {}).get("project")
         def_proj = cur_proj if (cur_proj and not is_placeholder(cur_proj)) else (caps.get("gcp_project") or "my-gcp-project")
@@ -1736,7 +1739,7 @@ def run_interactive_wizard(workflow_path: str) -> dict:
     try:
         m_choice = input(f"\nSelect model [1-{len(model_choices)}] (default: {def_m_idx} -> {def_model}): ").strip()
         m_idx = int(m_choice) if m_choice else def_m_idx
-        selected_model = model_choices[m_idx - 1][0]
+        selected_model = model_choices[m_idx - 1][0] if m_choice else def_model
     except Exception:
         selected_model = def_model
 
