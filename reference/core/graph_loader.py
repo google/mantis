@@ -49,6 +49,7 @@ from core.config import (
     ExtendedCriticVerdict,
     ExtendedReviewVerdict,
     ResilientLiteLlm,
+    _CHANGED_ONLY_TOOL_NAMES,
     _HANDOFF_PLAIN_TEXT_TURN,
     _HandoffLiteLlm,
     _is_discard_loopback_api_base,
@@ -3877,6 +3878,26 @@ def _store_callback_state_value(callback_context: Any, key: str, value: str) -> 
         pass
 
 
+def _filter_changed_only_tools_in_permissions_text(text: str, scan_mode: str) -> str:
+    """Omits changed-mode-only tool names from the runtime `STAGE TOOL PERMISSIONS`
+    line when `scan_mode` is set to a non-changed mode."""
+    mode = str(scan_mode or "").strip().lower()
+    if not mode or mode == _SCAN_MODE_CHANGED or "STAGE TOOL PERMISSIONS:" not in text:
+        return text
+
+    def _repl(match: re.Match[str]) -> str:
+        raw_items = [item.strip() for item in match.group(2).split(",") if item.strip()]
+        kept = [item for item in raw_items if item not in _CHANGED_ONLY_TOOL_NAMES]
+        return f"{match.group(1)}{', '.join(kept)}]"
+
+    return re.sub(
+        r"(STAGE TOOL PERMISSIONS:.*?\[)([^\]]+)\]",
+        _repl,
+        text,
+        count=1,
+    )
+
+
 def _make_prefix_group_before_model_callback(
     node_id: str,
     *,
@@ -4006,7 +4027,11 @@ def _make_prefix_group_before_model_callback(
                 u_stage_text = cached_u
 
         if not u_stage_text:
-            sections: list[str] = [f"{ACTIVE_STAGE_HEADER_PREFIX}{node_id}]\n{stage_role_prompt}"]
+            effective_role_prompt = _filter_changed_only_tools_in_permissions_text(
+                stage_role_prompt,
+                str(getattr(ctx, "scan_mode", "") or "") if ctx is not None else "",
+            )
+            sections: list[str] = [f"{ACTIVE_STAGE_HEADER_PREFIX}{node_id}]\n{effective_role_prompt}"]
             if inherited and parent_id:
                 sections.append(
                     f"\n\n{FORK_NOTICE_MARKER} The conversation turns before this message are the "
