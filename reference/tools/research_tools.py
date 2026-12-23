@@ -1902,20 +1902,33 @@ def _bounded_listing(entries: list, directory: str = "") -> str:
     logger.warning(
         "list_files truncated: returning %d of %d entries under '%s'.", cap, total, scope,
     )
+    clean_scope = directory.replace("\\", "/").strip("./").strip("/")
+    prefix = f"{clean_scope}/" if clean_scope else ""
+    children: set[str] = set()
+    for raw_e in entries:
+        e_norm = str(raw_e).replace("\\", "/").lstrip("/")
+        rel = e_norm[len(prefix):] if (prefix and e_norm.startswith(prefix)) else e_norm
+        if not rel:
+            continue
+        head = (rel.split("/", 1)[0] + "/") if "/" in rel else rel
+        children.add(f"{prefix}{head}")
+    top_level_entries = sorted(children)[:200]
     # The structured fields are the contract callers branch on; the hint is
     # the same cut announced in the harness's one marker shape, so a reader
     # that only sees prose still recognises it.
     return json.dumps(
         {
             "entries": entries[:cap],
+            "top_level_entries": top_level_entries,
             "shown": cap,
             "total": total,
             "truncated": True,
             "hint": truncation_marker(
                 f"listing under '{scope}'", cap, total, unit="entries",
                 advice=(
-                    "this target is too large to enumerate in one call; call "
-                    "list_files again with a narrower 'directory' to walk a "
+                    "this target is too large to enumerate in one call; inspect "
+                    "top_level_entries for directories omitted past the slice, "
+                    "call list_files again with a narrower 'directory' to walk a "
                     "specific subtree, or read_file on paths you already know. "
                     "Do not assume the shown entries are exhaustive."
                 ),
