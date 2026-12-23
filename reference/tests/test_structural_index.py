@@ -933,6 +933,35 @@ class LanguageCoverageTest(unittest.TestCase):
         self.assertEqual(rb.get("Helpers"), "module")
         self.assertEqual(rb.get("aid"), "method")
 
+    def _calls(self, fname: str, src: str) -> set:
+        lang = _language_for(fname)
+        parser = _load_parser(lang)
+        if parser is None:
+            self.skipTest(f"no parser for {lang}")
+        unit = extract_unit(fname, src.encode(), lang, parser)
+        return {(e.get("qualifier") or "", e["callee_name"]) for e in unit["edges"]}
+
+    def test_method_calls_keep_their_receiver(self):
+        self.assertEqual(self._calls("k.kt", (
+            "class Api(val dao: UserDao) {\n"
+            "    fun handle(id: String) {\n"
+            "        dao.deleteUser(id)\n"
+            "        this.audit(id)\n"
+            "        audit(id)\n"
+            "    }\n"
+            "}\n"
+        )), {("dao", "deleteUser"), ("this", "audit"), ("", "audit")})
+        self.assertEqual(self._calls("p.php", (
+            "<?php\nclass Api { function handle($r) {\n"
+            "  UserRepo::wipe();\n  self::log();\n  $r?->touch();\n  $r->save();\n} }\n"
+        )), {("UserRepo", "wipe"), ("self", "log"), ("r", "touch"), ("r", "save")})
+        self.assertEqual(self._calls("r.rb", (
+            "def restore(p)\n  Marshal.load(p)\n  store.save(p)\n  system(p)\nend\n"
+        )), {("Marshal", "load"), ("store", "save"), ("", "system")})
+        self.assertEqual(self._calls("J.java", (
+            "class J { void m() { UserModel.findAll(); this.run(); go(); } }\n"
+        )), {("UserModel", "findAll"), ("this", "run"), ("", "go")})
+
     def test_python_root_module_node_is_not_a_symbol(self):
         # Python's root node type is literally "module". With "module" now
         # in _DEF_KINDS (for ruby), the walk must start below the root or a

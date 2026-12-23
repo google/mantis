@@ -65,7 +65,7 @@ from core.environments.staging import get_vetted_staging_files
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-_EXTRACTOR_SCHEMA_VERSION = 4
+_EXTRACTOR_SCHEMA_VERSION = 5
 EXTRACTOR_NAME = "tree-sitter"
 STATE_DIRNAME = "structural_index"
 
@@ -296,6 +296,8 @@ _CALL_TYPES = frozenset({
     "invocation_expression",     # csharp
     "function_call_expression",  # php
     "member_call_expression",    # php
+    "nullsafe_member_call_expression",  # php `$a?->b()`
+    "scoped_call_expression",    # php `Foo::bar()`
     "object_creation_expression",  # java, csharp `new X()`
     "new_expression",            # js/ts `new X()`
     "macro_invocation",          # rust
@@ -716,15 +718,23 @@ def _callee_parts(call_node) -> Tuple[str, str]:
                     _rightmost_name_leaf(nav_t) if nav_t is not None else "",
                     _rightmost_name_leaf(nav_s) if nav_s is not None else "",
                 )
+            # java, ruby and php keep the receiver beside the name, not under it.
+            recv = None
+            for recv_field in ("object", "receiver", "scope"):
+                recv = recv or call_node.child_by_field_name(recv_field)
+            if recv is not None and recv.type not in _CALL_TYPES:
+                qual = _rightmost_name_leaf(recv) or recv.text.decode("utf-8", errors="replace")
+                return qual, _rightmost_name_leaf(unwrapped)
             return _target_qualifier(unwrapped), _rightmost_name_leaf(unwrapped)
     for child in call_node.named_children:
         if child.type == "navigation_expression":
-            nav_t = child.child_by_field_name("target")
-            nav_s = child.child_by_field_name("suffix")
-            return (
-                _rightmost_name_leaf(nav_t) if nav_t is not None else "",
-                _rightmost_name_leaf(nav_s) if nav_s is not None else "",
-            )
+            # swift names these fields, kotlin does not
+            nav_t = child.child_by_field_name("target") or child.named_children[0]
+            nav_s = child.child_by_field_name("suffix") or child.named_children[-1]
+            qual = _rightmost_name_leaf(nav_t)
+            if not qual and nav_t.text in (b"this", b"super"):
+                qual = nav_t.text.decode("utf-8")
+            return qual, _rightmost_name_leaf(nav_s)
         leaf = _rightmost_name_leaf(child)
         if leaf:
             return _target_qualifier(child), leaf
