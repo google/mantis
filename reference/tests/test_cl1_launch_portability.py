@@ -346,6 +346,17 @@ class TestStageModelInheritanceAndPreflight(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_configure_check_clean_runs_without_the_runtime_packages(self):
+        script = str(_REF_ROOT / "scripts" / "configure.py")
+        code = (
+            "import runpy, sys\n"
+            "sys.modules['google'] = sys.modules['microsandbox'] = None\n"
+            f"sys.argv = [{script!r}, '--workflow', {str(_REF_ROOT / 'workflow.json')!r}, '--check-clean']\n"
+            f"runpy.run_path({script!r}, run_name='__main__')\n"
+        )
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
     def test_configure_check_clean_refuses_a_real_project_at_either_place(self):
         base = json.loads((_REF_ROOT / "workflow.json").read_text(encoding="utf-8"))
         for where in ("top", "options"):
