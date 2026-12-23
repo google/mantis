@@ -253,7 +253,9 @@ STAGE_PROMPTS: Final[dict[str, str]] = {
         "- Write each PoC to workspace/repro_<finding_id>.py with write_file. On Tier 3, make the PoC emit the "
         "sentinel token MANTIS_REACHED_ENTRYPOINT from INSIDE the target's execution path at the sink (write it "
         "to a workdir-relative sentinel file, e.g. sentinel_<finding_id>, from code the payload actually drives), "
-        "or rely on a target-produced crash or sanitizer trace that names the sink.\n"
+        "or rely on a target-produced crash or sanitizer trace that names the sink. "
+        "An empty sentinel file (e.g. created with touch) does NOT satisfy evidence -- the file's contents must "
+        "contain the literal token MANTIS_REACHED_ENTRYPOINT.\n"
         "- Keep every file a PoC needs (harness, tests) under workspace/repro_<finding_id>/; the wrapper "
         "copies into the package when Go needs it there. Later runs re-run it from there.\n"
         "- Run Tier 3 with run_sandbox_with_evidence(command=..., finding_id=<id from get_findings>, "
@@ -280,7 +282,9 @@ STAGE_PROMPTS: Final[dict[str, str]] = {
         "report says exploitability depends on the deployed version. Do not disable, downgrade or monkeypatch "
         "the safeguard.\n"
         "- Setup failures (missing module, missing file, exit 127, sandbox unavailable) are not negatives about "
-        "the bug: report them in the reason as setup failures so the finding stays retry-eligible.\n"
+        "the bug: report them in the reason as setup failures so the finding stays retry-eligible. Sandboxes "
+        "have no outbound network access; do not probe package registries or `apt-get` inside the sandbox "
+        "when a runtime or dependency is missing.\n"
         + TRUNCATION_RULE
         + "- Conclude by emitting a structured ReproVerdict covering the campaign:\n"
         '  - {"route": "success", "reason": "<which findings reached their sink through which entry point, per the tool\'s evidence_reason>"} if at least one finding has Tier-3 reached-sink evidence.\n'
