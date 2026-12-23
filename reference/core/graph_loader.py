@@ -4564,7 +4564,13 @@ def create_calibrator_node(
             f_desc = f.get("description", "")
             f_sev = f.get("severity", "MEDIUM")
             f_stat = f.get("status", "static_confirmed")
-            f_repro = f.get("repro_status", "not_attempted")
+            # The findings table has no repro_status column; the status the harness
+            # stamps on a reached sink is the record of a reproduction.
+            f_repro = f.get("repro_status") or (
+                "reproduced"
+                if str(f_stat or "").strip().lower() in ("reproduced", "dynamic_confirmed", "patch_verified")
+                else "not_attempted"
+            )
             f_viab = f.get("production_viability", "CONDITIONAL_VIABLE")
             f_lines = f.get("line_numbers") or []
             f_code_paths = f.get("code_paths") or []
@@ -4649,7 +4655,8 @@ def create_calibrator_node(
                 except Exception:
                     calib = None
             if calib is None:
-                calib = _parse_finding_calibration(resp_text, f_id=int(f_id), fallback_finding=f)
+                calib = _parse_finding_calibration(
+                    resp_text, f_id=int(f_id), fallback_finding={**f, "repro_status": f_repro})
             calibrated_results.append(calib)
 
             try:
