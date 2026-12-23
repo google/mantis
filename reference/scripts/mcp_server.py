@@ -975,7 +975,7 @@ def _uncovered(state: MantisState, rel_files: List[str]) -> Optional[List[str]]:
 
 
 def _run_covered_file_shas(state: MantisState) -> Dict[Tuple[str, str], str]:
-    """Returns `{(run_id, repo_rel_path): content_sha256}` from `coverage_files`, if present."""
+    """Returns `{(run_id, repo_rel_path): content_hash}` (a sha256 prefix) from `coverage_files`, if present."""
     if not state.db_exists():
         return {}
     try:
@@ -1284,9 +1284,11 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
                     f_id = int(f.get("id") or 0)
                     f_run = str(f.get("run_id") or "")
                     cur_disk_sha = disk_shas.get(primary_rel, "")
+                    # The ledger keeps a prefix of the hash (core.cost.CONTENT_HASH_CHARS).
+                    covered_sha = run_shas.get((f_run, primary_rel), "")
                     is_post_diff = (
                         (post_diff_min_id is not None and f_id >= post_diff_min_id)
-                        or bool(cur_disk_sha and run_shas.get((f_run, primary_rel)) == cur_disk_sha)
+                        or bool(covered_sha and cur_disk_sha.startswith(covered_sha))
                     )
                     effective_lines: List[int] = []
                     if file_hunks and not is_post_diff:
