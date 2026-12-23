@@ -1553,10 +1553,18 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
             raw_lines = finding.get("line_numbers")
             if not raw_lines and code_paths:
                 extracted_lines = []
+                # Only lines of the finding's own file: a line of another file on the
+                # path would ground it to an unrelated function here.
+                line_file = canonical_filepath(str(finding.get("filepath") or ""))
                 for cp in code_paths:
                     # path:line, path:line:column or path:line:symbol
-                    m = re.search(r":(\d+)(?::|$)", str(cp).strip())
-                    if m:
+                    entry = str(cp).strip()
+                    m = re.search(r":(\d+)(?::|$)", entry)
+                    if not m:
+                        continue
+                    cited = canonical_filepath(entry[:m.start()])
+                    line_file = line_file or cited
+                    if cited == line_file:
                         extracted_lines.append(int(m.group(1)))
                 if extracted_lines:
                     raw_lines = extracted_lines

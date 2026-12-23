@@ -1314,7 +1314,8 @@ def report_findings(report: ReportedFindingsBatch) -> str:
                         if cand_path and not cand_path.endswith(("/", "\\")):
                             if not extracted_fp:
                                 extracted_fp = cand_path
-                            if cand_lines and not bad_rng:
+                            # Lines of another file on the path are not lines of this one.
+                            if cand_lines and not bad_rng and cand_path == extracted_fp:
                                 extracted_lines.extend(cand_lines)
                     elif cp_clean and "://" not in cp_clean and ":" not in cp_clean and not cp_clean.endswith(("/", "\\")):
                         if not extracted_fp:
