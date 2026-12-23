@@ -2181,7 +2181,19 @@ def record_plan(plan: AuditPlanInput) -> str:
     if ctx is None:
         return "Error: No active execution context."
     try:
-        plan_obj = ReviewPlan.model_validate(plan) if isinstance(plan, dict) else ReviewPlan.model_validate(plan.model_dump(exclude_unset=True)) if not isinstance(plan, ReviewPlan) else plan
+        if isinstance(plan, str):
+            try:
+                plan_obj = ReviewPlan.model_validate_json(plan)
+            except Exception as exc:
+                return f"ERROR SAVING PLAN: plan must be a JSON object matching ReviewPlan ({exc})"
+        elif isinstance(plan, dict):
+            plan_obj = ReviewPlan.model_validate(plan)
+        elif isinstance(plan, ReviewPlan):
+            plan_obj = plan
+        elif hasattr(plan, "model_dump"):
+            plan_obj = ReviewPlan.model_validate(plan.model_dump(exclude_unset=True))
+        else:
+            plan_obj = ReviewPlan.model_validate(plan)
         content_json = plan_obj.model_dump_json(indent=2)
         _persist_artifact(ctx, "plan", "workspace/.structured/plan.json", content_json)
         return f"SUCCESS: Recorded review plan with {len(plan_obj.investigations)} targeted investigation(s)."
@@ -2442,10 +2454,16 @@ def dedupe_findings(
         if primary_id is not None:
             pid_int = int(primary_id)
             primary_matches = [r for r in scoped_rows if int(r[0]) == pid_int]
-            if not primary_matches or str(primary_matches[0][2] or "").strip().lower() in CLOSED_STATUSES:
+            if not primary_matches:
                 return (
                     f"ERROR DEDUPLICATING FINDINGS: primary_id {primary_id} does not refer to "
                     "an active in-scope finding."
+                )
+            p_status = str(primary_matches[0][2] or "").strip().lower()
+            if p_status in CLOSED_STATUSES:
+                return (
+                    f"ERROR DEDUPLICATING FINDINGS: primary_id {primary_id} is already closed "
+                    f"(status='{p_status}') and cannot be used as a primary finding."
                 )
             resolved_primary_id = pid_int
         else:
