@@ -128,6 +128,18 @@ class TestExport(unittest.TestCase):
         self.assertEqual(manifest["schema_version"], K.SCHEMA_VERSION)
         self.assertNotIn("exported_at", manifest)
 
+    def test_json_exports_are_scrubbed_like_the_findings(self):
+        text = 'settings.py has DB_PASSWORD = "examplepassword" for the ledger'
+        for kind, path in (("threat_model", "threat_model.json"), ("summary", "summary.json")):
+            record_artifact(self.db, "run-2", kind, f"workspace/.structured/{path}",
+                            json.dumps({"notes": [text, "admin\u202egnp.exe"], "n": 3}))
+        K.export_knowledge(self.db, self.out, repo_root=self.repo)
+        for name in (K.THREAT_MODEL_JSON, K.SUMMARY_JSON):
+            got = json.loads(Path(self.out, name).read_text(encoding="utf-8"))
+            self.assertNotIn("examplepassword", got["notes"][0], name)
+            self.assertIn("settings.py has DB_PASSWORD", got["notes"][0], name)
+            self.assertEqual((got["notes"][1], got["n"]), ("admingnp.exe", 3), name)
+
     def test_export_is_deterministic_and_keeps_the_latest_row_per_lineage(self):
         K.export_knowledge(self.db, self.out, repo_root=self.repo)
         first = {n: Path(self.out, n).read_bytes() for n in os.listdir(self.out)}
