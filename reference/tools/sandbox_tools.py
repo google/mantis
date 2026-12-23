@@ -67,14 +67,14 @@ _FRAME_SYMBOL_RES = [
 _GO_PANIC_HEADER_RE = re.compile(r"^panic:\s+", re.M)
 _GO_GOROUTINE_RE = re.compile(r"^goroutine\s+\d+\s+\[", re.M)
 _GO_FRAME_RE = re.compile(
-    r"^(?:[A-Za-z0-9_./()-]+/)?([A-Za-z_][\w()*]*\.[A-Za-z_]\w*)\([^\n]*\)\r?\n\t[^\n]+\.go:\d+",
+    r"^(?:[A-Za-z0-9_./()-]+/)?([A-Za-z_]\w*(?:\.(?:\(\*\w+\)|\w+))+)\([^\n]*\)\r?\n\t[^\n]+\.go:\d+",
     re.M,
 )
 
-_RUST_PANIC_HEADER_RE = re.compile(r"^thread\s+'[^']+'\s+panicked\s+at\s+\S+:\d+:\d+:", re.M)
+_RUST_PANIC_HEADER_RE = re.compile(r"^thread\s+'[^']+'\s+(?:\(\d+\)\s+)?panicked\s+at\s+\S+:\d+:\d+:", re.M)
 _RUST_BACKTRACE_HDR_RE = re.compile(r"^stack backtrace:\s*$", re.M)
 _RUST_FRAME_RE = re.compile(
-    r"^\s*\d+:\s+(?:0x[0-9a-fA-F]+\s+-\s+)?([A-Za-z_][\w:$<>]*?)(?:::h[0-9a-fA-F]{16})?\s*$",
+    r"^\s*\d+:\s+(?:0x[0-9a-fA-F]+\s+-\s+)?([A-Za-z_<][\w:$<> ,&]{0,300}?)(?:::h[0-9a-fA-F]{16})?[ \t\r]{0,8}$",
     re.M,
 )
 
