@@ -5483,6 +5483,18 @@ class TestSliceBriefingReachesTheAgent(unittest.TestCase):
             "that half of a defect lives in one of them.",
         )
 
+    def test_a_target_gets_the_slice_with_the_longest_matching_root(self):
+        """`src/network` also ends in the root of a higher ranked `network` slice; its
+        campaign must still get its own archetype."""
+        from core.surveyor import _slice_for_target
+
+        astm = self._astm()
+        astm["slices"][0]["root_paths"] = ["network"]
+        astm["slices"][1]["root_paths"] = ["src/network"]
+        self.assertEqual(_slice_for_target(astm, "/repo/src/network")["id"], "slice_net")
+        self.assertEqual(_slice_for_target(astm, "/repo/network")["id"], "slice_ipc")
+        self.assertIsNone(_slice_for_target(astm, "/repo/other"))
+
     def test_briefing_carries_the_measured_signals(self):
         """Why this directory: the agent should see the evidence, not just a verdict."""
         from core.surveyor import render_slice_briefing
