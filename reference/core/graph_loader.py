@@ -2448,6 +2448,7 @@ _SHORTCIRCUIT_ANCESTOR_PHRASES = (
     "] Reused repo-root ",
     "] Recorded deterministic single-file ",
     "Skipped stage in static-only sandbox mode.",
+    "Skipped stage (sandbox active).",
     "Skipped dynamic reproduction in static-only sandbox mode.",
 )
 
@@ -3722,10 +3723,11 @@ def _make_static_skip_before_agent_callback(
             ctx = current_run_context.get()
             if ctx is None or ctx.sandbox is None:
                 return None
-            if node_id != "history" and type(ctx.sandbox).__name__ not in (
+            is_static_sandbox = type(ctx.sandbox).__name__ in (
                 "StaticOnlyEnvironment",
                 "StaticOnlySandbox",
-            ):
+            )
+            if node_id != "history" and not is_static_sandbox:
                 return None
             ctx.active_node = node_id
             if norm_stamp:
@@ -3738,12 +3740,17 @@ def _make_static_skip_before_agent_callback(
                     db = resolve_db_path(ctx.db_path)
                     if os.path.exists(db):
                         own_res = str(getattr(ctx, "artifact_resource", "") or getattr(ctx, "target_file", "") or "")
+                        hist_status = (
+                            "SKIPPED_STATIC_SANDBOX"
+                            if is_static_sandbox
+                            else "SKIPPED_SANDBOX_ACTIVE"
+                        )
                         record_artifact(
                             db,
                             ctx.run_id,
                             "workspace_file",
                             "workspace/historical_learnings.jsonl",
-                            '{"history_status": "SKIPPED_STATIC_SANDBOX"}',
+                            json.dumps({"history_status": hist_status}),
                             metadata={"resource": own_res, "snapshot_id": getattr(ctx, "snapshot_id", "")},
                         )
                 except Exception:
@@ -3755,9 +3762,14 @@ def _make_static_skip_before_agent_callback(
                 })
                 _store_callback_state_value(callback_context, "verdict", verdict_text)
                 return types.Content(role="model", parts=[types.Part.from_text(text=verdict_text)])
+            skip_msg = (
+                f"[{node_id}] Skipped stage in static-only sandbox mode."
+                if is_static_sandbox
+                else f"[{node_id}] Skipped stage (sandbox active)."
+            )
             return types.Content(
                 role="model",
-                parts=[types.Part.from_text(text=f"[{node_id}] Skipped stage in static-only sandbox mode.")],
+                parts=[types.Part.from_text(text=skip_msg)],
             )
         except Exception:
             return None
