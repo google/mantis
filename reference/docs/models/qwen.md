@@ -102,16 +102,17 @@ deployments above and local MTPLX serving below.
 
 ### Local serving notes (MTPLX)
 
-When serving Qwen checkpoints locally via [MTPLX](https://github.com/youssofal/MTPLX):
+When serving Qwen checkpoints locally via
+[MTPLX](https://github.com/youssofal/MTPLX):
 
 - Use **MTPLX `v2.13.3+`** (tested on `v3.1.0`), which fixes earlier Apple
   Silicon Metal GPU watchdog timeouts.
 - **KV quantization (`--paged-kv-quantization q8`):** supported on
   `Qwen3.8-27B`; auto-downgrades to `off` on `Qwen4-35B-A3B` (no validated
   quantized-cache lane for QSA attention).
-- **Reasoning effort:** dense `Qwen3.8-27B` checkpoints spend most output
-  tokens in reasoning at `--reasoning-effort high`; prefer `medium` or `low`
-  for faster multi-stage scans.
+- **Reasoning effort:** dense `Qwen3.8-27B` checkpoints spend most output tokens
+  in reasoning at `--reasoning-effort high`; prefer `medium` or `low` for faster
+  multi-stage scans.
 - **Memory headroom:** for large uncompacted prompts, MTPLX refuses prefill
   rather than swapping unless `--allow-swap` is passed. Always pass
   `--max-input-tokens` matching `--context-window` because local model IDs are

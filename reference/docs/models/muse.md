@@ -14,10 +14,10 @@ muse-inference serve \
   --concurrency 1
 ```
 
-- **Raise `--default-max-tokens`:** the default `16384` can truncate large
-  ATEM tool-call payloads (for example `report_findings`), failing the stream
-  with `Incomplete ATEM tool call`. Pass `--default-max-tokens 32768` (or `0`
-  to disable the limit).
+- **Raise `--default-max-tokens`:** the default `16384` can truncate large ATEM
+  tool-call payloads (for example `report_findings`), failing the stream with
+  `Incomplete ATEM tool call`. Pass `--default-max-tokens 32768` (or `0` to
+  disable the limit).
 - **Avoid `--kv-storage q4_gs32_zpf16` when memory permits:** non-full-attention
   layers emulate quantized KV storage, inflating time-to-first-token (TTFT)
   sharply compared to native unquantized KV.

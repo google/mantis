@@ -15,8 +15,8 @@ mtplx serve \
 
 - Use **MTPLX `v2.13.3+`** (tested on `v3.1.0`), which fixes earlier Apple
   Silicon Metal GPU watchdog timeouts.
-- **KV quantization:** `--paged-kv-quantization q8` auto-downgrades to `off`
-  (KV quantization is not supported for this model).
+- **KV quantization:** `--paged-kv-quantization q8` auto-downgrades to `off` (KV
+  quantization is not supported for this model).
 - **Plain-text JSON tool calls:** Inkling 2 Mini can emit tool calls such as
   `report_findings` as plain-text JSON instead of structured tool calls. Mantis
   recovers those automatically for tools allowed in the active stage.
@@ -33,6 +33,6 @@ OPENAI_API_KEY=mtplx ./run.sh /path/to/repo \
 ```
 
 - Always set `--max-input-tokens` **below** `--context-window` to leave
-  output-token headroom (for example `172000` on a `204800` window). Local
-  model IDs are absent from LiteLLM's registry, so this value acts as a direct
-  input cap.
+  output-token headroom (for example `172000` on a `204800` window). Local model
+  IDs are absent from LiteLLM's registry, so this value acts as a direct input
+  cap.
