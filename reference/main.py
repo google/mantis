@@ -1150,6 +1150,7 @@ async def _drive_campaign(
                                         "] Deferred per-campaign report ",
                                         "] Zero active findings in scope; recorded clean report summary without LLM call.",
                                         "Skipped stage in static-only sandbox mode.",
+                                        "Skipped stage (sandbox active).",
                                         "Skipped dynamic reproduction in static-only sandbox mode.",
                                     )
                                 )
