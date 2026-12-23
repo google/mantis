@@ -1333,6 +1333,154 @@ class MantisEmptyResponseError(RuntimeError):
 # day on a prompt the model will never fill.
 DEFAULT_EMPTY_TURN_MAX_ATTEMPTS = 6
 
+def _declared_tool_names(llm_request: Any) -> set[str]:
+    cfg = getattr(llm_request, "config", None)
+    tools = getattr(cfg, "tools", None) if cfg is not None else ()
+    names: set[str] = set()
+    for tool in tools or ():
+        for decl in getattr(tool, "function_declarations", None) or ():
+            name = getattr(decl, "name", None)
+            if isinstance(name, str) and name:
+                names.add(name)
+    return names
+
+
+def recover_plain_text_tool_calls(
+    text: str, allowed_tools: set[str]
+) -> list[tuple[str, dict[str, Any]]]:
+    """Parses raw, fenced, `<tool_call>`-wrapped, or NDJSON tool calls matching `allowed_tools`.
+
+    Rejects any response containing non-JSON prose outside the recognized wrapper
+    so quoted code/examples in analysis output are never executed as tool calls.
+    """
+    raw = str(text or "").strip()
+    if not raw or not allowed_tools:
+        return []
+    m_fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw, re.DOTALL | re.IGNORECASE)
+    if m_fence:
+        raw = m_fence.group(1).strip()
+    m_xml = re.fullmatch(r"<tool_call>\s*(.*?)\s*</tool_call>", raw, re.DOTALL | re.IGNORECASE)
+    if m_xml:
+        raw = m_xml.group(1).strip()
+    if not raw or raw[0] not in "{[":
+        return []
+
+    raw_items: list[Any] = []
+    decoder = json.JSONDecoder()
+    idx = 0
+    length = len(raw)
+    while idx < length:
+        while idx < length and raw[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        try:
+            obj, end = decoder.raw_decode(raw, idx)
+        except Exception:
+            return []
+        if isinstance(obj, list):
+            raw_items.extend(obj)
+        else:
+            raw_items.append(obj)
+        idx = end
+    if not raw_items:
+        return []
+
+    allowed_keys = {"name", "args", "arguments"}
+    recovered: list[tuple[str, dict[str, Any]]] = []
+    for item in raw_items:
+        if not isinstance(item, dict) or not set(item.keys()).issubset(allowed_keys):
+            return []
+        name = item.get("name")
+        if not isinstance(name, str) or name not in allowed_tools:
+            return []
+        if "args" in item:
+            raw_args = item["args"]
+        elif "arguments" in item:
+            raw_args = item["arguments"]
+        else:
+            return []
+        if isinstance(raw_args, str):
+            try:
+                raw_args = json.loads(raw_args)
+            except Exception:
+                return []
+        if not isinstance(raw_args, dict):
+            return []
+        recovered.append((name, raw_args))
+    return recovered
+
+
+def _apply_plaintext_tool_call_recovery(
+    response: Any,
+    llm_request: Any,
+    allowed_tools: Optional[frozenset[str]] = None,
+) -> Any:
+    """Converts final plain-text JSON tool calls into FunctionCall parts before
+    schema checks, stringified-arg coercion, and fallback sanitization."""
+    try:
+        if response is None or getattr(response, "partial", False):
+            return response
+        if getattr(response, "error_code", None):
+            return response
+        if _reason_code_name(getattr(response, "finish_reason", None)) == "SAFETY":
+            return response
+        content = getattr(response, "content", None)
+        parts = list(getattr(content, "parts", None) or [])
+        if not parts or any(getattr(p, "function_call", None) is not None for p in parts):
+            return response
+        declared = _declared_tool_names(llm_request)
+        if not declared:
+            return response
+        effective_allowed = (set(declared) & set(allowed_tools)) if allowed_tools is not None else set(declared)
+        if not effective_allowed:
+            return response
+        non_thought_texts = [
+            str(getattr(p, "text", None) or "")
+            for p in parts
+            if not getattr(p, "thought", False) and getattr(p, "text", None)
+        ]
+        if not non_thought_texts:
+            return response
+        recovered = recover_plain_text_tool_calls("".join(non_thought_texts), effective_allowed)
+        if not recovered:
+            return response
+
+        import uuid
+        from google.genai import types as genai_types
+
+        thought_parts = [p for p in parts if getattr(p, "thought", False)]
+        sig = next(
+            (
+                getattr(p, "thought_signature", None)
+                for p in reversed(parts)
+                if not getattr(p, "thought", False) and getattr(p, "thought_signature", None)
+            ),
+            None,
+        )
+        new_parts = list(thought_parts)
+        for i, (name, args) in enumerate(recovered):
+            fc = genai_types.FunctionCall(
+                id=f"recovered_{uuid.uuid4().hex[:12]}",
+                name=name,
+                args=args,
+            )
+            if i == 0 and sig:
+                new_parts.append(genai_types.Part(function_call=fc, thought_signature=sig))
+            else:
+                new_parts.append(genai_types.Part(function_call=fc))
+        content.parts = new_parts
+        print(
+            f"[tool_recovery] Recovered {len(recovered)} plain-text JSON tool call(s): "
+            f"{[n for n, _ in recovered]}",
+            file=sys.stderr,
+        )
+        return response
+    except Exception:
+        return response
+
+
+
 #: Appended to the request (a new user message; the prefix is untouched)
 #: from the second empty turn on: a model that has finished and omitted the
 #: closing text answers this; one that is stuck does not, and the cap ends
@@ -4764,6 +4912,12 @@ class ResilientLiteLlm(LiteLlm):
         schema_error_retried = False
         invalid_json_retried = False
         current_stream = stream
+        raw_allowed_tools = getattr(llm_request, "_mantis_allowed_tools", None)
+        node_allowed_tools = (
+            frozenset(str(t) for t in raw_allowed_tools if t)
+            if raw_allowed_tools is not None
+            else None
+        )
         active_request = llm_request
         stem_cache_meta = getattr(llm_request, "_mantis_stem_cache", None)
         while True:
@@ -4907,6 +5061,9 @@ class ResilientLiteLlm(LiteLlm):
                                 retry_req.contents = appended
                                 active_request = retry_req
                             break
+                        response = _apply_plaintext_tool_call_recovery(
+                            response, active_request, allowed_tools=node_allowed_tools
+                        )
                         if (
                             self._output_schema_override is not None
                             and schema_cls is not None

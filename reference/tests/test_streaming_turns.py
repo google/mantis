@@ -82,6 +82,141 @@ class PartialAwareHelpersTest(unittest.TestCase):
         self.assertFalse(event_has_pseudo_tool_call(_event([text], partial=True)))
         self.assertTrue(event_has_pseudo_tool_call(_event([text])))
 
+    def test_raw_json_pseudo_tool_call_is_detected(self):
+        text = types.Part.from_text(
+            text='{"name":"report_findings","args":{"report":{"findings":[]}}}'
+        )
+        self.assertTrue(event_has_pseudo_tool_call(_event([text])))
+
+    def test_plaintext_json_tool_call_recovery_enforces_allowed_tools(self):
+        import core.config as C
+        from google.adk.models.llm_request import LlmRequest
+        from google.adk.models.llm_response import LlmResponse
+
+        req = LlmRequest(
+            model="openai/inkling",
+            config=types.GenerateContentConfig(
+                tools=[
+                    types.Tool(
+                        function_declarations=[
+                            types.FunctionDeclaration(name="report_findings"),
+                            types.FunctionDeclaration(name="read_file"),
+                            types.FunctionDeclaration(name="get_findings"),
+                        ]
+                    )
+                ]
+            ),
+        )
+
+        # Raw JSON tool call for allowed tool is recovered and preserves thought_signature.
+        resp = LlmResponse(
+            content=types.Content(
+                role="model",
+                parts=[
+                    types.Part(
+                        text='{"name":"report_findings","args":{"report":{"findings":[]}}}',
+                        thought_signature=b"sig123",
+                    )
+                ],
+            )
+        )
+        out = C._apply_plaintext_tool_call_recovery(resp, req)
+        self.assertEqual(len(out.content.parts), 1)
+        self.assertEqual(out.content.parts[0].function_call.name, "report_findings")
+        self.assertEqual(out.content.parts[0].thought_signature, b"sig123")
+
+        # Fence without trailing/leading newlines, <tool_call>, NDJSON, and stringified arguments work.
+        self.assertEqual(
+            C.recover_plain_text_tool_calls(
+                '```json {"name":"read_file","arguments":"{\\"filepath\\":\\"a.py\\"}"} ```',
+                {"read_file"},
+            ),
+            [("read_file", {"filepath": "a.py"})],
+        )
+        self.assertEqual(
+            C.recover_plain_text_tool_calls(
+                '<tool_call>{"name":"read_file","args":{"filepath":"a.py"}}</tool_call>',
+                {"read_file"},
+            ),
+            [("read_file", {"filepath": "a.py"})],
+        )
+        self.assertEqual(
+            C.recover_plain_text_tool_calls(
+                '{"name":"read_file","args":{"filepath":"a.py"}}\n{"name":"get_findings","args":{}}',
+                {"read_file", "get_findings"},
+            ),
+            [("read_file", {"filepath": "a.py"}), ("get_findings", {})],
+        )
+
+        # Tool not in declared config.tools or node allowed_tools is refused (INV-4).
+        disallowed = LlmResponse(
+            content=types.Content(
+                role="model",
+                parts=[types.Part.from_text(text='{"name":"run_sandbox","args":{"command":"id"}}')],
+            )
+        )
+        self.assertIsNone(C._apply_plaintext_tool_call_recovery(disallowed, req).content.parts[0].function_call)
+        restricted = LlmResponse(
+            content=types.Content(
+                role="model",
+                parts=[types.Part.from_text(text='{"name":"get_findings","args":{}}')],
+            )
+        )
+        out_r = C._apply_plaintext_tool_call_recovery(restricted, req, allowed_tools=frozenset({"read_file"}))
+        self.assertIsNone(out_r.content.parts[0].function_call)
+
+        # Non-JSON prose and already-valid calls are untouched.
+        self.assertEqual(C.recover_plain_text_tool_calls("No issues found.", {"read_file"}), [])
+        self.assertEqual(
+            C.recover_plain_text_tool_calls('See example {"name":"read_file","args":{"filepath":"a.py"}}', {"read_file"}),
+            [],
+        )
+
+    def test_schema_bound_resilient_llm_recovers_tool_call_instead_of_fallback(self):
+        import core.config as C
+        from core.schemas import ReviewVerdict
+        from google.adk.models.llm_request import LlmRequest
+        from google.adk.models.llm_response import LlmResponse
+
+        llm = C.ResilientLiteLlm(model="openai/inkling", output_schema_override=ReviewVerdict)
+        req = LlmRequest(
+            model="openai/inkling",
+            config=types.GenerateContentConfig(
+                tools=[types.Tool(function_declarations=[types.FunctionDeclaration(name="get_findings")])]
+            ),
+        )
+        req._mantis_allowed_tools = frozenset({"get_findings"})
+
+        async def _fake_super(self_arg, wire_req, stream=False):
+            yield LlmResponse(
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text='{"name":"get_findings","args":{}}')],
+                )
+            )
+
+        async def _run():
+            out = []
+            with mock.patch.object(C.LiteLlm, "generate_content_async", _fake_super):
+                async for r in llm.generate_content_async(req, stream=False):
+                    out.append(r)
+            return out
+
+        res = asyncio.run(_run())
+        self.assertEqual(len(res), 1)
+        self.assertIsNotNone(res[0].content.parts[0].function_call)
+        self.assertEqual(res[0].content.parts[0].function_call.name, "get_findings")
+
+    def test_streamed_partial_text_resets_when_final_event_is_function_call(self):
+        events = [
+            _event([types.Part.from_text(text='{"name":"read_file"')], partial=True),
+            _event([_call()]),
+            _event([types.Part.from_text(text="Done.")]),
+        ]
+        errored, _controller, printed = DriveCampaignPartialsTest()._drive(events, streaming=True)
+        self.assertFalse(errored)
+        self.assertIn("Done.", printed)
+
 
 class DriveCampaignPartialsTest(unittest.TestCase):
     """main._drive_campaign sees a streamed call three times: two partial

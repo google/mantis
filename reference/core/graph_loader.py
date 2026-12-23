@@ -54,6 +54,7 @@ from core.config import (
     _is_discard_loopback_api_base,
     get_llm_kwargs,
     is_claude_model,
+    recover_plain_text_tool_calls as _recover_plain_text_tool_calls,
     resolve_model_id,
     validate_llm_env_vars,
 )
@@ -1090,7 +1091,8 @@ ABORT_GUARD_PROMPT = (
     "confirmed vulnerability via report_findings before you finish."
 )
 PSEUDO_TOOL_CALL_RE = re.compile(
-    r"(?:\bcall:\w+:\w+\s*\{|<tool_call>|<function=|<minimax:tool_call|```tool_call)",
+    r"(?:\bcall:\w+:\w+\s*\{|<tool_call>|<function=|<minimax:tool_call|```tool_call"
+    r'|\{\s*"name"\s*:\s*"[a-zA-Z_]\w*"\s*,\s*"(?:args|arguments)"\s*:\s*(?:\{|"))',
     re.IGNORECASE,
 )
 READ_FILE_REPEAT_THRESHOLD = 3
@@ -3822,6 +3824,7 @@ def _make_prefix_group_before_model_callback(
     enable_explicit_stem_cache: bool = False,
     model: Any = None,
     keep_tool_results: Optional[int] = None,
+    allowed_tools: Optional[Sequence[str]] = None,
 ):
     """Builds the shared-prefix request envelope (`[S_base, T_shared, *inherited, u_stage, *own_turns]`).
 
@@ -3998,6 +4001,8 @@ def _make_prefix_group_before_model_callback(
         u_stage_content = types.Content(
             role="user", parts=[types.Part.from_text(text=u_stage_text)]
         )
+        if allowed_tools is not None:
+            llm_request._mantis_allowed_tools = frozenset(str(t) for t in allowed_tools if t)
         if inherited and getattr(inherited[-1], "role", "") == "user":
             merged_parts = list(getattr(inherited[-1], "parts", None) or []) + list(
                 u_stage_content.parts or []
@@ -5702,6 +5707,7 @@ def load_workflow_from_json(
                         stage_role_prompt=stage_role_prompt,
                         ancestor_chain=ancestor_chain,
                         parent_id=node_cfg.fork_from,
+                        allowed_tools=node_cfg.tools,
                         preserve_signatures=same_prefix_and_model,
                         prefix_group=prefix_group or "",
                         enable_explicit_stem_cache=(node_id not in pg_parent_ids),
