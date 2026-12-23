@@ -277,7 +277,9 @@ def filter_diff(diff_text: str, keep: set) -> str:
         if section and section_path in keep:
             out.extend(section)
 
-    for raw in str(diff_text or "").splitlines(keepends=True):
+    # git ends a line at "\n" only; splitlines() also splits at a form feed and
+    # others inside a content line, and what follows could read as a new header.
+    for raw in re.findall(r"[^\n]*\n|[^\n]+", str(diff_text or "")):
         if raw.startswith("diff --git "):
             flush()
             section, section_path, in_header = [raw], "", True

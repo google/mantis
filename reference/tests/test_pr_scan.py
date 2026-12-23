@@ -337,6 +337,17 @@ class TestIgnoreAndFilter(unittest.TestCase):
         self.assertNotIn("README.md", kept)
         self.assertEqual(pr_scan.parse_unified_diff(kept), {"x.py": [2]})
 
+    def test_filter_diff_splits_at_newlines_only(self):
+        # A form feed (or another separator splitlines() knows) inside a content line
+        # does not start a line, so what follows it is not a section header.
+        for sep in ("\x0c", "\x0b", "\x85", "\u2028", "\r"):
+            diff = (
+                "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1,2 @@\n one\n"
+                f"+# a{sep}diff --git a/y b/y\n"
+                "@@ -40 +41,2 @@\n two\n+eval(q)\n"
+            )
+            self.assertEqual(pr_scan.filter_diff(diff, {"x.py"}), diff, repr(sep))
+
 
 class TestPreflightAndCommand(unittest.TestCase):
     _BASE_ENV = {"PATH": os.environ.get("PATH", "")}
