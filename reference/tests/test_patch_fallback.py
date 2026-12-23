@@ -182,6 +182,11 @@ class MicrosandboxFallbackTest(unittest.TestCase):
         self.assertTrue(out.startswith("exit=0"))
         self.assertNotIn(PF.PATCH_SCRIPT_NAME, env.written)
 
+    def test_the_retry_strips_no_prefix_but_names_the_whole_path(self):
+        env = self._env([("patch -p1", _Res(1, "", "can't find file")), ("patch -p0", _Res(0, "patching file a/b.py\n"))])
+        out = asyncio.run(env.apply_patch("--- a/b.py\n+++ a/b.py\n"))
+        self.assertTrue(out.startswith("exit=0"), out)
+
     def test_no_patch_binary_runs_the_python_applier(self):
         env = self._env([("patch -p1", _Res(127, "", "sh: patch: not found")),
                          ("python3 " + PF.PATCH_SCRIPT_NAME, _Res(0, "patching file a.py\n"))])
@@ -241,6 +246,27 @@ class GvisorFallbackTest(unittest.TestCase):
         self.assertEqual(env.written[PF.PATCH_FILE_NAME], "--- a/a.py\n+++ b/a.py\n")
         fallback_calls = [c for c in env.calls if PF.PATCH_SCRIPT_NAME in c]
         self.assertEqual(fallback_calls[0][:3], ["docker", "exec", "c1"])
+
+    @unittest.skipUnless(shutil.which("patch"), "no patch(1) on this host")
+    def test_a_diff_without_prefixes_is_not_applied_to_a_namesake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = "x = 1\nDEBUG = True\ny = 2\n"
+            for rel in ("src/app/config.py", "config.py"):
+                (Path(tmp) / rel).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / rel).write_text(src, encoding="utf-8")
+            env = self._env([])
+
+            def _run_cmd(argv, stdin=None, timeout=None):
+                res = subprocess.run(argv[argv.index("patch"):], input=stdin, cwd=tmp,
+                                     capture_output=True, text=True)
+                return res.returncode, res.stdout + res.stderr
+            env._run_cmd = _run_cmd
+            out = asyncio.run(env.apply_patch(
+                "--- src/app/config.py\n+++ src/app/config.py\n@@ -1,3 +1,3 @@\n"
+                " x = 1\n-DEBUG = True\n+DEBUG = False\n y = 2\n"))
+            self.assertTrue(out.startswith("exit=0"), out)
+            self.assertIn("False", (Path(tmp) / "src/app/config.py").read_text(encoding="utf-8"))
+            self.assertEqual((Path(tmp) / "config.py").read_text(encoding="utf-8"), src)
 
     def test_neither_available(self):
         env = self._env([("patch", (127, "")), (PF.PATCH_SCRIPT_NAME, (127, "python3: not found"))])

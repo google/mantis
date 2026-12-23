@@ -418,7 +418,9 @@ class MicrosandboxEnvironment(BaseEnvironment):
                         return f"exit=0\n{fb0.stdout}{fb0.stderr}"
                 return fb_out
             if res.exit_code != 0:
-                res_no_p1 = await self.execute(f"patch -i {PATCH_FILE_NAME} < /dev/null")
+                # -p0, not no -p at all: without it patch(1) looks for the basename
+                # and can change a file of the same name in another directory.
+                res_no_p1 = await self.execute(f"patch -p0 -i {PATCH_FILE_NAME} < /dev/null")
                 output_no_p1 = f"exit={res_no_p1.exit_code}\n{res_no_p1.stdout}{res_no_p1.stderr}"
                 if res_no_p1.exit_code == 127:
                     return unavailable_message(self.image, output_no_p1)
