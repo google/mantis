@@ -1723,7 +1723,7 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
             # Compute or inherit cross-pass lineage identifier via deterministic anchors
             lineage_id = _supplied_lineage(
                 cursor,
-                finding.get("lineage_id"),
+                finding.get("lineage_id") or finding.get("prior_finding_id"),
                 trusted_identity=trusted_identity,
                 db_path=db_path,
                 active_root=eff_target_root,

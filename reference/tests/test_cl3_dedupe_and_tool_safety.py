@@ -303,6 +303,23 @@ class TestDedupeLineageAndConsolidation(unittest.IsolatedAsyncioTestCase):
         rb = read_findings(self.db, run_id="r_repo_b")[0]
         self.assertNotEqual(rb["lineage_id"], r1["lineage_id"])
 
+    def test_report_findings_links_a_finding_to_the_prior_one_it_names(self):
+        write_findings(self.db, str(self.repo), [{
+            "title": "SQL injection in `login`", "severity": "HIGH", "description": "d",
+            "filepath": "auth.py", "line_numbers": [1], "cwe": "CWE-89"}], run_id="r_before")
+        prior = read_findings(self.db, run_id="r_before")[0]
+        self.rc.active_node = "researcher"
+        base = {"severity": "HIGH", "description": "d2", "filepath": "profile.py", "line_numbers": [2]}
+        res = report_findings({"findings": [
+            {**base, "title": "Unsanitized query in `bio`", "cwe": "CWE-943", "prior_finding_id": prior["id"]},
+            {**base, "title": "Weak hash in `digest`", "cwe": "CWE-328", "prior_finding_id": 99999},
+        ]})
+        self.assertIn("SUCCESS", res)
+        rows = {r["title"]: r["lineage_id"] for r in read_findings(self.db, run_id="r_cl3")}
+        self.assertEqual(rows["Unsanitized query in `bio`"], prior["lineage_id"])
+        # An id that names no finding links to nothing.
+        self.assertNotIn(rows["Weak hash in `digest`"], ("", prior["lineage_id"]))
+
     def test_report_findings_blocks_id_overwrite_and_clamps_model_status_and_identity(self):
         self.rc.active_node = "researcher"
         res1 = report_findings(
