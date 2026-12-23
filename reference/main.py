@@ -1177,6 +1177,7 @@ async def _drive_campaign(
                             # final event. Only the final event is a call.
                             if is_partial:
                                 continue
+                            streamed_partial_text = False
                             _flush_parallel_lines(force=True)
                             call = part.function_call
                             call_name = getattr(call, "name", "unknown_tool")
