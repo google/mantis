@@ -155,9 +155,13 @@ def measure(
         areas_with_findings = {_area_of(f.get("filepath")) for f in kept}
         areas_with_findings.discard("")
 
-        weaknesses = {str(f.get("cwe") or "").strip() for f in kept}
-        weaknesses.discard("")
-        with_cwe = sum(1 for f in kept if str(f.get("cwe") or "").strip())
+        # A stored finding with no known CWE carries "CWE-UNKNOWN", which is no class
+        # at all; normalize_cwe reads it as None.
+        from core.database import normalize_cwe
+
+        cwes = [c for c in (normalize_cwe(f.get("cwe")) for f in kept) if c]
+        weaknesses = set(cwes)
+        with_cwe = len(cwes)
 
         severities: Dict[str, int] = {}
         for f in kept:
