@@ -1333,6 +1333,87 @@ class MantisEmptyResponseError(RuntimeError):
 # day on a prompt the model will never fill.
 DEFAULT_EMPTY_TURN_MAX_ATTEMPTS = 6
 
+# How many consecutive identical non-transient MantisStreamInterruptedError
+# failures one request may draw before failing fast instead of burning the full
+# patience window on a deterministic server-side stream/tool-parser error.
+DEFAULT_REPEATED_STREAM_ERROR_MAX_ATTEMPTS = 3
+
+_TRANSIENT_STREAM_ERROR_TOKENS = (
+    "timeout",
+    "timed out",
+    "connection reset",
+    "connection closed",
+    "peer closed",
+    "server disconnected",
+    "incomplete chunked read",
+    "unexpected eof",
+    "sockettimeout",
+    "remotepathreset",
+    "broken pipe",
+    "rate limit",
+    "rate_limit",
+    "too many requests",
+    "overloaded",
+    "resource_exhausted",
+    "insufficient memory",
+    "internal server error",
+    "service unavailable",
+    "bad gateway",
+    "gateway timeout",
+)
+
+_TRANSIENT_STREAM_EXC_NAMES = frozenset({
+    "TransportError",
+    "ProtocolError",
+    "RemoteProtocolError",
+    "ReadError",
+    "ChunkedEncodingError",
+    "ClientPayloadError",
+    "IncompleteRead",
+})
+
+_STREAM_CHUNK_COUNT_RE = re.compile(r"\bafter \d+ chunk\(s\)")
+
+
+def _stream_interrupted_circuit_key(e: Exception) -> Optional[str]:
+    """Returns a normalized dedupe key for repeated non-transient mid-stream
+    failures (e.g. deterministic tool-parser crashes like `Incomplete ATEM tool
+    call`), or None for transient transport, timeout, rate-limit, 5xx, or memory
+    errors that should keep full retry patience."""
+    if not isinstance(e, MantisStreamInterruptedError):
+        return None
+    seen: set[int] = set()
+    queue: list[BaseException] = [e]
+    while queue:
+        curr = queue.pop(0)
+        if id(curr) in seen:
+            continue
+        seen.add(id(curr))
+        if isinstance(curr, (ConnectionError, OSError)):
+            return None
+        if any(cls.__name__ in _TRANSIENT_STREAM_EXC_NAMES for cls in type(curr).__mro__):
+            return None
+        if isinstance(curr, Exception):
+            if is_rate_limit_error(curr) or _is_timeout_error(curr):
+                return None
+            if _http_status_of(curr) in (408, 429, 500, 502, 503, 504, 529):
+                return None
+        for nxt in (
+            getattr(curr, "original_exception", None),
+            getattr(curr, "__cause__", None),
+            getattr(curr, "__context__", None),
+        ):
+            if isinstance(nxt, BaseException) and id(nxt) not in seen:
+                queue.append(nxt)
+    msg = str(e).strip()
+    if not msg:
+        return None
+    low = msg.lower()
+    if any(tok in low for tok in _TRANSIENT_STREAM_ERROR_TOKENS):
+        return None
+    return _STREAM_CHUNK_COUNT_RE.sub("after <N> chunk(s)", msg)
+
+
 #: Appended to the request (a new user message; the prefix is untouched)
 #: from the second empty turn on: a model that has finished and omitted the
 #: closing text answers this; one that is stuck does not, and the cap ends
@@ -4757,9 +4838,21 @@ class ResilientLiteLlm(LiteLlm):
             or DEFAULT_EMPTY_TURN_MAX_ATTEMPTS
         )
 
+        max_repeated_stream_errs = int(
+            _parse_env_number(
+                ("MANTIS_LLM_REPEATED_STREAM_ERROR_MAX_ATTEMPTS",),
+                as_int=True,
+                default=DEFAULT_REPEATED_STREAM_ERROR_MAX_ATTEMPTS,
+                min_val=1,
+            )
+            or DEFAULT_REPEATED_STREAM_ERROR_MAX_ATTEMPTS
+        )
+
         start_time = time.time()
         attempt = 0
         empty_turns = 0
+        last_stream_err_key: Optional[str] = None
+        repeated_stream_err_count = 0
         auth_refreshed = False
         schema_error_retried = False
         invalid_json_retried = False
@@ -5173,6 +5266,25 @@ class ResilientLiteLlm(LiteLlm):
                     # The same bytes drew nothing twice; ask, once, whether
                     # the stage is done. Appended, never edited.
                     append_empty_turn_nudge(active_request)
+                stream_err_key = _stream_interrupted_circuit_key(e)
+                if stream_err_key is not None:
+                    if stream_err_key == last_stream_err_key:
+                        repeated_stream_err_count += 1
+                    else:
+                        last_stream_err_key = stream_err_key
+                        repeated_stream_err_count = 1
+                    if repeated_stream_err_count >= max_repeated_stream_errs:
+                        model_name = str(getattr(self, "model", getattr(llm_request, "model", "llm")))
+                        print(
+                            f"\n[LLM RETRY] '{model_name}' failed identically {repeated_stream_err_count} time(s) "
+                            f"mid-stream (cap {max_repeated_stream_errs}); stopping retries.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        raise
+                else:
+                    last_stream_err_key = None
+                    repeated_stream_err_count = 0
                 if not is_retryable_llm_error(e) or elapsed >= max_patience:
                     raise
 
