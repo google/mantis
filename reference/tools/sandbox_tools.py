@@ -238,6 +238,8 @@ def _is_launcher_enoent(output: str, exit_code: int) -> bool:
         return False
     if "no such file or directory" not in (output or "").lower():
         return False
+    if _SANITIZER_HEADER.search(output):
+        return False  # the target ran and crashed; the words are its own output
     if _SHELL_LAUNCHER_FAIL_RE.search(output) or _ENV_LAUNCHER_FAIL_RE.search(output) or _CLI_MISSING_SCRIPT_RE.search(output):
         return True
     return not _has_target_traceback_frame(output)
@@ -670,8 +672,14 @@ def _inconclusive_poc_reason(
         text, command=command, jail_dir=jail_dir, workdir=workdir
     )
     # A startup failure never exits 0; a PoC that exited 0 and merely printed the
-    # words (a path-traversal attempt that was blocked) did run.
-    if code != 0 and "no such file or directory" in text.lower() and not has_target_frame:
+    # words (a path-traversal attempt that was blocked) did run, and so did a
+    # target that printed them before a sanitizer stopped it.
+    if (
+        code != 0
+        and "no such file or directory" in text.lower()
+        and not has_target_frame
+        and not _SANITIZER_HEADER.search(text)
+    ):
         return "missing file or directory during PoC startup"
     if _SYNTAX_EXC_RE.search(text) and not (
         has_target_frame and _is_dynamic_eval_syntax_error(text)

@@ -1542,6 +1542,18 @@ class PocRanExitZeroTest(unittest.TestCase):
         self.assertTrue(poc_ran(blocked, 0))
         self.assertFalse(poc_ran(blocked, 1), "the same text with a failing exit is still a startup failure")
 
+    def test_a_sanitizer_crash_after_a_missing_file_warning_did_run(self):
+        from tools.sandbox_tools import check_reached_sink_evidence, poc_ran
+
+        warning = "warning: /etc/app.conf: No such file or directory\n"
+        crash = ("==42==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\n"
+                 "    #0 0x4005d4 in parse_header /w/a.c:7\n")
+        self.assertTrue(poc_ran(warning + crash, 1))
+        present, why = check_reached_sink_evidence(warning + crash, 1, sink_symbol="parse_header")
+        self.assertTrue(present, why)
+        self.assertFalse(check_reached_sink_evidence(warning + crash, 1, sink_symbol="other_fn")[0])
+        self.assertFalse(poc_ran(warning, 1))
+
 
 class PocTracebackIsNotACrashTest(unittest.TestCase):
     def test_crash_words_plus_the_pocs_own_traceback_are_not_a_crash(self):
