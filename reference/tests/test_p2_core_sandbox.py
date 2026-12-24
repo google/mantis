@@ -366,6 +366,36 @@ class TestParallelPrefixAndCalibrator(IsolatedAsyncioTestCase):
         self.assertIn("- Reproduction Status: reproduced\n", prompts[0])
         self.assertEqual((row["mantis_risk_score"], row["priority"]), (8.5, "CRITICAL"))
 
+    async def test_calibrator_ignores_reasoning_parts(self) -> None:
+        """A draft score in the model's reasoning must not replace the score it answered with."""
+        target = os.path.join(self.tmp, "app.py")
+        Path(target).write_text("x\n", encoding="utf-8")
+        write_findings(self.db, target, [{"title": "t", "description": "d", "severity": "MEDIUM",
+                                          "filepath": "app.py", "line_numbers": [1]}],
+                       run_id="r1", status="static_confirmed")
+        prompts: list[str] = []
+
+        class _Llm:
+            async def generate_content_async(self, llm_req, stream: bool = False):
+                prompts.append(llm_req.contents[0].parts[0].text)
+                answer = json.dumps({"finding_id": 1, "mantis_risk_score": 2.0, "priority": "LOW",
+                                     "impact_score": 2, "likelihood_score": 2, "reasoning": "admin only"})
+                yield LlmResponse(content=types.Content(role="model", parts=[
+                    types.Part(text="It does render({user: q}). Uncapped score: 9.0, so cap it.", thought=True),
+                    types.Part.from_text(text=answer)]))
+
+        tok = current_run_context.set(RunContext(
+            run_id="r1", db_path=self.db, target_file=target, jail_dir=self.tmp))
+        try:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                await gl.create_calibrator_node("calibrator", _Llm(), "sys")._unwrapped_func(
+                    SimpleNamespace(state={}), "input")
+        finally:
+            current_run_context.reset(tok)
+        row = read_findings(self.db, run_id="r1")[0]
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual((row["mantis_risk_score"], row["priority"]), (2.0, "LOW"))
+
 
 class TestResumeFinalizedLlmCallsAndPassSummary(unittest.TestCase):
     def setUp(self) -> None:

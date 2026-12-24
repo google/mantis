@@ -4724,7 +4724,8 @@ def create_calibrator_node(
                                     args = getattr(fc, "args", {})
                                     if isinstance(args, dict):
                                         structured_data = dict(args)
-                            elif getattr(part, "text", None):
+                            # Reasoning is not the answer: a draft score in it must not win.
+                            elif getattr(part, "text", None) and not getattr(part, "thought", False):
                                 resp_text += part.text
                     if hasattr(resp, "usage_metadata") and resp.usage_metadata:
                         usage_meta = resp.usage_metadata
