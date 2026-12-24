@@ -211,12 +211,10 @@ class MantisState:
         clean = str(filepath or "")
         if os.sep == "\\":
             clean = clean.replace("\\", "/")
-        if not clean.strip():
-            return ""
-        # Edge whitespace in any component, checked before the absolute-path and `..`
-        # tests: " C:/outside" and " ../x" are not absolute or `..` paths to Path on
-        # Windows, and would walk past both.
-        if any(part != part.strip() for part in clean.split("/")):
+        # Edge whitespace before the absolute-path and `..` tests: " C:/outside" and
+        # " ../x" are not absolute or `..` paths to Path on Windows, and would walk
+        # past both.
+        if not clean or clean != clean.strip():
             return ""
         p = Path(clean)
         if p.is_absolute():
@@ -229,6 +227,10 @@ class MantisState:
         else:
             clean = clean.removeprefix("./")
         if ".." in Path(clean).parts:
+            return ""
+        # On the repo-relative form: a symlink may resolve to such a name, and the
+        # directories above the repo are not part of it.
+        if any(part != part.strip() for part in clean.split("/")):
             return ""
         if os.sep != "\\" and "\\" in clean:
             return ""
@@ -1085,13 +1087,15 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
         else:
             if o:
                 refused_moves[o] = str(new)
+            elif n:
+                changed.setdefault(n, [])
             refused_names.extend(repr(x) for x, ok in ((old, o), (new, n)) if not ok)
 
     merged_deleted = list(
         dict.fromkeys(list(diff_moves.get("deleted") or []) + list(deleted or []))
     )
     removed = [r for r in (state.rel(d) for d in merged_deleted) if r]
-    refused_names.extend(repr(d) for d in merged_deleted if not state.rel(d))
+    refused_names.extend(repr(d) for d in merged_deleted if d and not state.rel(d))
 
     verdict = VERDICT_PASS
     reasons: List[str] = []

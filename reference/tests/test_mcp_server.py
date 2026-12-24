@@ -411,6 +411,21 @@ class TestGateVerdicts(unittest.TestCase):
         self.assertEqual(out["verdict"], "REVIEW", out["reasons"])
         self.assertEqual(out["findings"], [])
 
+    def test_a_rename_from_a_refused_name_still_gates_the_new_path(self):
+        self._write_finding("HIGH", filepath="app.py")
+        diffs = [{"renamed": {" old.py": "app.py"}}]
+        if os.sep != "\\":
+            diffs.append({"diff": "diff --git \"a/pkg\\\\old.py\" b/app.py\nsimilarity index 100%\n"
+                                  "rename from \"pkg\\\\old.py\"\nrename to app.py\n"})
+        for change in diffs:
+            out = mcp_server.check_change(self.state, **change)
+            self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+            self.assertTrue(any("old.py'" in r for r in out["reasons"]), out["reasons"])
+
+    def test_an_empty_deleted_entry_is_not_a_refused_name(self):
+        out = mcp_server.check_change(self.state, files=["util.py"], deleted=[""], include_coverage=False)
+        self.assertEqual(out["verdict"], "PASS", out["reasons"])
+
     def test_a_deletion_with_a_refused_name_is_a_review_that_names_the_file(self):
         self._write_finding("HIGH", filepath="app.py")
         out = mcp_server.check_change(self.state, files=["util.py"], deleted=[" app.py"])
@@ -532,6 +547,19 @@ class TestPathContainment(unittest.TestCase):
                      " //server/share/file.py", "   "):
             self.assertEqual(self.state.rel(name), "", repr(name))
         self.assertEqual(self.state.rel("app.py"), "app.py")
+
+    @unittest.skipIf(os.sep == "\\", "Windows drops edge whitespace from names")
+    def test_edge_whitespace_counts_inside_the_repo_only(self):
+        (self.repo / " odd.py").write_text("x = 1\n", encoding="utf-8")
+        (self.repo / "link.py").symlink_to(self.repo / " odd.py")
+        self.assertEqual(self.state.rel(str(self.repo / "link.py")), "")
+        from unittest import mock
+
+        repo = Path(self.tmp) / " spaced" / "repo"
+        repo.mkdir(parents=True)
+        (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+        with mock.patch.object(self.state, "repo", repo.resolve()):
+            self.assertEqual(self.state.rel(str(repo / "app.py")), "app.py")
 
     @unittest.skipIf(os.sep == "\\", "a backslash separates paths on Windows")
     def test_a_backslash_in_a_posix_name_is_refused(self):
