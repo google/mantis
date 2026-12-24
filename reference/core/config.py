@@ -808,6 +808,10 @@ def extract_retry_after(e: Exception) -> Optional[float]:
         resp = getattr(e, "response", None)
         if resp:
             headers = getattr(resp, "headers", None)
+    if not headers:
+        # For Gemini and Anthropic LiteLLM raises with an empty response and
+        # keeps the provider's headers here.
+        headers = getattr(e, "litellm_response_headers", None)
     if headers and isinstance(headers, (dict, Mapping)):
         for k, v in headers.items():
             if k.lower() == "retry-after":

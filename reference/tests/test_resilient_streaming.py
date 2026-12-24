@@ -386,6 +386,14 @@ class TestResilientStreaming(unittest.IsolatedAsyncioTestCase):
         self.assertIs(seen.get("stream"), False)
 
 
+class TestRetryAfterHeader(unittest.TestCase):
+    def test_retry_after_is_read_where_litellm_keeps_the_provider_headers(self):
+        exc = litellm.RateLimitError("429", llm_provider="anthropic", model="claude")
+        self.assertIsNone(config_module.extract_retry_after(exc))
+        exc.litellm_response_headers = httpx.Headers({"Retry-After": "45"})
+        self.assertEqual(config_module.extract_retry_after(exc), 45.0)
+
+
 class _SlowAsyncStream:
     """Async stream with configurable per-chunk delays and teardown tracking."""
 
