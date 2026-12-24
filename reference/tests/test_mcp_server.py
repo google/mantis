@@ -291,6 +291,27 @@ class TestGateVerdicts(unittest.TestCase):
         self.assertEqual(out["verdict"], "BLOCK")
         self.assertEqual(out["findings"][0]["relationship"], "direct")
 
+    def test_finding_from_a_scan_of_the_edited_file_keeps_its_lines(self):
+        """The scan already read the edited file, so its line numbers are the new ones:
+        moving them through the diff again puts the finding outside the change."""
+        from core.cost import record_coverage_files, scope_identities
+
+        old = "".join(f"A{i} = {i}\n" for i in range(1, 11))
+        added = ["def run(q):"] + [f"    v{i} = {i}" for i in range(16)] + ["    return eval(q)"]
+        (self.repo / "app.py").write_text(
+            "A1 = 1\n" + "\n".join(added) + "\n" + old.split("\n", 1)[1], encoding="utf-8")
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                f"@@ -1,4 +1,{4 + len(added)} @@\n A1 = 1\n"
+                + "".join(f"+{ln}\n" for ln in added) + " A2 = 2\n A3 = 3\n A4 = 4\n")
+        mcp_server.reindex(self.state)
+        self.assertEqual(record_coverage_files(
+            self.state.db_path, "run-t", str(self.repo),
+            scope_identities([str(self.repo / "app.py")])), 1)
+        self._write_finding("HIGH", line_numbers=[1 + len(added)])
+        out = mcp_server.check_change(self.state, diff=diff)
+        self.assertEqual(out["findings"][0]["relationship"], "direct", out["reasons"])
+        self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+
     def test_block_on_open_high_in_c_quoted_path(self):
         (self.repo / "caf\u00e9.py").write_text(APP_PY, encoding="utf-8")
         mcp_server.reindex(self.state)
