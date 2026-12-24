@@ -808,6 +808,10 @@ def extract_retry_after(e: Exception) -> Optional[float]:
         resp = getattr(e, "response", None)
         if resp:
             headers = getattr(resp, "headers", None)
+    if not headers:
+        # For Gemini and Anthropic LiteLLM raises with an empty response and
+        # keeps the provider's headers here.
+        headers = getattr(e, "litellm_response_headers", None)
     if headers and isinstance(headers, (dict, Mapping)):
         for k, v in headers.items():
             if k.lower() == "retry-after":
@@ -1332,6 +1336,287 @@ class MantisEmptyResponseError(RuntimeError):
 # findings and an hour of patience each would otherwise stall a run for a
 # day on a prompt the model will never fill.
 DEFAULT_EMPTY_TURN_MAX_ATTEMPTS = 6
+
+# How many consecutive identical non-transient MantisStreamInterruptedError
+# failures one request may draw before failing fast instead of burning the full
+# patience window on a deterministic server-side stream/tool-parser error.
+DEFAULT_REPEATED_STREAM_ERROR_MAX_ATTEMPTS = 3
+
+_TRANSIENT_STREAM_ERROR_TOKENS = frozenset({
+    "timeout",
+    "timed out",
+    "connection reset",
+    "connection closed",
+    "peer closed",
+    "server disconnected",
+    "incomplete chunked read",
+    "unexpected eof",
+    "sockettimeout",
+    "remotepathreset",
+    "broken pipe",
+    "rate limit",
+    "rate_limit",
+    "too many requests",
+    "overloaded",
+    "resource_exhausted",
+    "insufficient memory",
+    "internal server error",
+    "service unavailable",
+    "bad gateway",
+    "gateway timeout",
+})
+
+_TRANSIENT_STREAM_EXC_NAMES = frozenset({
+    "TransportError",
+    "ProtocolError",
+    "RemoteProtocolError",
+    "ReadError",
+    "ChunkedEncodingError",
+    "ClientPayloadError",
+    "IncompleteRead",
+})
+
+_STREAM_CHUNK_COUNT_RE = re.compile(r"\bafter \d+ chunk\(s\)")
+
+
+def _stream_interrupted_circuit_key(e: Exception) -> Optional[str]:
+    """Returns a normalized dedupe key for repeated non-transient mid-stream
+    failures (e.g. deterministic tool-parser crashes like `Incomplete ATEM tool
+    call`), or None for transient transport, timeout, rate-limit, 5xx, or memory
+    errors that should keep full retry patience."""
+    if not isinstance(e, MantisStreamInterruptedError):
+        return None
+    seen: set[int] = set()
+    queue: list[BaseException] = [e]
+    while queue:
+        curr = queue.pop(0)
+        if id(curr) in seen:
+            continue
+        seen.add(id(curr))
+        if isinstance(curr, (ConnectionError, OSError)):
+            return None
+        if any(cls.__name__ in _TRANSIENT_STREAM_EXC_NAMES for cls in type(curr).__mro__):
+            return None
+        if isinstance(curr, Exception):
+            if is_rate_limit_error(curr) or _is_timeout_error(curr):
+                return None
+            if _http_status_of(curr) in (408, 429, 500, 502, 503, 504, 529):
+                return None
+        for nxt in (
+            getattr(curr, "original_exception", None),
+            getattr(curr, "__cause__", None),
+            getattr(curr, "__context__", None),
+        ):
+            if isinstance(nxt, BaseException) and id(nxt) not in seen:
+                queue.append(nxt)
+    msg = str(e).strip()
+    if not msg:
+        return None
+    low = msg.lower()
+    if any(tok in low for tok in _TRANSIENT_STREAM_ERROR_TOKENS):
+        return None
+    return _STREAM_CHUNK_COUNT_RE.sub("after <N> chunk(s)", msg)
+
+_CHANGED_ONLY_TOOL_NAMES = frozenset({"record_regression_check", "list_prior_findings"})
+
+
+def _copy_with_updates(obj: Any, **updates: Any) -> Any:
+    import copy
+
+    if hasattr(obj, "model_copy"):
+        return obj.model_copy(update=updates)
+    cloned = copy.copy(obj)
+    for k, v in updates.items():
+        setattr(cloned, k, v)
+    return cloned
+
+
+def _strip_changed_only_tools_for_request(llm_request: Any) -> Any:
+    """Returns a shallow copy of `llm_request` with changed-mode-only tool
+    declarations omitted when the active RunContext is in a non-changed scan
+    mode. Leaves `tools_dict` and unset/changed scan modes untouched."""
+    try:
+        from core.context import current_run_context
+
+        rc = current_run_context.get()
+        scan_mode = str(getattr(rc, "scan_mode", "") or "").strip().lower() if rc is not None else ""
+        if not scan_mode or scan_mode == "changed":
+            return llm_request
+        cfg = getattr(llm_request, "config", None)
+        tools = getattr(cfg, "tools", None) if cfg is not None else None
+        if not tools:
+            return llm_request
+        changed = False
+        new_tools = []
+        for tool in tools:
+            decls = getattr(tool, "function_declarations", None)
+            if not decls:
+                new_tools.append(tool)
+                continue
+            filtered = [
+                d for d in decls
+                if str(getattr(d, "name", "") or "") not in _CHANGED_ONLY_TOOL_NAMES
+            ]
+            if len(filtered) != len(decls):
+                changed = True
+                if filtered:
+                    new_tools.append(_copy_with_updates(tool, function_declarations=filtered))
+            else:
+                new_tools.append(tool)
+        if not changed:
+            return llm_request
+        cfg_copy = _copy_with_updates(cfg, tools=(new_tools or None))
+        return _copy_with_updates(llm_request, config=cfg_copy)
+    except Exception:
+        return llm_request
+
+def _declared_tool_names(llm_request: Any) -> set[str]:
+    cfg = getattr(llm_request, "config", None)
+    tools = getattr(cfg, "tools", None) if cfg is not None else ()
+    names: set[str] = set()
+    for tool in tools or ():
+        for decl in getattr(tool, "function_declarations", None) or ():
+            name = getattr(decl, "name", None)
+            if isinstance(name, str) and name:
+                names.add(name)
+    return names
+
+
+def recover_plain_text_tool_calls(
+    text: str, allowed_tools: set[str]
+) -> list[tuple[str, dict[str, Any]]]:
+    """Parses raw, fenced, `<tool_call>`-wrapped, or NDJSON tool calls matching `allowed_tools`.
+
+    Rejects any response containing non-JSON prose outside the recognized wrapper
+    so quoted code/examples in analysis output are never executed as tool calls.
+    """
+    raw = str(text or "").strip()
+    if not raw or not allowed_tools:
+        return []
+    m_fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw, re.DOTALL | re.IGNORECASE)
+    if m_fence:
+        raw = m_fence.group(1).strip()
+    m_xml = re.fullmatch(r"<tool_call>\s*(.*?)\s*</tool_call>", raw, re.DOTALL | re.IGNORECASE)
+    if m_xml:
+        raw = m_xml.group(1).strip()
+    if not raw or raw[0] not in "{[":
+        return []
+
+    raw_items: list[Any] = []
+    decoder = json.JSONDecoder()
+    idx = 0
+    length = len(raw)
+    while idx < length:
+        while idx < length and raw[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        try:
+            obj, end = decoder.raw_decode(raw, idx)
+        except Exception:
+            return []
+        if isinstance(obj, list):
+            raw_items.extend(obj)
+        else:
+            raw_items.append(obj)
+        idx = end
+    if not raw_items:
+        return []
+
+    allowed_keys = {"name", "args", "arguments"}
+    recovered: list[tuple[str, dict[str, Any]]] = []
+    for item in raw_items:
+        if not isinstance(item, dict) or not set(item.keys()).issubset(allowed_keys):
+            return []
+        name = item.get("name")
+        if not isinstance(name, str) or name not in allowed_tools:
+            return []
+        if "args" in item:
+            raw_args = item["args"]
+        elif "arguments" in item:
+            raw_args = item["arguments"]
+        else:
+            return []
+        if isinstance(raw_args, str):
+            try:
+                raw_args = json.loads(raw_args)
+            except Exception:
+                return []
+        if not isinstance(raw_args, dict):
+            return []
+        recovered.append((name, raw_args))
+    return recovered
+
+
+def _apply_plaintext_tool_call_recovery(
+    response: Any,
+    llm_request: Any,
+    allowed_tools: Optional[frozenset[str]] = None,
+) -> Any:
+    """Converts final plain-text JSON tool calls into FunctionCall parts before
+    schema checks, stringified-arg coercion, and fallback sanitization."""
+    try:
+        if response is None or getattr(response, "partial", False):
+            return response
+        if getattr(response, "error_code", None):
+            return response
+        if _reason_code_name(getattr(response, "finish_reason", None)) == "SAFETY":
+            return response
+        content = getattr(response, "content", None)
+        parts = list(getattr(content, "parts", None) or [])
+        if not parts or any(getattr(p, "function_call", None) is not None for p in parts):
+            return response
+        declared = _declared_tool_names(llm_request)
+        if not declared:
+            return response
+        effective_allowed = (set(declared) & set(allowed_tools)) if allowed_tools is not None else set(declared)
+        if not effective_allowed:
+            return response
+        non_thought_texts = [
+            str(getattr(p, "text", None) or "")
+            for p in parts
+            if not getattr(p, "thought", False) and getattr(p, "text", None)
+        ]
+        if not non_thought_texts:
+            return response
+        recovered = recover_plain_text_tool_calls("".join(non_thought_texts), effective_allowed)
+        if not recovered:
+            return response
+
+        import uuid
+        from google.genai import types as genai_types
+
+        thought_parts = [p for p in parts if getattr(p, "thought", False)]
+        sig = next(
+            (
+                getattr(p, "thought_signature", None)
+                for p in reversed(parts)
+                if not getattr(p, "thought", False) and getattr(p, "thought_signature", None)
+            ),
+            None,
+        )
+        new_parts = list(thought_parts)
+        for i, (name, args) in enumerate(recovered):
+            fc = genai_types.FunctionCall(
+                id=f"recovered_{uuid.uuid4().hex[:12]}",
+                name=name,
+                args=args,
+            )
+            if i == 0 and sig:
+                new_parts.append(genai_types.Part(function_call=fc, thought_signature=sig))
+            else:
+                new_parts.append(genai_types.Part(function_call=fc))
+        content.parts = new_parts
+        print(
+            f"[tool_recovery] Recovered {len(recovered)} plain-text JSON tool call(s): "
+            f"{[n for n, _ in recovered]}",
+            file=sys.stderr,
+        )
+        return response
+    except Exception:
+        return response
+
+
 
 #: Appended to the request (a new user message; the prefix is untouched)
 #: from the second empty turn on: a model that has finished and omitted the
@@ -4757,14 +5042,32 @@ class ResilientLiteLlm(LiteLlm):
             or DEFAULT_EMPTY_TURN_MAX_ATTEMPTS
         )
 
+        max_repeated_stream_errs = int(
+            _parse_env_number(
+                ("MANTIS_LLM_REPEATED_STREAM_ERROR_MAX_ATTEMPTS",),
+                as_int=True,
+                default=DEFAULT_REPEATED_STREAM_ERROR_MAX_ATTEMPTS,
+                min_val=1,
+            )
+            or DEFAULT_REPEATED_STREAM_ERROR_MAX_ATTEMPTS
+        )
+
         start_time = time.time()
         attempt = 0
         empty_turns = 0
+        last_stream_err_key: Optional[str] = None
+        repeated_stream_err_count = 0
         auth_refreshed = False
         schema_error_retried = False
         invalid_json_retried = False
         current_stream = stream
-        active_request = llm_request
+        raw_allowed_tools = getattr(llm_request, "_mantis_allowed_tools", None)
+        node_allowed_tools = (
+            frozenset(str(t) for t in raw_allowed_tools if t)
+            if raw_allowed_tools is not None
+            else None
+        )
+        active_request = _strip_changed_only_tools_for_request(llm_request)
         stem_cache_meta = getattr(llm_request, "_mantis_stem_cache", None)
         while True:
             streamed_content = False  # per attempt: has this turn yielded an answer yet
@@ -4907,6 +5210,9 @@ class ResilientLiteLlm(LiteLlm):
                                 retry_req.contents = appended
                                 active_request = retry_req
                             break
+                        response = _apply_plaintext_tool_call_recovery(
+                            response, active_request, allowed_tools=node_allowed_tools
+                        )
                         if (
                             self._output_schema_override is not None
                             and schema_cls is not None
@@ -5173,6 +5479,25 @@ class ResilientLiteLlm(LiteLlm):
                     # The same bytes drew nothing twice; ask, once, whether
                     # the stage is done. Appended, never edited.
                     append_empty_turn_nudge(active_request)
+                stream_err_key = _stream_interrupted_circuit_key(e)
+                if stream_err_key is not None:
+                    if stream_err_key == last_stream_err_key:
+                        repeated_stream_err_count += 1
+                    else:
+                        last_stream_err_key = stream_err_key
+                        repeated_stream_err_count = 1
+                    if repeated_stream_err_count >= max_repeated_stream_errs:
+                        model_name = str(getattr(self, "model", getattr(llm_request, "model", "llm")))
+                        print(
+                            f"\n[LLM RETRY] '{model_name}' failed identically {repeated_stream_err_count} time(s) "
+                            f"mid-stream (cap {max_repeated_stream_errs}); stopping retries.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        raise
+                else:
+                    last_stream_err_key = None
+                    repeated_stream_err_count = 0
                 if not is_retryable_llm_error(e) or elapsed >= max_patience:
                     raise
 

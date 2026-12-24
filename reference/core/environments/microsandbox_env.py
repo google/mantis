@@ -27,6 +27,10 @@ from microsandbox import Sandbox as MsbSandbox, PullPolicy
 from microsandbox.types import Network
 
 from .base import BaseEnvironment, MAX_GUEST_FILE_BYTES, format_posix_exports
+from .microsandbox_images import (  # noqa: F401
+    clear_cached_microsandbox_image_cache,
+    find_cached_microsandbox_image,
+)
 from .static_env import PROTECTED_VCS_DIRS, PROTECTED_METADATA_FILES
 from core.truncation import truncate_with_marker
 
@@ -39,7 +43,6 @@ MAX_OUTPUT = 16000
 #: than any campaign and bounds what a missed close() can cost.
 MAX_GUEST_LIFETIME_SECONDS = 6 * 3600
 _MAX_FALLBACK_WRITE_BYTES = 65536
-
 
 _MSB_BLOCKED_RE = re.compile(
     r"(?:killed:\s*9|sigkill|\bsignal[:\s]+9\b|"
@@ -418,7 +421,9 @@ class MicrosandboxEnvironment(BaseEnvironment):
                         return f"exit=0\n{fb0.stdout}{fb0.stderr}"
                 return fb_out
             if res.exit_code != 0:
-                res_no_p1 = await self.execute(f"patch -i {PATCH_FILE_NAME} < /dev/null")
+                # -p0, not no -p at all: without it patch(1) looks for the basename
+                # and can change a file of the same name in another directory.
+                res_no_p1 = await self.execute(f"patch -p0 -i {PATCH_FILE_NAME} < /dev/null")
                 output_no_p1 = f"exit={res_no_p1.exit_code}\n{res_no_p1.stdout}{res_no_p1.stderr}"
                 if res_no_p1.exit_code == 127:
                     return unavailable_message(self.image, output_no_p1)

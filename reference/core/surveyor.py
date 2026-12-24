@@ -1592,14 +1592,17 @@ def _slice_for_target(astm: dict[str, Any], scan_target: str) -> Optional[dict[s
     if not isinstance(slices, list):
         return None
     target = str(scan_target).rstrip("/")
+    # The longest root wins: `src/api` also ends in the root of an `api` slice.
+    best, best_len = None, -1
     for entry in slices:
         if not isinstance(entry, dict):
             continue
         for root in entry.get("root_paths") or []:
             # The scan target is an absolute path; root_paths are repo-relative.
             if target == str(root).rstrip("/") or target.endswith("/" + str(root).rstrip("/")):
-                return entry
-    return None
+                if len(str(root).rstrip("/")) > best_len:
+                    best, best_len = entry, len(str(root).rstrip("/"))
+    return best
 
 
 def render_focus_directive(astm: dict[str, Any], scan_target: str) -> str:
