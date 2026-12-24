@@ -338,6 +338,34 @@ class TestParallelPrefixAndCalibrator(IsolatedAsyncioTestCase):
         self.assertEqual(len(captured_prompts), 1)
         self.assertNotIn("BILLING_SIBLING_ONLY_THREAT_LEAK", captured_prompts[0])
 
+    async def test_calibrator_sees_a_harness_confirmed_finding_as_reproduced(self) -> None:
+        """The findings table keeps no repro_status, so the stamped status must supply it."""
+        target = os.path.join(self.tmp, "app.py")
+        Path(target).write_text("x\n", encoding="utf-8")
+        write_findings(self.db, target, [{"title": "t", "description": "d", "severity": "CRITICAL",
+                                          "filepath": "app.py", "line_numbers": [1]}],
+                       run_id="r1", status="dynamic_confirmed", verified_evidence=True)
+        prompts: list[str] = []
+
+        class _Llm:
+            async def generate_content_async(self, llm_req, stream: bool = False):
+                prompts.append(llm_req.contents[0].parts[0].text)
+                raise RuntimeError("503 upstream unavailable")
+                yield
+
+        tok = current_run_context.set(RunContext(
+            run_id="r1", db_path=self.db, target_file=target, jail_dir=self.tmp))
+        try:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                await gl.create_calibrator_node("calibrator", _Llm(), "sys")._unwrapped_func(
+                    SimpleNamespace(state={}), "input")
+        finally:
+            current_run_context.reset(tok)
+        row = read_findings(self.db, run_id="r1")[0]
+        self.assertEqual(row["status"], "dynamic_confirmed")
+        self.assertIn("- Reproduction Status: reproduced\n", prompts[0])
+        self.assertEqual((row["mantis_risk_score"], row["priority"]), (8.5, "CRITICAL"))
+
     async def test_calibrator_ignores_reasoning_parts(self) -> None:
         """A draft score in the model's reasoning must not replace the score it answered with."""
         target = os.path.join(self.tmp, "app.py")
@@ -908,6 +936,37 @@ class TestDynamicSandboxesAndOperatorConfig(IsolatedAsyncioTestCase):
             self.assertEqual(listed[0], "sub/a/b/c/d/e/f/g/File000.java")
             self.assertTrue(all(not p.startswith("..") and "TRUNCATION" not in p for p in listed))
             self.assertTrue(any("-maxdepth 25" in c for c in seen_cmds), seen_cmds)
+
+    async def test_build_environment_microsandbox_uses_cached_image_when_unset(self) -> None:
+        from core.environments import build_environment
+        import core.environments.microsandbox_env as msb_env
+
+        msb_env.clear_cached_microsandbox_image_cache()
+        with (
+            mock.patch.object(msb_env.os, "access", return_value=True),
+            mock.patch.object(
+                msb_env,
+                "find_cached_microsandbox_image",
+                return_value="mirror.gcr.io/library/python:3.13-slim",
+            ),
+        ):
+            env_default = build_environment({"type": "microsandbox", "options": {}}, "")
+            self.assertEqual(env_default.image, "mirror.gcr.io/library/python:3.13-slim")
+
+            env_ws = build_environment({"type": "microsandbox", "options": {"image": "  "}}, "")
+            self.assertEqual(env_ws.image, "mirror.gcr.io/library/python:3.13-slim")
+
+            env_explicit = build_environment(
+                {"type": "microsandbox", "options": {"image": "explicit:1"}}, ""
+            )
+            self.assertEqual(env_explicit.image, "explicit:1")
+
+        with (
+            mock.patch.object(msb_env.os, "access", return_value=True),
+            mock.patch.object(msb_env, "find_cached_microsandbox_image", return_value=None),
+        ):
+            env_none = build_environment({"type": "microsandbox", "options": {}}, "")
+            self.assertEqual(env_none.image, "mantis-sandbox:latest")
 
     async def test_a_partial_sandbox_update_keeps_a_sandbox_kept_at_the_top_level_of_the_local_file(self) -> None:
         wf_path = os.path.join(self.tmp, "workflow.json")

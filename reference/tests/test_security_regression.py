@@ -5483,6 +5483,18 @@ class TestSliceBriefingReachesTheAgent(unittest.TestCase):
             "that half of a defect lives in one of them.",
         )
 
+    def test_a_target_gets_the_slice_with_the_longest_matching_root(self):
+        """`src/network` also ends in the root of a higher ranked `network` slice; its
+        campaign must still get its own archetype."""
+        from core.surveyor import _slice_for_target
+
+        astm = self._astm()
+        astm["slices"][0]["root_paths"] = ["network"]
+        astm["slices"][1]["root_paths"] = ["src/network"]
+        self.assertEqual(_slice_for_target(astm, "/repo/src/network")["id"], "slice_net")
+        self.assertEqual(_slice_for_target(astm, "/repo/network")["id"], "slice_ipc")
+        self.assertIsNone(_slice_for_target(astm, "/repo/other"))
+
     def test_briefing_carries_the_measured_signals(self):
         """Why this directory: the agent should see the evidence, not just a verdict."""
         from core.surveyor import render_slice_briefing
@@ -7753,6 +7765,43 @@ class TestARunDescribesItsOwnShape(unittest.TestCase):
         self.assertNotIn("All 3 findings share one weakness class", text)
         self.assertIn("The 2 finding(s) that carry a CWE share one weakness class; 1 carry none", text)
 
+    def test_stored_findings_with_an_unknown_cwe_share_no_weakness_class(self):
+        """The database stores "CWE-UNKNOWN" for a finding with no CWE, so the rows are
+        read back from it here: no grouping, no lead and no shared class on that."""
+        from core.correlator import correlate, generate_hypotheses
+        from core.database import init_db, read_findings, write_findings
+        from core.diversity import measure, render_metrics
+        from core.memory import recall
+
+        def stored(tmp, cwe):
+            db = os.path.join(tmp, f"k{cwe}.db")
+            init_db(db)
+            for i, (path, title) in enumerate((("svc/a/x.py", "Wrong rounding in totals"),
+                                               ("svc/b/y.py", "Stale banner shown"),
+                                               ("svc/c/z.py", "Unclosed handle in reader"))):
+                write_findings(db, path, [{
+                    "title": title, "severity": "LOW", "status": "confirmed", "cwe": cwe,
+                    "description": "x", "line_numbers": [i + 1], "filepath": path}], run_id="r1")
+            rows = read_findings(db)
+            self.assertEqual(len(rows), 3)
+            return (
+                rows,
+                [g["key"] for g in correlate(rows).get("groups", []) if g["kind"] == "shared_weakness"],
+                [h["subject"] for h in generate_hypotheses(recall(db), "svc/d/new.py")
+                 if h["kind"] == "weakness_recurrence"],
+                " ".join(render_metrics(measure(rows, ["svc/a", "svc/b", "svc/c"]))),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, shared, leads, text = stored(tmp, "")
+            self.assertEqual({r["cwe"] for r in rows}, {"CWE-UNKNOWN"})
+            self.assertEqual((shared, leads), ([], []))
+            self.assertIn("None of the 3 findings carries a CWE", text)
+            # A real shared class is still reported everywhere.
+            _, shared, leads, text = stored(tmp, "CWE-682")
+            self.assertEqual((shared, leads), (["CWE-682"], ["CWE-682"]))
+            self.assertIn("All 3 findings share one weakness class", text)
+
     def test_a_single_real_defect_is_not_called_a_failure(self):
         """The deliberate non-threshold. A repository with one real defect SHOULD
         produce one finding in one area, and a metric that called that failure would
@@ -7811,6 +7860,9 @@ class TestARunDescribesItsOwnShape(unittest.TestCase):
         )
         by_dir = measure([self._f(p) for p in files], ["svc/auth", "svc/api", "lib"])
         self.assertEqual(by_dir["silent_targets"], 2)
+        # The pipeline records absolute targets; finding paths are relative to its root.
+        by_abs_dir = measure([self._f(p) for p in files], ["/repo/svc/auth", "/repo/lib", "/repo"], "/repo")
+        self.assertEqual(by_abs_dir["silent_targets"], 1)
 
     def test_metrics_never_modify_a_finding(self):
         import copy

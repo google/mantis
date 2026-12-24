@@ -57,30 +57,13 @@ from core.config import (
 # the version- and digest-pinned FROM image in sandbox/Dockerfile so Dependabot
 # patch bumps stay automatically in sync across Dockerfile, configure.py, and
 # install.sh (mirror.gcr.io first because some networks block Docker Hub).
-_PINNED_SANDBOX_BASE_RE = re.compile(
-    r"^FROM\s+(python:[0-9][A-Za-z0-9_.-]+@sha256:[0-9a-f]{64})\s*$",
-    re.MULTILINE,
+from core.environments.microsandbox_images import (
+    MICROSANDBOX_DEFAULT_IMAGE,
+    MICROSANDBOX_FALLBACK_IMAGES,
+    _PINNED_SANDBOX_BASE_RE,
+    _load_microsandbox_fallback_images,
+    find_cached_microsandbox_image,
 )
-
-
-def _load_microsandbox_fallback_images() -> Tuple[str, ...]:
-    dockerfile = Path(__file__).resolve().parent.parent / "sandbox" / "Dockerfile"
-    try:
-        text = dockerfile.read_text(encoding="utf-8")
-    except OSError:
-        return ()
-    m = _PINNED_SANDBOX_BASE_RE.search(text)
-    if not m:
-        return ()
-    base_ref = m.group(1)
-    return (
-        f"mirror.gcr.io/library/{base_ref}",
-        f"docker.io/library/{base_ref}",
-    )
-
-
-MICROSANDBOX_DEFAULT_IMAGE = "mantis-sandbox:latest"
-MICROSANDBOX_FALLBACK_IMAGES = _load_microsandbox_fallback_images()
 
 
 def get_local_workflow_path(base_workflow_path: str) -> str:
@@ -287,49 +270,6 @@ def verify_microsandbox_isolation_primitives() -> Tuple[bool, str]:
         return False, f"microsandbox isolation check failed: {e}"
 
     return True, "Microsandbox Network.none() egress/ingress DENY policy verified."
-
-
-def find_cached_microsandbox_image(preferred: str = "") -> Optional[str]:
-    """Returns the first locally cached guest image usable by the microsandbox tier.
-
-    The runtime boots with PullPolicy.NEVER, so an image missing from the local
-    cache means every reproducer campaign fails at first execute. Checks the
-    operator's configured image first, then the install.sh-built image, then
-    the pinned fallback base images. Returns None when nothing is cached.
-    """
-    candidates = []
-    if preferred:
-        candidates.append(preferred)
-    candidates.append(MICROSANDBOX_DEFAULT_IMAGE)
-    candidates.extend(MICROSANDBOX_FALLBACK_IMAGES)
-
-    async def _probe() -> Optional[str]:
-        from microsandbox import Image, ImageNotFoundError
-
-        for cand in candidates:
-            try:
-                await Image.get(cand)
-                return cand
-            except ImageNotFoundError:
-                continue
-            except Exception:
-                # Cache DB unavailable (locked/permissions): treat as no image
-                # rather than crashing configuration.
-                return None
-        return None
-
-    try:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop and loop.is_running():
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                return executor.submit(asyncio.run, _probe()).result()
-        return asyncio.run(_probe())
-    except Exception:
-        return None
 
 
 def _adc_credentials_candidates() -> List[str]:
@@ -1688,11 +1628,14 @@ def run_interactive_wizard(workflow_path: str) -> dict:
     try:
         choice = input(f"\nSelect sandbox [1-4] (default: {def_idx} -> {def_sb}): ").strip()
         idx = int(choice) if choice else def_idx
-        selected_sb = sb_choices[idx - 1][0]
+        selected_sb = sb_choices[idx - 1][0] if choice else def_sb
     except Exception:
         selected_sb = def_sb
 
+    # The same sandbox keeps its options; another one starts without them.
     sb_options: dict[str, Any] = {}
+    if selected_sb == cfg.get("sandbox", {}).get("type"):
+        sb_options = dict(cfg.get("sandbox", {}).get("options") or {})
     if selected_sb == "gce":
         cur_proj = cfg.get("sandbox", {}).get("options", {}).get("project")
         def_proj = cur_proj if (cur_proj and not is_placeholder(cur_proj)) else (caps.get("gcp_project") or "my-gcp-project")
@@ -1736,7 +1679,7 @@ def run_interactive_wizard(workflow_path: str) -> dict:
     try:
         m_choice = input(f"\nSelect model [1-{len(model_choices)}] (default: {def_m_idx} -> {def_model}): ").strip()
         m_idx = int(m_choice) if m_choice else def_m_idx
-        selected_model = model_choices[m_idx - 1][0]
+        selected_model = model_choices[m_idx - 1][0] if m_choice else def_model
     except Exception:
         selected_model = def_model
 

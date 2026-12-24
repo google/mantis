@@ -941,9 +941,12 @@ def _citation_text(host_path: str) -> Optional[str]:
         if st.st_size > MAX_CITATION_CHECK_BYTES or st.st_nlink > 1:
             return None
         with open(host_path, "rb") as fh:
-            return fh.read().decode("utf-8", errors="replace")
+            data = fh.read()
     except OSError:
         return None
+    # Decoded as read_file does, or every symbol in a UTF-16 file is "absent".
+    enc = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+    return data.decode(enc, errors="replace")
 
 
 def _check_finding_citations(
@@ -1902,20 +1905,33 @@ def _bounded_listing(entries: list, directory: str = "") -> str:
     logger.warning(
         "list_files truncated: returning %d of %d entries under '%s'.", cap, total, scope,
     )
+    clean_scope = directory.replace("\\", "/").strip("./").strip("/")
+    prefix = f"{clean_scope}/" if clean_scope else ""
+    children: set[str] = set()
+    for raw_e in entries:
+        e_norm = str(raw_e).replace("\\", "/").lstrip("/")
+        rel = e_norm[len(prefix):] if (prefix and e_norm.startswith(prefix)) else e_norm
+        if not rel:
+            continue
+        head = (rel.split("/", 1)[0] + "/") if "/" in rel else rel
+        children.add(f"{prefix}{head}")
+    top_level_entries = sorted(children)[:200]
     # The structured fields are the contract callers branch on; the hint is
     # the same cut announced in the harness's one marker shape, so a reader
     # that only sees prose still recognises it.
     return json.dumps(
         {
             "entries": entries[:cap],
+            "top_level_entries": top_level_entries,
             "shown": cap,
             "total": total,
             "truncated": True,
             "hint": truncation_marker(
                 f"listing under '{scope}'", cap, total, unit="entries",
                 advice=(
-                    "this target is too large to enumerate in one call; call "
-                    "list_files again with a narrower 'directory' to walk a "
+                    "this target is too large to enumerate in one call; inspect "
+                    "top_level_entries for directories omitted past the slice, "
+                    "call list_files again with a narrower 'directory' to walk a "
                     "specific subtree, or read_file on paths you already know. "
                     "Do not assume the shown entries are exhaustive."
                 ),
@@ -2181,7 +2197,19 @@ def record_plan(plan: AuditPlanInput) -> str:
     if ctx is None:
         return "Error: No active execution context."
     try:
-        plan_obj = ReviewPlan.model_validate(plan) if isinstance(plan, dict) else ReviewPlan.model_validate(plan.model_dump(exclude_unset=True)) if not isinstance(plan, ReviewPlan) else plan
+        if isinstance(plan, str):
+            try:
+                plan_obj = ReviewPlan.model_validate_json(plan)
+            except Exception as exc:
+                return f"ERROR SAVING PLAN: plan must be a JSON object matching ReviewPlan ({exc})"
+        elif isinstance(plan, dict):
+            plan_obj = ReviewPlan.model_validate(plan)
+        elif isinstance(plan, ReviewPlan):
+            plan_obj = plan
+        elif hasattr(plan, "model_dump"):
+            plan_obj = ReviewPlan.model_validate(plan.model_dump(exclude_unset=True))
+        else:
+            plan_obj = ReviewPlan.model_validate(plan)
         content_json = plan_obj.model_dump_json(indent=2)
         _persist_artifact(ctx, "plan", "workspace/.structured/plan.json", content_json)
         return f"SUCCESS: Recorded review plan with {len(plan_obj.investigations)} targeted investigation(s)."
@@ -2442,10 +2470,16 @@ def dedupe_findings(
         if primary_id is not None:
             pid_int = int(primary_id)
             primary_matches = [r for r in scoped_rows if int(r[0]) == pid_int]
-            if not primary_matches or str(primary_matches[0][2] or "").strip().lower() in CLOSED_STATUSES:
+            if not primary_matches:
                 return (
                     f"ERROR DEDUPLICATING FINDINGS: primary_id {primary_id} does not refer to "
                     "an active in-scope finding."
+                )
+            p_status = str(primary_matches[0][2] or "").strip().lower()
+            if p_status in CLOSED_STATUSES:
+                return (
+                    f"ERROR DEDUPLICATING FINDINGS: primary_id {primary_id} is already closed "
+                    f"(status='{p_status}') and cannot be used as a primary finding."
                 )
             resolved_primary_id = pid_int
         else:

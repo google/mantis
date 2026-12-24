@@ -465,6 +465,13 @@ class CitationOracleTest(unittest.TestCase):
                                          "code_paths": [f"{fp}:wrongpw"]}])
                 self.assertEqual(probs, [], probs)
 
+    def test_symbols_in_a_utf16_file_are_found(self):
+        (self.jail / "Login.cs").write_bytes("class Login {\r\n  void Auth() {}\r\n}\r\n".encode("utf-16"))
+        self.assertEqual(self._problems([{"title": "t", "filepath": "Login.cs", "line_numbers": [2],
+                                          "code_paths": ["Login.cs:2:Auth"]}]), [])
+        self.assertEqual(len(self._problems([{"title": "t", "filepath": "Login.cs", "line_numbers": [2],
+                                              "code_paths": ["Login.cs:2:Absent"]}])), 1)
+
     def test_ordinary_citations_are_still_verified(self):
         probs = self._problems([{"title": "t", "filepath": "app.py", "line_numbers": [50],
                                  "code_paths": ["app.py:nosuchsymbol"]}])

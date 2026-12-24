@@ -49,6 +49,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 _REF_ROOT = str(Path(__file__).resolve().parent.parent)
@@ -724,6 +725,29 @@ class TestMainCampaignGroupHelpers(unittest.TestCase):
         self.assertIsNone(out[1]["chain"],
                           "An absent chain must normalize to None, not "
                           "vanish from the shape.")
+
+    def test_a_replan_keeps_the_chain_record_of_a_group_it_kept(self):
+        """The planner returns groups without a chain_id: a kept group must get its
+        record back whether or not the replan restated the chain."""
+        from main import _keep_chain_records, _normalize_campaign_groups, _open_chains_for_groups
+
+        chain = {"description": "a reaches b", "links": []}
+        old = _normalize_campaign_groups([{"targets": ["a.py", "b.py"], "chain": chain}, {"targets": ["c.py"]}])
+        old[0]["chain_id"] = "cid-1"
+        new = _normalize_campaign_groups([
+            {"targets": ["a.py", "b.py"], "chain": {"description": "restated"}},
+            {"targets": ["c.py"]},
+            {"targets": ["d.py"]},
+        ])
+        _keep_chain_records(old, new)
+        self.assertEqual((new[0]["chain_id"], new[0]["chain"]), ("cid-1", chain))
+        self.assertTrue(all("chain_id" not in g for g in new[1:]))
+        omitted = _normalize_campaign_groups([{"targets": ["a.py", "b.py"]}])
+        _keep_chain_records(old, omitted)
+        self.assertEqual(omitted[0]["chain_id"], "cid-1")
+        with mock.patch("core.chains.open_chains") as opened:
+            _open_chains_for_groups("unused.db", "r", new)
+        opened.assert_not_called()
 
     # ----------------------------------------------- _campaign_finding_counts
 
