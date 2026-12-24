@@ -1474,6 +1474,53 @@ class TestReplanSpendReachesTheRun(unittest.TestCase):
         self.assertTrue(seen["replan"] and all(e == ("vendor",) for e in seen["replan"]), seen)
 
 
+class TestLaterPassOutcomeIsReported(unittest.TestCase):
+    def _run(self, repo, db, campaign, **kwargs):
+        import asyncio
+        import contextlib
+        import io
+
+        import main as mantis_main
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "dummy", "MANTIS_LLM_STREAM": "0"}, clear=True), \
+             patch.object(mantis_main, "execute_sub_task", side_effect=campaign), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = asyncio.run(mantis_main.pipeline(
+                scan_target=str(repo), db_override=db, model_override="openai/gpt-5",
+                api_base_override="http://127.0.0.1:9", sandbox_override="static-only",
+                auto_configure=False, load_local=False, assume_yes=True, no_memory=True, **kwargs))
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_a_pause_in_the_second_pass_is_not_hidden_by_the_first(self):
+        import main as mantis_main
+        from core.budget import BudgetExceededError
+        from core.database import init_db
+
+        tmp = tempfile.TemporaryDirectory(prefix="mantis_test_pause_")
+        self.addCleanup(tmp.cleanup)
+        repo = Path(os.path.realpath(tmp.name)) / "repo"
+        (repo / "svc").mkdir(parents=True)
+        (repo / "svc" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        db = str(repo.parent / "knowledge.db")
+        init_db(db)
+        ran = []
+
+        async def _campaign(*_args, **kwargs):
+            ran.append(1)
+            if len(ran) == 2:
+                raise BudgetExceededError("token_budget", 2, 1, "r", "spent")
+            kwargs["budget_controller"].audit_code_reads += 1
+            return False
+
+        self.addCleanup(mantis_main._SPEND_REPORT.clear)
+        mantis_main._SPEND_REPORT.clear()
+        _rc, out, err = self._run(repo, db, _campaign, scan_mode_override="whole", passes=2)
+        campaigns = mantis_main._SPEND_REPORT["campaigns"]
+        self.assertEqual([c["status"] for c in campaigns.values()], ["done", "paused"], out + err)
+        self.assertIn("examined 1 of 2 whole target(s) (50.0%); 1 never opened", out)
+
+
 class TestSteeringTrustSplit(unittest.IsolatedAsyncioTestCase):
     """Operator steering: focus is TRUSTED instruction (unfenced, control-stripped,
     capped 2000); seed is UNTRUSTED evidence (capped 8000, CP-4 fenced at render);
