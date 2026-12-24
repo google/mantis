@@ -168,6 +168,23 @@ class SandboxGateInvariantsTest(IsolatedAsyncioTestCase):
         finally:
             current_run_context.reset(tok)
 
+    async def test_a_sanitizer_crash_after_a_missing_file_warning_is_evidence_for_its_own_sink_only(self):
+        warning = "warning: /etc/app.conf: No such file or directory\n"
+        crash = ("==42==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\n"
+                 "    #0 0x4005d4 in parse_header /w/a.c:7\n")
+
+        async def exec_crash(cmd, timeout, env_vars, files):
+            return ExecutionResult(stdout="", stderr=warning + crash, exit_code=1, timed_out=False)
+
+        for sink, want in (("parse_header", True), ("other_fn", False)):
+            ctx = RunContext(jail_dir="/tmp", db_path="", active_node="reproducer", sandbox=_StubDynamicEnv(exec_crash))
+            tok = current_run_context.set(ctx)
+            try:
+                res = await run_sandbox_with_evidence("./poc", finding_id=1, sink_symbol=sink)
+            finally:
+                current_run_context.reset(tok)
+            self.assertEqual((res["evidence_present"], res["ran"]), (want, want), res)
+
     async def test_echoed_sentinel_in_patcher_stderr_does_not_fail_valid_patch(self):
         with tempfile.TemporaryDirectory() as td:
             db_p = str(Path(td) / "k.db")
@@ -1541,18 +1558,6 @@ class PocRanExitZeroTest(unittest.TestCase):
         blocked = "blocked: open /srv/files/../../etc/passwd: No such file or directory\n"
         self.assertTrue(poc_ran(blocked, 0))
         self.assertFalse(poc_ran(blocked, 1), "the same text with a failing exit is still a startup failure")
-
-    def test_a_sanitizer_crash_after_a_missing_file_warning_did_run(self):
-        from tools.sandbox_tools import check_reached_sink_evidence, poc_ran
-
-        warning = "warning: /etc/app.conf: No such file or directory\n"
-        crash = ("==42==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\n"
-                 "    #0 0x4005d4 in parse_header /w/a.c:7\n")
-        self.assertTrue(poc_ran(warning + crash, 1))
-        present, why = check_reached_sink_evidence(warning + crash, 1, sink_symbol="parse_header")
-        self.assertTrue(present, why)
-        self.assertFalse(check_reached_sink_evidence(warning + crash, 1, sink_symbol="other_fn")[0])
-        self.assertFalse(poc_ran(warning, 1))
 
 
 class PocTracebackIsNotACrashTest(unittest.TestCase):
