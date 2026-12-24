@@ -941,9 +941,12 @@ def _citation_text(host_path: str) -> Optional[str]:
         if st.st_size > MAX_CITATION_CHECK_BYTES or st.st_nlink > 1:
             return None
         with open(host_path, "rb") as fh:
-            return fh.read().decode("utf-8", errors="replace")
+            data = fh.read()
     except OSError:
         return None
+    # Decoded as read_file does, or every symbol in a UTF-16 file is "absent".
+    enc = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+    return data.decode(enc, errors="replace")
 
 
 def _check_finding_citations(
