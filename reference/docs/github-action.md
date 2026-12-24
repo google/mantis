@@ -647,7 +647,8 @@ One exception: when the credentials are rejected after at least one file was
 scanned, and the findings are a `BLOCK` or fail the job under `fail-on`, the
 verdict is reported and the job follows the two policies as usual. The rejected
 file and the files after it are listed as unaudited, and no knowledge is
-exported.
+exported. Under `fail-closed`, a `BLOCK` that `fail-on` does not fail the job on
+still exits 3, because the outage left the scan incomplete.
 
 Annotations: direct findings are warnings (errors when `fail-on` would fail the
 job on them); same-file and caller-radius findings are notices; unscanned files

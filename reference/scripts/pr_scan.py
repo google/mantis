@@ -1864,6 +1864,10 @@ def render_annotations(report: Dict[str, Any]) -> List[str]:
                 "warning", f"Mantis scan of {r['file']} {r['status'].replace('_', ' ')}; "
                            f"see the scan log in the step summary.",
                 title="Mantis: unscanned"))
+        elif r.get("status") in (SCAN_AUTH_REJECTED, SCAN_AUTH_NOT_REACHED):
+            buckets["warning"].append(annotation(
+                "warning", f"Mantis did not scan {r['file']}: the model provider rejected the credentials.",
+                title="Mantis: unscanned"))
         elif r.get("status") == SCAN_REFUSED:
             buckets["warning"].append(annotation(
                 "warning", f"Mantis refused to scan {r['file']} (binary NUL byte in source file, "
@@ -2468,10 +2472,6 @@ def _main_body(
         if any(r["status"] == SCAN_DONE for r in launched_results):
             # The knowledge refresh is skipped during an outage (below), so the
             # report built here is the final one.
-            if args.export_knowledge:
-                knowledge["error"] = ((knowledge.get("error") or "") +
-                                      " Refresh skipped: the provider rejected the credentials, so the "
-                                      "scan is incomplete and nothing was exported.").strip()
             auth_report = build_report(
                 state, diff, changed, results, skipped, log_path,
                 args.fail_on, max_tokens=run_budget, daily=daily,
@@ -2480,6 +2480,15 @@ def _main_body(
                 post_diff_min_id=post_diff_min_id)
             fv = auth_report.get("findings_verdict")
             keep = fv == VERDICT_BLOCK or exit_code_for(fv, args.fail_on) != EXIT_OK
+            if args.fail_closed and exit_code_for(fv, args.fail_on) == EXIT_OK:
+                # The findings do not fail the job, the outage does: exit 3, as when
+                # nothing was scanned. The refresh workflow lets exit 1 pass.
+                auth_report["exit_code"] = EXIT_INFRA
+            if args.export_knowledge:
+                # After the report: the base's knowledge was read, this is no gap in it.
+                knowledge["error"] = ((knowledge.get("error") or "") +
+                                      " Refresh skipped: the provider rejected the credentials, so the "
+                                      "scan is incomplete and nothing was exported.").strip()
         if not keep:
             return _not_run(
                 args.summary,

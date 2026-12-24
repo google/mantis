@@ -1775,6 +1775,20 @@ class TestKnowledgeRefresh(KnowledgeCase):
         self.assertEqual(rep["knowledge"].get("archived") or [], [], rep["knowledge"])
         self.assertIn("Refresh skipped", rep["knowledge"]["error"])
         self.assertFalse((out_dir / "findings.jsonl").exists(), "nothing is exported during an outage")
+        self.assertFalse([r for r in rep["reasons"] if "could not be read" in r], rep["reasons"])
+        self.assertRegex(out, r"::warning [^\n]*did not scan [^\n]*rejected the credentials")
+
+        # The outage itself fails the job under fail-closed when fail-on does not.
+        for extra, want in (
+            (("--fail-closed",), pr_scan.EXIT_INFRA),
+            (("--fail-closed", "--fail-on", "block"), pr_scan.EXIT_FAILED_GATE),
+            ((), pr_scan.EXIT_OK),
+        ):
+            launched.clear()
+            rc, out, _ = self.refresh(*extra, scan=scan)
+            rep = self.report()
+            self.assertEqual((rc, rep["exit_code"], rep["findings_verdict"]), (want, want, "BLOCK"), extra)
+            self.assertFalse((out_dir / "findings.jsonl").exists(), extra)
 
     def test_refound_lineage_stays_open(self):
         refound = {"title": "Known issue in helper", "severity": "HIGH", "status": "confirmed",
