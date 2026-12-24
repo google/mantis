@@ -994,6 +994,11 @@ class StemReadDotDirectoryTest(unittest.TestCase):
                        os.path.join(os.path.dirname(root), "x.py")):
                 self.assertFalse(_is_in_scope_code_read(ctx, "read_file", {"filepath": fp}), fp)
                 self.assertFalse(_is_in_scope_stem_code_read(ctx, "read_file", {"filepath": fp}), fp)
+            whole = RunContext(jail_dir=root, db_path="", target_file=root, scan_mode="whole")
+            for c, fp in ((ctx, "/tmp/a\x00b"), (whole, "/tmp/a\x00b"), (whole, "/tmp/a\ud800b"),
+                          (whole, os.path.join(root, "workspace", "n.py"))):
+                self.assertFalse(_is_in_scope_code_read(c, "read_file", {"filepath": fp}), repr(fp))
+                self.assertFalse(_is_in_scope_stem_code_read(c, "read_file", {"filepath": fp}), repr(fp))
 
 
 class WorkspaceReadFallbackScopeTest(unittest.IsolatedAsyncioTestCase):

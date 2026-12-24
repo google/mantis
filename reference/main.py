@@ -811,7 +811,10 @@ def _is_in_scope_code_read(
     clean_fp = raw_fp.replace("\\", "/")
     # read_file also takes the absolute host path, the spelling the seed prompt names.
     if ctx is not None and ctx.jail_dir and os.path.isabs(clean_fp):
-        rel = os.path.relpath(os.path.realpath(clean_fp), os.path.realpath(ctx.jail_dir)).replace(os.sep, "/")
+        try:
+            rel = os.path.relpath(os.path.realpath(clean_fp), os.path.realpath(ctx.jail_dir)).replace(os.sep, "/")
+        except (OSError, ValueError):
+            return False  # a NUL byte or a lone surrogate: no file has this name
         if rel != ".." and not rel.startswith("../"):
             clean_fp = rel
     while clean_fp.startswith("./") or clean_fp.startswith("/"):
