@@ -283,6 +283,10 @@ def correlate(
 
         idx = _load_structural_index(db_path)
 
+        # A stored finding with no known CWE carries "CWE-UNKNOWN", which is no class
+        # at all; normalize_cwe reads it as None.
+        from core.database import normalize_cwe
+
         by_symbol: Dict[str, List[str]] = {}
         by_grounded: Dict[str, List[str]] = {}
         by_file: Dict[str, List[str]] = {}
@@ -302,7 +306,7 @@ def correlate(
             if path:
                 by_file.setdefault(path, []).append(key)
 
-            cwe = str(row.get("cwe") or "").strip()
+            cwe = normalize_cwe(row.get("cwe"))
             if cwe:
                 by_cwe.setdefault(cwe, []).append((key, path))
 
@@ -515,6 +519,10 @@ def generate_hypotheses(
 
         idx = _load_structural_index(db_path)
 
+        # A stored finding with no known CWE carries "CWE-UNKNOWN", which is no class
+        # at all; normalize_cwe reads it as None.
+        from core.database import normalize_cwe
+
         symbols: Dict[str, Dict[str, Any]] = {}
         weaknesses: Dict[str, Dict[str, Any]] = {}
 
@@ -540,7 +548,7 @@ def generate_hypotheses(
                 if not slot["cwe"] and item.get("cwe"):
                     slot["cwe"] = str(item.get("cwe"))
 
-            cwe = str(item.get("cwe") or "").strip()
+            cwe = normalize_cwe(item.get("cwe"))
             if cwe:
                 slot = weaknesses.setdefault(
                     cwe, {"kind": "weakness_recurrence", "subject": cwe, "sources": []}

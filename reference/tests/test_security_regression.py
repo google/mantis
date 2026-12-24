@@ -7753,6 +7753,43 @@ class TestARunDescribesItsOwnShape(unittest.TestCase):
         self.assertNotIn("All 3 findings share one weakness class", text)
         self.assertIn("The 2 finding(s) that carry a CWE share one weakness class; 1 carry none", text)
 
+    def test_stored_findings_with_an_unknown_cwe_share_no_weakness_class(self):
+        """The database stores "CWE-UNKNOWN" for a finding with no CWE, so the rows are
+        read back from it here: no grouping, no lead and no shared class on that."""
+        from core.correlator import correlate, generate_hypotheses
+        from core.database import init_db, read_findings, write_findings
+        from core.diversity import measure, render_metrics
+        from core.memory import recall
+
+        def stored(tmp, cwe):
+            db = os.path.join(tmp, f"k{cwe}.db")
+            init_db(db)
+            for i, (path, title) in enumerate((("svc/a/x.py", "Wrong rounding in totals"),
+                                               ("svc/b/y.py", "Stale banner shown"),
+                                               ("svc/c/z.py", "Unclosed handle in reader"))):
+                write_findings(db, path, [{
+                    "title": title, "severity": "LOW", "status": "confirmed", "cwe": cwe,
+                    "description": "x", "line_numbers": [i + 1], "filepath": path}], run_id="r1")
+            rows = read_findings(db)
+            self.assertEqual(len(rows), 3)
+            return (
+                rows,
+                [g["key"] for g in correlate(rows).get("groups", []) if g["kind"] == "shared_weakness"],
+                [h["subject"] for h in generate_hypotheses(recall(db), "svc/d/new.py")
+                 if h["kind"] == "weakness_recurrence"],
+                " ".join(render_metrics(measure(rows, ["svc/a", "svc/b", "svc/c"]))),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, shared, leads, text = stored(tmp, "")
+            self.assertEqual({r["cwe"] for r in rows}, {"CWE-UNKNOWN"})
+            self.assertEqual((shared, leads), ([], []))
+            self.assertIn("None of the 3 findings carries a CWE", text)
+            # A real shared class is still reported everywhere.
+            _, shared, leads, text = stored(tmp, "CWE-682")
+            self.assertEqual((shared, leads), (["CWE-682"], ["CWE-682"]))
+            self.assertIn("All 3 findings share one weakness class", text)
+
     def test_a_single_real_defect_is_not_called_a_failure(self):
         """The deliberate non-threshold. A repository with one real defect SHOULD
         produce one finding in one area, and a metric that called that failure would
