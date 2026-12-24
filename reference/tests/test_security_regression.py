@@ -7848,6 +7848,9 @@ class TestARunDescribesItsOwnShape(unittest.TestCase):
         )
         by_dir = measure([self._f(p) for p in files], ["svc/auth", "svc/api", "lib"])
         self.assertEqual(by_dir["silent_targets"], 2)
+        # The pipeline records absolute targets; finding paths are relative to its root.
+        by_abs_dir = measure([self._f(p) for p in files], ["/repo/svc/auth", "/repo/lib", "/repo"], "/repo")
+        self.assertEqual(by_abs_dir["silent_targets"], 1)
 
     def test_metrics_never_modify_a_finding(self):
         import copy

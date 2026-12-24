@@ -6801,7 +6801,7 @@ async def pipeline(
     try:
         from core.diversity import measure, render_metrics
 
-        for line in render_metrics(measure(findings, examined_areas)):
+        for line in render_metrics(measure(findings, examined_areas, _run_target_anchor)):
             # Counts and ratios only, no repository bytes -> print, not cprint.
             print(f"    {line}")
     except Exception as exc:

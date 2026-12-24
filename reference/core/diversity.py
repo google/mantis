@@ -55,6 +55,7 @@ something is reported -- it is strictly an observation about the set as a whole.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -110,6 +111,8 @@ def _produced_something(examined_item: str, finding_paths: List[str]) -> bool:
     item = str(examined_item or "").replace("\\", "/").strip().rstrip("/")
     if not item:
         return False
+    if item == ".":  # the scan root itself
+        return bool(finding_paths)
     prefix = item + "/"
     for path in finding_paths:
         if path == item or path.startswith(prefix) or item.endswith("/" + path):
@@ -120,12 +123,14 @@ def _produced_something(examined_item: str, finding_paths: List[str]) -> bool:
 def measure(
     findings: List[Dict[str, Any]],
     examined_areas: Optional[List[str]] = None,
+    scan_root: str = "",
 ) -> Dict[str, Any]:
     """Describes the shape of what this run produced.
 
     `examined_areas` is what the run actually examined -- needed because the interesting
     quantity is findings-per-examined-target, and the findings alone cannot say how much
-    ground was walked to produce them.
+    ground was walked to produce them. Absolute areas are read relative to `scan_root`,
+    as finding paths are.
 
     Never raises (INV-6).
     """
@@ -139,6 +144,8 @@ def measure(
         # claims nor triage rejections of this run.
         rows = [f for f in rows if _status(f) not in ("mitigated", "archived")]
         examined = [str(a) for a in (examined_areas or []) if str(a or "").strip()]
+        if scan_root:
+            examined = [os.path.relpath(a, scan_root) if os.path.isabs(a) else a for a in examined]
         if not rows and not examined:
             return empty
 
