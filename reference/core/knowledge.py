@@ -749,8 +749,9 @@ def export_knowledge(db_path: str, out_dir: str, repo_root: Optional[str] = None
         _atomic_write_text(out, name, text)
 
     def scrubbed(value: Any) -> Any:
-        # Per decoded string: in the raw JSON a quote is \" and an invisible
-        # character may be \u202e, which the scrubber's patterns do not match.
+        # On top of the pass over the raw JSON, which sees a key beside its value and
+        # a block split over list items: there a quote is \" and an invisible character
+        # may be \u202e, which the scrubber's patterns do not match.
         if isinstance(value, str):
             return _scrub(value, 10**7)
         if isinstance(value, list):
@@ -775,10 +776,10 @@ def export_knowledge(db_path: str, out_dir: str, repo_root: Optional[str] = None
     write(FINDINGS, "".join(_json_line(f) + "\n" for f in findings))
     write(LEARNINGS, "".join(_json_line(x) + "\n" for x in learnings))
     write(RUNS, "".join(_json_line(r) + "\n" for r in runs))
-    for name, text in ((THREAT_MODEL_JSON, pretty_json(tm_json)),
+    for name, text in ((THREAT_MODEL_JSON, pretty_json(_scrub(tm_json, 10**7) if tm_json else None)),
                        (THREAT_MODEL_MD, _scrub_markdown(tm_md, 10**6) if tm_md else None),
                        (ARCHITECTURE_MD, _scrub_markdown(arch_md, 10**6) if arch_md else None),
-                       (SUMMARY_JSON, pretty_json(summary_json))):
+                       (SUMMARY_JSON, pretty_json(_scrub(summary_json, 10**7) if summary_json else None))):
         if text:
             write(name, text if text.endswith("\n") else text + "\n")
         elif os.path.lexists(out / name):

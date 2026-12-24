@@ -140,6 +140,24 @@ class TestExport(unittest.TestCase):
             self.assertIn("settings.py has DB_PASSWORD", got["notes"][0], name)
             self.assertEqual((got["notes"][1], got["n"]), ("admingnp.exe", 3), name)
 
+    def test_json_exports_are_scrubbed_across_strings_too(self):
+        pem = ["-----BEGIN RSA PRIVATE KEY-----", "MIIEexamplekeymaterial", "-----END RSA PRIVATE KEY-----"]
+        for kind, path in (("threat_model", "threat_model.json"), ("summary", "summary.json")):
+            record_artifact(self.db, "run-2", kind, f"workspace/.structured/{path}",
+                            json.dumps({"key_modules": [{"db_password": "examplepassword"}], "notes": pem}))
+        K.export_knowledge(self.db, self.out, repo_root=self.repo)
+        for name in (K.THREAT_MODEL_JSON, K.SUMMARY_JSON):
+            path = Path(self.out, name)
+            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            self.assertNotIn("examplepassword", text, name)
+            self.assertNotIn("MIIEexamplekeymaterial", text, name)
+
+    def test_a_json_artifact_over_the_size_limit_is_left_out(self):
+        record_artifact(self.db, "run-2", "summary", "workspace/.structured/summary.json",
+                        json.dumps({"notes": ["a b " * 1_000_000] * 3}))
+        K.export_knowledge(self.db, self.out, repo_root=self.repo)
+        self.assertFalse(Path(self.out, K.SUMMARY_JSON).exists())
+
     def test_export_is_deterministic_and_keeps_the_latest_row_per_lineage(self):
         K.export_knowledge(self.db, self.out, repo_root=self.repo)
         first = {n: Path(self.out, n).read_bytes() for n in os.listdir(self.out)}
