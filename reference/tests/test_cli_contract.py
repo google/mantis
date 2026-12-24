@@ -390,6 +390,27 @@ class WizardPromptTest(unittest.TestCase):
         listed = out.getvalue().split("Select AI Model")[1].strip().splitlines()
         self.assertIn(f"[1-{len(listed)}]", prompts[-1])
 
+    def test_enter_keeps_a_model_and_sandbox_the_menu_does_not_list(self):
+        from scripts import configure
+
+        caps = {"available_sandboxes": ["static-only"], "recommended_sandbox": "static-only",
+                "container_tool": None, "runsc": False, "gcp_auth": False, "gcp_account": None,
+                "gcp_project": None}
+        with tempfile.TemporaryDirectory() as tmp:
+            wf = Path(tmp) / "workflow.json"
+            shipped = Path(__file__).resolve().parent.parent / "workflow.json"
+            cfg = json.loads(shipped.read_text(encoding="utf-8"))
+            cfg["config"]["default_model"] = "openai/my-model"
+            cfg["config"]["sandbox"] = {"type": "remote", "options": {"host": "lab1"}}
+            wf.write_text(json.dumps(cfg), encoding="utf-8")
+            with patch.object(configure, "detect_capabilities", return_value=caps), \
+                 patch("builtins.input", return_value=""), contextlib.redirect_stdout(io.StringIO()):
+                configure.run_interactive_wizard(str(wf))
+            after = configure.load_workflow_dict(str(wf))["config"]
+        self.assertEqual(after["default_model"], "openai/my-model")
+        self.assertEqual(after["sandbox"]["type"], "remote")
+        self.assertEqual(after["sandbox"]["options"], {"host": "lab1"})
+
 
 if __name__ == "__main__":
     unittest.main()
