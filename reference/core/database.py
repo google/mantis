@@ -1255,6 +1255,34 @@ def _supplied_lineage(
     return text if trusted_identity else ""
 
 
+def _prior_finding_lineage(
+    cursor,
+    raw: Any,
+    *,
+    run_id: str = "",
+    trusted_identity: bool = True,
+    db_path: str = "",
+    active_root: str = "",
+    roots_map: Optional[Dict[str, str]] = None,
+) -> str:
+    """The lineage of the finding a report names as its prior one, or "".
+
+    Only a positive integer id counts. A row of the current run is not a prior
+    finding: linking to it would lend its evidence to an unrelated one."""
+    text = str(raw).strip() if isinstance(raw, (int, str)) and not isinstance(raw, bool) else ""
+    if not (text.isascii() and text.isdigit() and len(text) <= 19 and 1 <= int(text) < 2**63):
+        return ""
+    cursor.execute("SELECT lineage_id, run_id FROM findings WHERE id = ?", (int(text),))
+    row = cursor.fetchone()
+    if not row or not row[0] or (run_id and str(row[1] or "") == run_id):
+        return ""
+    if not trusted_identity and active_root and not run_belongs_to_active_target(
+        db_path, row[1], active_root=active_root, roots_map=roots_map
+    ):
+        return ""
+    return str(row[0])
+
+
 def campaign_key(target: Any) -> str:
     """The identity a finding's reporting campaign is recorded under: the
     campaign's target path in the same canonical, target-relative form as
@@ -1723,7 +1751,15 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
             # Compute or inherit cross-pass lineage identifier via deterministic anchors
             lineage_id = _supplied_lineage(
                 cursor,
-                finding.get("lineage_id") or finding.get("prior_finding_id"),
+                finding.get("lineage_id"),
+                trusted_identity=trusted_identity,
+                db_path=db_path,
+                active_root=eff_target_root,
+                roots_map=roots_map,
+            ) or _prior_finding_lineage(
+                cursor,
+                finding.get("prior_finding_id"),
+                run_id=run_id,
                 trusted_identity=trusted_identity,
                 db_path=db_path,
                 active_root=eff_target_root,

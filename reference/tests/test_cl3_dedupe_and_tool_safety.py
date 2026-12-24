@@ -320,6 +320,42 @@ class TestDedupeLineageAndConsolidation(unittest.IsolatedAsyncioTestCase):
         # An id that names no finding links to nothing.
         self.assertNotIn(rows["Weak hash in `digest`"], ("", prior["lineage_id"]))
 
+    def test_only_a_positive_integer_names_a_prior_finding(self):
+        base = {"severity": "HIGH", "description": "d", "line_numbers": [1]}
+        write_findings(self.db, str(self.repo), [
+            {**base, "title": "SQL injection in `login`", "filepath": "auth.py", "cwe": "CWE-89"}], run_id="r_before")
+        prior = read_findings(self.db, run_id="r_before")[0]
+        self.assertEqual(prior["id"], 1)
+        for n, (value, linked) in enumerate((
+            (1, True), ("1", True), (-1, False), (0, False), (True, False), ("abc", False), ("prior #1", False),
+            (1.0, False), (2**63, False), ("9" * 5000, False), ("\u0661", False),
+        )):
+            for trusted in (True, False):
+                run = f"r_{n}_{trusted}"
+                write_findings(self.db, str(self.repo), [
+                    {**base, "title": f"Weak hash in `digest{n}`", "filepath": f"f{n}_{trusted}.py", "cwe": "CWE-328",
+                     "lineage_id": "   ", "prior_finding_id": value}], run_id=run, trusted_identity=trusted)
+                got = read_findings(self.db, run_id=run)[0]["lineage_id"]
+                self.assertEqual(got == prior["lineage_id"], linked, (str(value)[:20], trusted, got))
+                self.assertNotIn(got, ("", str(value)))
+
+    def test_a_finding_of_the_same_run_is_not_a_prior_one(self):
+        self.rc.active_node = "researcher"
+        base = {"severity": "HIGH", "description": "d"}
+        self.assertIn("SUCCESS", report_findings({"findings": [
+            {**base, "title": "SQL injection in `login`", "filepath": "auth.py", "line_numbers": [1], "cwe": "CWE-89"}]}))
+        first = read_findings(self.db, run_id="r_cl3")[0]
+        self.rc.finding_evidence[str(first["id"])] = {
+            "reproduced": True, "reattacked": True, "reattack_present": False, "sink_symbol": "", "reason": ""}
+        self.assertIn("SUCCESS", report_findings({"findings": [
+            {**base, "title": "Weak hash in `digest`", "filepath": "profile.py", "line_numbers": [], "cwe": "CWE-328",
+             "prior_finding_id": first["id"], "patch_status": "VERIFIED_SECURE",
+             "reattack_status": "failed_to_bypass"}]}))
+        second = [r for r in read_findings(self.db, run_id="r_cl3") if r["filepath"] == "profile.py"][0]
+        self.assertNotEqual(second["lineage_id"], first["lineage_id"])
+        self.assertEqual(second["status"], "reported")
+        self.assertNotEqual(second.get("patch_status"), "VERIFIED_SECURE")
+
     def test_report_findings_blocks_id_overwrite_and_clamps_model_status_and_identity(self):
         self.rc.active_node = "researcher"
         res1 = report_findings(
