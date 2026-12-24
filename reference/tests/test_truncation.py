@@ -264,6 +264,28 @@ class ListFilesHintTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload["hint"].startswith(TRUNCATION_MARKER_PREFIX))
         self.assertIn("after 10 of 30 entries (20 omitted)", payload["hint"])
         self.assertIn("narrower", payload["hint"])
+        self.assertIn("top_level_entries", payload["hint"])
+        self.assertEqual(payload["top_level_entries"], sorted(f"src/f{i}.c" for i in range(30)))
+
+    async def test_top_level_entries_expose_dirs_past_alphabetical_cap(self):
+        import json
+        import tools.research_tools as rt
+        entries = [f"data/f{i:03d}.ts" for i in range(15)] + ["routes/login.ts", "server.ts"]
+        with patch.object(rt, "MAX_LIST_ENTRIES", 10):
+            raw = rt._bounded_listing(entries, "")
+        payload = json.loads(raw)
+        self.assertTrue(payload["truncated"])
+        self.assertEqual(payload["top_level_entries"], ["data/", "routes/", "server.ts"])
+
+    async def test_top_level_entries_are_relative_to_subdirectory(self):
+        import json
+        import tools.research_tools as rt
+        entries = [f"src/a/f{i:02d}.c" for i in range(15)] + ["src/b/main.c", "src/index.c"]
+        with patch.object(rt, "MAX_LIST_ENTRIES", 10):
+            raw = rt._bounded_listing(entries, "src")
+        payload = json.loads(raw)
+        self.assertTrue(payload["truncated"])
+        self.assertEqual(payload["top_level_entries"], ["src/a/", "src/b/", "src/index.c"])
 
 
 class FunctionBoundaryMarkerTest(unittest.IsolatedAsyncioTestCase):

@@ -1146,15 +1146,15 @@ MUTANTS = {
     ],
     "metrics_gate_the_exit_code": [
         ("main.py",
-         "        for line in render_metrics(measure(findings, examined_areas)):",
-         "        shape = measure(findings, examined_areas)\n"
+         "        for line in render_metrics(measure(findings, examined_areas, _run_target_anchor)):",
+         "        shape = measure(findings, examined_areas, _run_target_anchor)\n"
          "        if shape.get(\"concentration\", 0) >= 0.8:\n"
          "            return 1  # MUTATED: an honest concentrated run now fails the build\n"
          "        for line in render_metrics(shape):"),
     ],
     "metrics_never_run": [
         ("main.py",
-         "        for line in render_metrics(measure(findings, examined_areas)):",
+         "        for line in render_metrics(measure(findings, examined_areas, _run_target_anchor)):",
          "        for line in []:  # MUTATED: the run never describes its shape"),
     ],
 

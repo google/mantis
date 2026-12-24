@@ -348,6 +348,14 @@ async def get_function_boundary(filepath: str, line: int) -> str:
         except (TypeError, ValueError):
             return f"Error: '{line}' is not a line number."
 
+        # A jail-relative spelling names the jail's file, as in read_file, even
+        # when the repo-rooted catalog also holds a file at that path.
+        if getattr(ctx, "path_root", "") and ctx.jail_dir:
+            _jail = os.path.realpath(ctx.jail_dir)
+            _own = os.path.realpath(os.path.join(_jail, clean))
+            if _own.startswith(_jail + os.sep) and os.path.isfile(_own):
+                clean = os.path.relpath(_own, os.path.realpath(ctx.path_root)).replace(os.sep, "/")
+
         res = idx.enclosing_symbol(clean, lineno)
         if not res.get("found"):
             return (
@@ -372,8 +380,7 @@ async def get_function_boundary(filepath: str, line: int) -> str:
             try:
                 _jail_real = os.path.realpath(ctx.jail_dir)
                 _cand = os.path.realpath(os.path.join(_root, resolved))
-                if (os.path.isfile(_cand)
-                        and not os.path.exists(os.path.join(ctx.jail_dir, resolved))):
+                if os.path.isfile(_cand):
                     if not _cand.startswith(_jail_real + os.sep):
                         return (
                             "Error: Permission denied. "

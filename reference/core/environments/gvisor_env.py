@@ -420,8 +420,10 @@ class GvisorEnvironment(BaseEnvironment):
             if rc in (126, 127) or "executable file not found" in out.lower():
                 return None  # no patch(1): the caller runs the python3 fallback
             if rc != 0:
+                # -p0, not no -p at all: without it patch(1) looks for the basename
+                # and can change a file of the same name in another directory.
                 rc_retry, out_retry = self._run_cmd(
-                    [self.tool, "exec", "-i", self.container_name, "patch", "--batch", "--force"],
+                    [self.tool, "exec", "-i", self.container_name, "patch", "--batch", "--force", "-p0"],
                     stdin=diff,
                 )
                 if rc_retry == 0:
