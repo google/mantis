@@ -74,7 +74,7 @@ _GO_FRAME_RE = re.compile(
 _RUST_PANIC_HEADER_RE = re.compile(r"^thread\s+'[^']+'\s+(?:\(\d+\)\s+)?panicked\s+at\s+\S+:\d+:\d+:", re.M)
 _RUST_BACKTRACE_HDR_RE = re.compile(r"^stack backtrace:\s*$", re.M)
 _RUST_FRAME_RE = re.compile(
-    r"^\s*\d+:\s+(?:0x[0-9a-fA-F]+\s+-\s+)?([A-Za-z_<][\w:$<> ,&]{0,300}?)(?:::h[0-9a-fA-F]{16})?[ \t\r]{0,8}$",
+    r"^\s*\d+:\s+(?:0x[0-9a-fA-F]+\s+-\s+)?([A-Za-z_][\w:$]*?|(?:[A-Za-z_][\w:$]*)?<[\w:$<> ,&]+>[\w:$]*?)(?:::h[0-9a-fA-F]{16})?[ \t\r]*$",
     re.M,
 )
 

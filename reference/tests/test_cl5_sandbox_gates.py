@@ -438,6 +438,15 @@ class SandboxGateInvariantsTest(IsolatedAsyncioTestCase):
         rust_method = rust_now.replace("target_crate::parser::parse_frame", "<target_crate::Parser>::parse_frame")
         self.assertTrue(check_reached_sink_evidence(rust_method, 101, sink_symbol="parse_frame")[0])
         self.assertFalse(check_reached_sink_evidence(rust_method, 101, sink_symbol="other_fn")[0])
+        frame = "target_crate::parser::parse_frame"
+        self.assertIn(frame, rust_now)
+        for shown in ("a" * 300 + "::parse_frame", frame + " " * 9, frame + "::h0123456789abcdef" + " " * 9,
+                      frame + "\t" * 9, "<target_crate::Parser as core::Trait<u8, &str>>::parse_frame"):
+            self.assertTrue(
+                check_reached_sink_evidence(rust_now.replace(frame, shown), 101, sink_symbol="parse_frame")[0], shown)
+        # A numbered line of prose is not a frame.
+        prose = "thread 'main' panicked at src/x.rs:1:1:\nboom\nstack backtrace:\n   1: failed to call mod::parse_frame\n"
+        self.assertFalse(check_reached_sink_evidence(prose, 101, sink_symbol="parse_frame")[0])
         self.assertFalse(
             check_reached_sink_evidence(
                 "thread 'main' panicked at src/x.rs:1:1:\nboom\n   3: run_query\n",
