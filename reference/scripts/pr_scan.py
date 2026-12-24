@@ -287,7 +287,7 @@ def filter_diff(diff_text: str, keep: set) -> str:
         if in_header and raw.startswith("@@"):
             in_header = False
         elif in_header and raw.startswith("+++ "):
-            path = raw[4:].strip().split("\t")[0]
+            path = raw[4:].rstrip("\r\n").split("\t")[0]
             if path.startswith("b/"):
                 path = path[2:]
             section_path = "" if path == "/dev/null" else path
