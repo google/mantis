@@ -317,6 +317,16 @@ class TestDedupeLineageAndConsolidation(unittest.IsolatedAsyncioTestCase):
             row = [r for r in read_findings(self.db, run_id="r_cl3") if r["title"] == title][0]
             self.assertEqual((row["filepath"], row["line_numbers"]), ("sink.py", [5]))
 
+    def test_report_findings_takes_lines_from_every_spelling_of_its_own_file(self):
+        self.rc.active_node = "researcher"
+        (Path(self.rc.jail_dir) / "sink.py").write_text("x = 1\n" * 200, encoding="utf-8")
+        for title, other in (("Dot spelling", "./sink.py:130"), ("Workspace spelling", "workspace/sink.py:130")):
+            res = report_findings({"findings": [{
+                "title": title, "severity": "HIGH", "description": title, "code_paths": ["sink.py:121", other]}]})
+            self.assertIn("SUCCESS", res)
+            row = [r for r in read_findings(self.db, run_id="r_cl3") if r["title"] == title][0]
+            self.assertEqual((row["filepath"], row["line_numbers"]), ("sink.py", [121, 130]), title)
+
     def test_report_findings_blocks_id_overwrite_and_clamps_model_status_and_identity(self):
         self.rc.active_node = "researcher"
         res1 = report_findings(
