@@ -441,6 +441,29 @@ class SandboxGateInvariantsTest(IsolatedAsyncioTestCase):
         )
         self.assertTrue(check_reached_sink_evidence(rust_trace, 101, sink_symbol="parse_frame")[0])
         self.assertFalse(check_reached_sink_evidence(rust_trace, 101, sink_symbol="other_fn")[0])
+
+        # Go prints a method as main.(*T).M, or main.T.M for a value receiver.
+        for frame in ("main.(*Parser).ParseHeader(0x0?, 0x0?)", "main.Parser.ParseHeader({0x0, 0x0})"):
+            go_method = go_trace.replace("example.com/pkg/parser.ParseHeader({0xc0000140c0, 0x0, 0x0})", frame)
+            self.assertIn(frame, go_method)
+            self.assertTrue(check_reached_sink_evidence(go_method, 2, sink_symbol="ParseHeader")[0], frame)
+            self.assertFalse(check_reached_sink_evidence(go_method, 2, sink_symbol="Parser")[0], frame)
+
+        # Current Rust prints the thread id, and an impl method as <T>::m.
+        rust_now = rust_trace.replace("'main' panicked", "'main' (4549953) panicked")
+        self.assertTrue(check_reached_sink_evidence(rust_now, 101, sink_symbol="parse_frame")[0])
+        rust_method = rust_now.replace("target_crate::parser::parse_frame", "<target_crate::Parser>::parse_frame")
+        self.assertTrue(check_reached_sink_evidence(rust_method, 101, sink_symbol="parse_frame")[0])
+        self.assertFalse(check_reached_sink_evidence(rust_method, 101, sink_symbol="other_fn")[0])
+        frame = "target_crate::parser::parse_frame"
+        self.assertIn(frame, rust_now)
+        for shown in ("a" * 300 + "::parse_frame", frame + " " * 9, frame + "::h0123456789abcdef" + " " * 9,
+                      frame + "\t" * 9, "<target_crate::Parser as core::Trait<u8, &str>>::parse_frame"):
+            self.assertTrue(
+                check_reached_sink_evidence(rust_now.replace(frame, shown), 101, sink_symbol="parse_frame")[0], shown)
+        # A numbered line of prose is not a frame.
+        prose = "thread 'main' panicked at src/x.rs:1:1:\nboom\nstack backtrace:\n   1: failed to call mod::parse_frame\n"
+        self.assertFalse(check_reached_sink_evidence(prose, 101, sink_symbol="parse_frame")[0])
         self.assertFalse(
             check_reached_sink_evidence(
                 "thread 'main' panicked at src/x.rs:1:1:\nboom\n   3: run_query\n",
