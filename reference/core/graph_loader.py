@@ -3467,6 +3467,14 @@ def _is_in_scope_stem_code_read(ctx: Any, tool_name: str, call_args: Any) -> boo
     if not raw_fp:
         return False
     clean_fp = raw_fp.replace("\\", "/")
+    # read_file also takes the absolute host path, the spelling the seed prompt names.
+    if ctx is not None and getattr(ctx, "jail_dir", None) and os.path.isabs(clean_fp):
+        try:
+            rel = os.path.relpath(os.path.realpath(clean_fp), os.path.realpath(ctx.jail_dir)).replace(os.sep, "/")
+        except (OSError, ValueError):
+            return False  # a NUL byte or a lone surrogate: no file has this name
+        if rel != ".." and not rel.startswith("../"):
+            clean_fp = rel
     # Only "./" and "/" prefixes go: lstrip("./") would also eat the dot of
     # `.github/` or `.circleci/` and read the wrong directory.
     while clean_fp.startswith("./") or clean_fp.startswith("/"):
