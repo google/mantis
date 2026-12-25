@@ -955,6 +955,95 @@ class LanguageCoverageTest(unittest.TestCase):
         self.assertEqual(rb.get("Helpers"), "module")
         self.assertEqual(rb.get("aid"), "method")
 
+    def _calls(self, fname: str, src: str) -> set:
+        lang = _language_for(fname)
+        parser = _load_parser(lang)
+        if parser is None:
+            self.skipTest(f"no parser for {lang}")
+        unit = extract_unit(fname, src.encode(), lang, parser)
+        return {(e.get("qualifier") or "", e["callee_name"]) for e in unit["edges"]}
+
+    def test_method_calls_keep_their_receiver(self):
+        self.assertEqual(self._calls("k.kt", (
+            "class Api(val dao: UserDao) {\n"
+            "    fun handle(id: String) {\n"
+            "        dao.deleteUser(id)\n"
+            "        this.audit(id)\n"
+            "        audit(id)\n"
+            "    }\n"
+            "}\n"
+        )), {("dao", "deleteUser"), ("this", "audit"), ("", "audit")})
+        self.assertEqual(self._calls("p.php", (
+            "<?php\nclass Api { function handle($r) {\n"
+            "  UserRepo::wipe();\n  self::log();\n  $r?->touch();\n  $r->save();\n} }\n"
+        )), {("UserRepo", "wipe"), ("self", "log"), ("r", "touch"), ("r", "save")})
+        self.assertEqual(self._calls("r.rb", (
+            "def restore(p)\n  Marshal.load(p)\n  store.save(p)\n  system(p)\nend\n"
+        )), {("Marshal", "load"), ("store", "save"), ("", "system")})
+        self.assertEqual(self._calls("J.java", (
+            "class J { void m() { UserModel.findAll(); this.run(); go(); } }\n"
+        )), {("UserModel", "findAll"), ("this", "run"), ("", "go")})
+
+    def test_a_receiver_without_a_static_name_gives_no_qualifier(self):
+        for fname, wrap, cases in (
+            ("J.java", "class J { void m() { %s; } }\n", {
+                '"hello_secret".trim()': ("", "trim"), "items[IDX].save()": ("", "save"),
+                "(a.get(b)).save()": ("", "save"), '("x" + User).trim()': ("", "trim"),
+                "this.dao.save()": ("dao", "save"), "pkg.Store.save()": ("Store", "save"),
+                "super.save()": ("super", "save")}),
+            ("r.rb", "def m\n  %s\nend\n", {
+                '"hello_secret".strip': ("", "strip"), "items[IDX].save": ("", "save"),
+                "A::B.save(x)": ("B", "save"), "self.save": ("self", "save"), "(a).save(x)": ("", "save")}),
+            ("p.php", "<?php\nfunction m() { %s; }\n", {
+                "$items[$IDX]->save()": ("", "save"), "Foo::$bar->save()": ("bar", "save"),
+                "$this->dao->save()": ("dao", "save"), "$a?->b?->save()": ("b", "save"),
+                "\\A\\Repo::save()": ("Repo", "save"), "static::save()": ("static", "save"),
+                "(new A)->save()": ("", "save")}),
+            ("k.kt", "fun m() {\n  %s\n}\n", {
+                "getDao().save(id)": ("", "save"), "repo.find(User).save()": ("", "save"),
+                "ctx.items[IDX].save()": ("", "save"), "ctx.dao.save(id)": ("dao", "save"),
+                "foo?.save()": ("foo", "save"), "foo!!.save()": ("foo", "save"), '"x".save()': ("", "save")}),
+            ("s.swift", "func m() {\n  %s\n}\n", {
+                "a.b().save()": ("", "save"), "ctx.dao.save(id)": ("dao", "save"), "foo!.save()": ("foo", "save")}),
+        ):
+            for code, want in cases.items():
+                with self.subTest(lang=fname, code=code):
+                    got = self._calls(fname, wrap % code)
+                    self.assertEqual({e for e in got if e[1] == want[1]}, {want})
+
+    def test_chained_calls_store_no_growing_qualifier(self):
+        for fname, src in (
+            ("J.java", "class J { void m() { a" + ".b()[0]" * 80 + ".c(); } }\n"),
+            ("r.rb", "def m\n  a" + ".b()[0]" * 80 + ".c()\nend\n"),
+            ("k.kt", "fun m() {\n  a" + ".b()" * 80 + "\n}\n"),
+        ):
+            with self.subTest(lang=fname):
+                self.assertLessEqual({q for q, _ in self._calls(fname, src)}, {"", "a"})
+
+    def test_a_navigation_node_with_missing_parts_or_a_long_receiver_is_safe(self):
+        from types import SimpleNamespace
+
+        from core.structural_index import _callee_parts
+
+        def node(kind, kids=(), text=b"", size=0):
+            return SimpleNamespace(type=kind, named_children=list(kids), text=text, start_byte=0,
+                                   end_byte=size or len(text), child_by_field_name=lambda _f: None)
+
+        class Unread(SimpleNamespace):
+            @property
+            def text(self):
+                raise AssertionError("the whole receiver was read")
+
+        name = node("simple_identifier", text=b"x")
+        call = lambda *kids: node("call_expression", [node("navigation_expression", kids)])
+        self.assertEqual(_callee_parts(call()), ("", ""))
+        self.assertEqual(_callee_parts(call(name)), ("", ""))
+        self.assertEqual(_callee_parts(call(name, node("navigation_suffix", [name]))), ("x", "x"))
+        for kind in ("call_expression", "super_expression"):
+            long = Unread(type=kind, named_children=[], start_byte=0, end_byte=10_000,
+                          child_by_field_name=lambda _f: None)
+            self.assertEqual(_callee_parts(call(long, name)), ("", "x"))
+
     def test_python_root_module_node_is_not_a_symbol(self):
         # Python's root node type is literally "module". With "module" now
         # in _DEF_KINDS (for ruby), the walk must start below the root or a
