@@ -348,6 +348,32 @@ class TestIgnoreAndFilter(unittest.TestCase):
             )
             self.assertEqual(pr_scan.filter_diff(diff, {"x.py"}), diff, repr(sep))
 
+    def test_filter_diff_keeps_sections_for_spaced_paths(self):
+        leading = (
+            "diff --git a/ app.py b/ app.py\n"
+            "--- /dev/null\n"
+            "+++ b/ app.py\n"
+            "@@ -0,0 +1,2 @@\n"
+            "+one\n"
+            "+two\n"
+        )
+        kept = pr_scan.filter_diff(leading, {" app.py"})
+        self.assertEqual(pr_scan.parse_unified_diff(kept), {" app.py": [1, 2]})
+        self.assertEqual(pr_scan.filter_diff(leading, {"app.py"}), "")
+
+        trailing = (
+            "diff --git a/app.py  b/app.py \n"
+            "--- /dev/null\n"
+            "+++ b/app.py \t\n"
+            "@@ -0,0 +1,2 @@\n"
+            "+one\n"
+            "+two\n"
+        )
+        kept = pr_scan.filter_diff(trailing, {"app.py "})
+        self.assertIn("+++ b/app.py \t\n", kept)
+        self.assertEqual(pr_scan.parse_unified_diff(kept), {"app.py ": [1, 2]})
+        self.assertEqual(pr_scan.filter_diff(trailing, {"app.py"}), "")
+
 
 class TestPreflightAndCommand(unittest.TestCase):
     _BASE_ENV = {"PATH": os.environ.get("PATH", "")}

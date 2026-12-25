@@ -142,6 +142,62 @@ class TestParseUnifiedDiff(unittest.TestCase):
         self.assertEqual(mcp_server.parse_unified_diff("not a diff at all"), {})
         self.assertEqual(mcp_server.parse_unified_diff("+++ \n@@ junk @@\n+x"), {})
 
+    def test_preserves_leading_and_trailing_spaces_in_header_paths(self):
+        # Git does not quote a path that only has edge spaces; only the tab
+        # delimiter and line ending are not part of the name.
+        self.assertEqual(mcp_server._unescape_git_path("b/app.py \t"), "app.py ")
+        self.assertEqual(
+            mcp_server._unescape_git_path(" app.py", strip_prefix=False), " app.py"
+        )
+        diff = (
+            "diff --git a/ app.py b/ app.py\n"
+            "--- /dev/null\n"
+            "+++ b/ app.py\n"
+            "@@ -0,0 +1 @@\n"
+            "+leading\n"
+            "diff --git a/app.py  b/app.py \n"
+            "--- /dev/null\n"
+            "+++ b/app.py \t\n"
+            "@@ -0,0 +1 @@\n"
+            "+trailing\n"
+        )
+        self.assertEqual(
+            mcp_server.parse_unified_diff(diff), {" app.py": [1], "app.py ": [1]}
+        )
+
+    def test_parse_diff_moves_preserves_spaced_rename_and_deleted_paths(self):
+        leading_rename = (
+            "diff --git a/other.py b/ app.py\n"
+            "similarity index 100%\n"
+            "rename from other.py\n"
+            "rename to  app.py\n"
+        )
+        self.assertEqual(
+            mcp_server.parse_diff_moves(leading_rename)["renamed"],
+            {"other.py": " app.py"},
+        )
+        trailing_rename = (
+            "diff --git a/other.py b/app.py \n"
+            "similarity index 100%\n"
+            "rename from other.py\n"
+            "rename to app.py \n"
+        )
+        self.assertEqual(
+            mcp_server.parse_diff_moves(trailing_rename)["renamed"],
+            {"other.py": "app.py "},
+        )
+        trailing_delete = (
+            "diff --git a/app.py  b/app.py \n"
+            "deleted file mode 100644\n"
+            "--- a/app.py \t\n"
+            "+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n"
+            "-x = 1\n"
+        )
+        self.assertEqual(
+            mcp_server.parse_diff_moves(trailing_delete)["deleted"], ["app.py "]
+        )
+
     def test_header_lookalike_inside_a_hunk_is_content(self):
         # The author of evil.py wrote "++ b/README.md" as its first line; in
         # the diff that is "+++ b/README.md" inside the hunk. The hunk header
