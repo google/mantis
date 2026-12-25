@@ -748,11 +748,23 @@ def export_knowledge(db_path: str, out_dir: str, repo_root: Optional[str] = None
     def write(name: str, text: str) -> None:
         _atomic_write_text(out, name, text)
 
+    def scrubbed(value: Any) -> Any:
+        # On top of the pass over the raw JSON, which sees a key beside its value and
+        # a block split over list items: there a quote is \" and an invisible character
+        # may be \u202e, which the scrubber's patterns do not match.
+        if isinstance(value, str):
+            return _scrub(value, 10**7)
+        if isinstance(value, list):
+            return [scrubbed(v) for v in value]
+        if isinstance(value, dict):
+            return {_scrub(k, 10**7): scrubbed(v) for k, v in value.items()}
+        return value
+
     def pretty_json(raw: Optional[str]) -> Optional[str]:
-        if raw is None:
+        if not raw:
             return None
         try:
-            return json.dumps(json.loads(raw), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+            return json.dumps(scrubbed(json.loads(raw)), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         except ValueError:
             return None
 

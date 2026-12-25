@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -140,6 +141,62 @@ class TestParseUnifiedDiff(unittest.TestCase):
         self.assertEqual(mcp_server.parse_unified_diff(None), {})
         self.assertEqual(mcp_server.parse_unified_diff("not a diff at all"), {})
         self.assertEqual(mcp_server.parse_unified_diff("+++ \n@@ junk @@\n+x"), {})
+
+    def test_preserves_leading_and_trailing_spaces_in_header_paths(self):
+        # Git does not quote a path that only has edge spaces; only the tab
+        # delimiter and line ending are not part of the name.
+        self.assertEqual(mcp_server._unescape_git_path("b/app.py \t"), "app.py ")
+        self.assertEqual(
+            mcp_server._unescape_git_path(" app.py", strip_prefix=False), " app.py"
+        )
+        diff = (
+            "diff --git a/ app.py b/ app.py\n"
+            "--- /dev/null\n"
+            "+++ b/ app.py\n"
+            "@@ -0,0 +1 @@\n"
+            "+leading\n"
+            "diff --git a/app.py  b/app.py \n"
+            "--- /dev/null\n"
+            "+++ b/app.py \t\n"
+            "@@ -0,0 +1 @@\n"
+            "+trailing\n"
+        )
+        self.assertEqual(
+            mcp_server.parse_unified_diff(diff), {" app.py": [1], "app.py ": [1]}
+        )
+
+    def test_parse_diff_moves_preserves_spaced_rename_and_deleted_paths(self):
+        leading_rename = (
+            "diff --git a/other.py b/ app.py\n"
+            "similarity index 100%\n"
+            "rename from other.py\n"
+            "rename to  app.py\n"
+        )
+        self.assertEqual(
+            mcp_server.parse_diff_moves(leading_rename)["renamed"],
+            {"other.py": " app.py"},
+        )
+        trailing_rename = (
+            "diff --git a/other.py b/app.py \n"
+            "similarity index 100%\n"
+            "rename from other.py\n"
+            "rename to app.py \n"
+        )
+        self.assertEqual(
+            mcp_server.parse_diff_moves(trailing_rename)["renamed"],
+            {"other.py": "app.py "},
+        )
+        trailing_delete = (
+            "diff --git a/app.py  b/app.py \n"
+            "deleted file mode 100644\n"
+            "--- a/app.py \t\n"
+            "+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n"
+            "-x = 1\n"
+        )
+        self.assertEqual(
+            mcp_server.parse_diff_moves(trailing_delete)["deleted"], ["app.py "]
+        )
 
     def test_header_lookalike_inside_a_hunk_is_content(self):
         # The author of evil.py wrote "++ b/README.md" as its first line; in
@@ -291,6 +348,27 @@ class TestGateVerdicts(unittest.TestCase):
         self.assertEqual(out["verdict"], "BLOCK")
         self.assertEqual(out["findings"][0]["relationship"], "direct")
 
+    def test_finding_from_a_scan_of_the_edited_file_keeps_its_lines(self):
+        """The scan already read the edited file, so its line numbers are the new ones:
+        moving them through the diff again puts the finding outside the change."""
+        from core.cost import record_coverage_files, scope_identities
+
+        old = "".join(f"A{i} = {i}\n" for i in range(1, 11))
+        added = ["def run(q):"] + [f"    v{i} = {i}" for i in range(16)] + ["    return eval(q)"]
+        (self.repo / "app.py").write_text(
+            "A1 = 1\n" + "\n".join(added) + "\n" + old.split("\n", 1)[1], encoding="utf-8")
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                f"@@ -1,4 +1,{4 + len(added)} @@\n A1 = 1\n"
+                + "".join(f"+{ln}\n" for ln in added) + " A2 = 2\n A3 = 3\n A4 = 4\n")
+        mcp_server.reindex(self.state)
+        self.assertEqual(record_coverage_files(
+            self.state.db_path, "run-t", str(self.repo),
+            scope_identities([str(self.repo / "app.py")])), 1)
+        self._write_finding("HIGH", line_numbers=[1 + len(added)])
+        out = mcp_server.check_change(self.state, diff=diff)
+        self.assertEqual(out["findings"][0]["relationship"], "direct", out["reasons"])
+        self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+
     def test_block_on_open_high_in_c_quoted_path(self):
         (self.repo / "caf\u00e9.py").write_text(APP_PY, encoding="utf-8")
         mcp_server.reindex(self.state)
@@ -395,6 +473,41 @@ class TestGateVerdicts(unittest.TestCase):
         self.assertEqual(len(entry["callers"]), mcp_server.MAX_CALLERS_SHOWN)
         self.assertGreater(entry["callers_total"], mcp_server.MAX_CALLERS_SHOWN)
         self.assertTrue(entry["callers_truncated"], entry)
+
+    def test_a_rename_to_a_refused_name_still_matches_findings_at_the_old_path(self):
+        self._write_finding("HIGH", filepath="app.py")
+        out = mcp_server.check_change(self.state, files=["util.py"], renamed={"app.py": " app.py"})
+        self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+        self.assertTrue(any("' app.py'" in r for r in out["reasons"]), out["reasons"])
+
+    def test_a_rename_to_a_refused_name_leaves_a_nested_file_of_the_same_name_alone(self):
+        (self.repo / "pkg").mkdir(exist_ok=True)
+        (self.repo / "pkg" / "util.py").write_text("x = 1\n", encoding="utf-8")
+        self._write_finding("HIGH", filepath="pkg/util.py")
+        out = mcp_server.check_change(self.state, files=["app.py"], renamed={"util.py": " util.py"})
+        self.assertEqual(out["verdict"], "REVIEW", out["reasons"])
+        self.assertEqual(out["findings"], [])
+
+    def test_a_rename_from_a_refused_name_still_gates_the_new_path(self):
+        self._write_finding("HIGH", filepath="app.py")
+        diffs = [{"renamed": {" old.py": "app.py"}}]
+        if os.sep != "\\":
+            diffs.append({"diff": "diff --git \"a/pkg\\\\old.py\" b/app.py\nsimilarity index 100%\n"
+                                  "rename from \"pkg\\\\old.py\"\nrename to app.py\n"})
+        for change in diffs:
+            out = mcp_server.check_change(self.state, **change)
+            self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+            self.assertTrue(any("old.py'" in r for r in out["reasons"]), out["reasons"])
+
+    def test_an_empty_deleted_entry_is_not_a_refused_name(self):
+        out = mcp_server.check_change(self.state, files=["util.py"], deleted=[""], include_coverage=False)
+        self.assertEqual(out["verdict"], "PASS", out["reasons"])
+
+    def test_a_deletion_with_a_refused_name_is_a_review_that_names_the_file(self):
+        self._write_finding("HIGH", filepath="app.py")
+        out = mcp_server.check_change(self.state, files=["util.py"], deleted=[" app.py"])
+        self.assertEqual(out["verdict"], "REVIEW", out["reasons"])
+        self.assertTrue(any("' app.py'" in r for r in out["reasons"]), out["reasons"])
 
     def test_resolve_mitigated_closes_the_loop(self):
         self._write_finding("HIGH")
@@ -503,6 +616,36 @@ class TestPathContainment(unittest.TestCase):
             for stored in ("../outside/util.py", "pkg/../../outside/util.py", str(outside / "util.py"), "esc/util.py"):
                 _was_at(self.state, stored, "util.py")
         self.assertFalse([p for p in seen if str(outside) in p], seen)
+
+    def test_edge_whitespace_is_refused_on_every_platform(self):
+        # Also before the absolute-path and `..` tests: on Windows " C:\\x" and " ../x" are
+        # neither absolute nor start with `..` to Path, and must not walk past them.
+        for name in (" app.py", "app.py ", "pkg/ util.py", " ../outside.py", " C:/outside/secret.py",
+                     " //server/share/file.py", "   "):
+            self.assertEqual(self.state.rel(name), "", repr(name))
+        self.assertEqual(self.state.rel("app.py"), "app.py")
+
+    @unittest.skipIf(os.sep == "\\", "Windows drops edge whitespace from names")
+    def test_edge_whitespace_counts_inside_the_repo_only(self):
+        (self.repo / " odd.py").write_text("x = 1\n", encoding="utf-8")
+        (self.repo / "link.py").symlink_to(self.repo / " odd.py")
+        self.assertEqual(self.state.rel(str(self.repo / "link.py")), "")
+        from unittest import mock
+
+        repo = Path(self.tmp) / " spaced" / "repo"
+        repo.mkdir(parents=True)
+        (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+        with mock.patch.object(self.state, "repo", repo.resolve()):
+            self.assertEqual(self.state.rel(str(repo / "app.py")), "app.py")
+
+    @unittest.skipIf(os.sep == "\\", "a backslash separates paths on Windows")
+    def test_a_backslash_in_a_posix_name_is_refused(self):
+        for name in ("pkg\\util.py", "..\\outside.py"):
+            self.assertEqual(self.state.rel(name), "", repr(name))
+        # The same name spelled absolute is refused too, not unescaped on the way in.
+        (self.repo / "we\\ird.py").write_text("x = 1\n", encoding="utf-8")
+        self.assertEqual(self.state.rel(str(self.repo / "we\\ird.py")), "")
+        self.assertEqual(self.state.rel("app.py"), "app.py")
 
     def test_scan_change_refuses_existing_files_outside_repo(self):
         outside = Path(self.tmp) / "outside.py"

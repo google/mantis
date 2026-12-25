@@ -303,6 +303,30 @@ class TestDedupeLineageAndConsolidation(unittest.IsolatedAsyncioTestCase):
         rb = read_findings(self.db, run_id="r_repo_b")[0]
         self.assertNotEqual(rb["lineage_id"], r1["lineage_id"])
 
+    def test_report_findings_takes_lines_only_from_the_file_it_takes_the_path_from(self):
+        self.rc.active_node = "researcher"
+        jail = Path(self.rc.jail_dir)
+        (jail / "sink.py").write_text("x = 1\n" * 20, encoding="utf-8")
+        (jail / "routes.py").write_text("y = 1\n" * 300, encoding="utf-8")
+        for title, line in (("Line past the end of the sink", 250), ("Line inside the sink", 15)):
+            res = report_findings({"findings": [{
+                "title": title, "severity": "HIGH", "description": title,
+                "code_paths": ["sink.py:5", f"routes.py:{line}"],
+            }]})
+            self.assertIn("SUCCESS", res)
+            row = [r for r in read_findings(self.db, run_id="r_cl3") if r["title"] == title][0]
+            self.assertEqual((row["filepath"], row["line_numbers"]), ("sink.py", [5]))
+
+    def test_report_findings_takes_lines_from_every_spelling_of_its_own_file(self):
+        self.rc.active_node = "researcher"
+        (Path(self.rc.jail_dir) / "sink.py").write_text("x = 1\n" * 200, encoding="utf-8")
+        for title, other in (("Dot spelling", "./sink.py:130"), ("Workspace spelling", "workspace/sink.py:130")):
+            res = report_findings({"findings": [{
+                "title": title, "severity": "HIGH", "description": title, "code_paths": ["sink.py:121", other]}]})
+            self.assertIn("SUCCESS", res)
+            row = [r for r in read_findings(self.db, run_id="r_cl3") if r["title"] == title][0]
+            self.assertEqual((row["filepath"], row["line_numbers"]), ("sink.py", [121, 130]), title)
+
     def test_report_findings_links_a_finding_to_the_prior_one_it_names(self):
         write_findings(self.db, str(self.repo), [{
             "title": "SQL injection in `login`", "severity": "HIGH", "description": "d",

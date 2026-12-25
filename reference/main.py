@@ -809,6 +809,14 @@ def _is_in_scope_code_read(
     if not raw_fp:
         return False
     clean_fp = raw_fp.replace("\\", "/")
+    # read_file also takes the absolute host path, the spelling the seed prompt names.
+    if ctx is not None and ctx.jail_dir and os.path.isabs(clean_fp):
+        try:
+            rel = os.path.relpath(os.path.realpath(clean_fp), os.path.realpath(ctx.jail_dir)).replace(os.sep, "/")
+        except (OSError, ValueError):
+            return False  # a NUL byte or a lone surrogate: no file has this name
+        if rel != ".." and not rel.startswith("../"):
+            clean_fp = rel
     while clean_fp.startswith("./") or clean_fp.startswith("/"):
         clean_fp = clean_fp[2:] if clean_fp.startswith("./") else clean_fp[1:]
     if (
@@ -1150,6 +1158,7 @@ async def _drive_campaign(
                                         "] Deferred per-campaign report ",
                                         "] Zero active findings in scope; recorded clean report summary without LLM call.",
                                         "Skipped stage in static-only sandbox mode.",
+                                        "Skipped stage (sandbox active).",
                                         "Skipped dynamic reproduction in static-only sandbox mode.",
                                     )
                                 )
@@ -1176,6 +1185,7 @@ async def _drive_campaign(
                             # final event. Only the final event is a call.
                             if is_partial:
                                 continue
+                            streamed_partial_text = False
                             _flush_parallel_lines(force=True)
                             call = part.function_call
                             call_name = getattr(call, "name", "unknown_tool")
@@ -4228,6 +4238,20 @@ def _render_group_campaign_context(group: dict, plan: dict) -> str:
         return ""
 
 
+def _keep_chain_records(old_groups: list, new_groups: list) -> None:
+    """Hands a group's chain record to the group a replan kept (same targets).
+
+    The planner builds every group anew, without a chain_id: the kept group
+    would open a duplicate record, or, with no chain restated, file its result
+    against none.
+    """
+    held = {tuple(g["targets"]): g for g in old_groups if g.get("chain_id")}
+    for group in new_groups:
+        prior = held.get(tuple(group["targets"]))
+        if prior:
+            group["chain"], group["chain_id"] = prior["chain"], prior["chain_id"]
+
+
 def _open_chains_for_groups(db_path: str, run_id: str, groups: list) -> None:
     """Opens persistent chain records for groups whose plan carried a chain.
 
@@ -4414,6 +4438,14 @@ async def pipeline(
         banner_resume_flags["--seed-report"] = seed_report_path
     if os.environ.get("VERTEX_FLEX") in ("1", "true", "True"):
         banner_resume_flags["--flex"] = True
+    if exclude_override:
+        banner_resume_flags["--exclude"] = list(exclude_override)
+    if path_root:
+        banner_resume_flags["--path-root"] = os.path.realpath(os.path.expanduser(path_root))
+    if cache_discount_override is not None:
+        banner_resume_flags["--cache-discount"] = f"{cache_discount_override:g}"
+    if changed_files_override:
+        banner_resume_flags["--changed-files"] = list(changed_files_override)
 
     effective_sandbox_override = sandbox_override
     # Auto-resolve unconfigured placeholders if enabled
@@ -6392,6 +6424,7 @@ async def pipeline(
                             ]
                         if new_groups:
                             replan_diff = _planner_mod.diff_campaign_queues(campaign_queue, new_groups)
+                            _keep_chain_records(campaign_queue, new_groups)
                             campaign_queue = new_groups
                             # Groups a replan added may carry new chains; ones
                             # it kept keep their chain_id and are skipped.
@@ -6451,7 +6484,7 @@ async def pipeline(
                     # Its own token share spent is a pause for that campaign,
                     # resumable; a runaway guard is a failure.
                     _note_campaign_spend(
-                        scan_item, campaign_files, budget_ctrl,
+                        pass_resource or scan_item, campaign_files, budget_ctrl,
                         "paused" if be.trigger == "campaign_tokens" else "failed",
                         pause_trigger=str(be.trigger or ""),
                         elapsed_seconds=budget_ctrl.elapsed_seconds - spend_t0)
@@ -6461,7 +6494,7 @@ async def pipeline(
                 # recorded here rather than there.
                 if not run_budget.pause_trigger:
                     run_budget.pause_trigger = str(be.trigger or "budget_exceeded")
-                _note_campaign_spend(scan_item, campaign_files, budget_ctrl, "paused",
+                _note_campaign_spend(pass_resource or scan_item, campaign_files, budget_ctrl, "paused",
                                      pause_trigger=str(be.trigger or "budget_exceeded"),
                                      elapsed_seconds=budget_ctrl.elapsed_seconds - spend_t0)
                 # Report COVERAGE, not just budget. The banner already prints tokens,
@@ -6476,7 +6509,8 @@ async def pipeline(
                 if not pause_banner_shown:
                     pause_banner_shown = True
                     examined_n = len(examined_areas)
-                    planned_n = len(targets_to_scan)
+                    # With several passes each target is planned once per pass.
+                    planned_n = len(campaign_groups) if total_passes > 1 else len(targets_to_scan)
                     pct = (100.0 * examined_n / planned_n) if planned_n else 0.0
                     print("\n" + budget_ctrl.format_pause_banner(
                         trigger=be.details,
@@ -6498,7 +6532,7 @@ async def pipeline(
                     return EXIT_AUTH
                 print(f"PIPELINE CRITICAL ABORT IN TASK ({scan_item}): {e}", file=sys.stderr)
                 failures += 1
-                _note_campaign_spend(scan_item, campaign_files, budget_ctrl, "failed",
+                _note_campaign_spend(pass_resource or scan_item, campaign_files, budget_ctrl, "failed",
                                      elapsed_seconds=budget_ctrl.elapsed_seconds - spend_t0)
             finally:
                 await sandbox.aclose()
@@ -6799,7 +6833,7 @@ async def pipeline(
     try:
         from core.diversity import measure, render_metrics
 
-        for line in render_metrics(measure(findings, examined_areas)):
+        for line in render_metrics(measure(findings, examined_areas, _run_target_anchor)):
             # Counts and ratios only, no repository bytes -> print, not cprint.
             print(f"    {line}")
     except Exception as exc:

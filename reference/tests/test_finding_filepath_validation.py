@@ -680,6 +680,46 @@ class CodePathLineNumberTest(unittest.TestCase):
             lines = {f["title"]: f["line_numbers"] for f in read_findings(db, run_id="r")}
         self.assertEqual(lines, {"symbol": [42], "column": [7], "plain": [9]})
 
+    def test_lines_of_another_cited_file_are_not_lines_of_the_finding(self):
+        import os
+        import tempfile
+
+        from core.database import init_db, read_findings, write_findings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "k.db")
+            init_db(db)
+            write_findings(db, "app.py", [
+                {"title": "own", "description": "d", "filepath": "app.py",
+                 "code_paths": ["util/db.py:8", "app.py:121", "./app.py:130"]},
+                {"title": "other", "description": "d", "filepath": "app.py",
+                 "code_paths": ["util/db.py:8"]},
+            ], run_id="r")
+            lines = {f["title"]: f["line_numbers"] for f in read_findings(db, run_id="r")}
+        self.assertEqual(lines, {"own": [121, 130], "other": None})
+
+    def test_lines_follow_the_path_the_finding_ends_up_with(self):
+        import os
+        import tempfile
+
+        from core.database import init_db, read_findings, write_findings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "k.db")
+            repo = os.path.join(tmp, "repo")
+            os.makedirs(repo)
+            init_db(db)
+            write_findings(db, repo, [
+                {"title": "symbol first", "description": "d",
+                 "code_paths": ["sink.py:handle", "other.py:8", "sink.py:42"]},
+                {"title": "no path", "description": "d", "code_paths": [":42", "sink.py:10"]},
+                {"title": "directory name", "description": "d", "filepath": "repo", "code_paths": ["app.py:42"]},
+                {"title": "directory path", "description": "d", "filepath": repo, "code_paths": ["app.py:43"]},
+            ], run_id="r")
+            got = {f["title"]: (f["filepath"], f["line_numbers"]) for f in read_findings(db, run_id="r")}
+        self.assertEqual(got, {"symbol first": ("sink.py", [42]), "no path": ("sink.py", [10]),
+                               "directory name": ("app.py", [42]), "directory path": ("app.py", [43])})
+
 
 class FreeTextCweTest(unittest.TestCase):
     def test_a_cwe_given_as_words_maps_to_the_same_id(self):

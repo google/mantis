@@ -672,7 +672,7 @@ class BudgetController:
         if self.cached_tokens > 0:
             token_str = (
                 f"{self.accumulated_tokens:,} effective / {token_limit} "
-                f"({self.fresh_tokens:,} fresh + {self.cached_tokens:,} cached @ 0.1x)"
+                f"({self.fresh_tokens:,} fresh + {self.cached_tokens:,} cached @ {self.config.cache_discount:g}x)"
             )
         else:
             token_str = f"{self.accumulated_tokens:,} / {token_limit}"
@@ -751,19 +751,33 @@ class BudgetController:
             parts.append(f"--max-llm-calls {self.config.max_llm_calls * 2}")
         if self.config.max_node_tool_calls > 0:
             parts.append(f"--max-node-tool-calls {self.config.max_node_tool_calls * 2}")
+        given_discount = (resume_flags or {}).get("--cache-discount")
+        if self.config.cache_discount != BudgetConfig.cache_discount and (
+            given_discount is None or given_discount is False
+        ):
+            parts.append(f"--cache-discount {self.config.cache_discount:g}")
         # One-shot CLI overrides (--db, --model, ...) are deliberately NOT
         # persisted to workflow.local.json, so the resume command must carry
         # them itself: a paste that omits --db resumes against the configured
         # default database, not the one this run actually wrote to. Values
         # ride in from the operator's command line but pass through config
         # handling, so they are quoted like every other token.
+        # Control characters go before quoting: removed after it (below), they could
+        # take a quote with them, and a newline would split the command in two.
+        altered = []
         for flag, value in (resume_flags or {}).items():
             if value is False or value is None:
                 continue
             if value is True:
                 parts.append(str(flag))
-            else:
-                parts.append(f"{flag} {shlex.quote(str(value))}")
+                continue
+            for item in value if isinstance(value, list) else [value]:
+                text = " ".join(strip_terminal_control(str(item)).splitlines())
+                if text != str(item) and flag not in altered:
+                    altered.append(flag)
+                # `=` keeps a value that starts with a hyphen from reading as a flag.
+                sep = "=" if isinstance(value, list) or text.startswith("-") else " "
+                parts.append(f"{flag}{sep}{shlex.quote(text)}")
         if workflow:
             parts.append(f"--workflow {shlex.quote(str(Path(workflow).resolve()))}")
         resume_cmd = " ".join(parts)
@@ -772,6 +786,8 @@ class BudgetController:
             "",
             "💡 To resume execution right from this checkpoint with increased budget:",
             f"   {resume_cmd}",
+            *([f"   ⚠️  Control characters were removed from {', '.join(altered)}: "
+               "check the value before you run this."] if altered else []),
             "=" * 80,
         ])
         # Findings text, target paths and recipe names reach this banner from untrusted

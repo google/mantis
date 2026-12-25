@@ -38,7 +38,10 @@ Design rules, in force everywhere in this file:
   the verdict at REVIEW with a reason that names it. No base commit,
   missing or rejected credentials, or nothing launching exit 3 -- a setup
   failure for the workflow's owner, never a verdict code -- so a broken
-  installation is a red check rather than a silent pass. What the model
+  installation is a red check rather than a silent pass. One exception: when
+  the credentials are rejected after a file was scanned and the findings are
+  a BLOCK or fail the job under `--fail-on`, that verdict is reported, with
+  the files left out listed as unaudited and no knowledge exported. What the model
   found or did not find is reported as-is: the verdict is a function of
   findings only.
 - Spend is bounded by this process, in the unit the invoice uses. The run
@@ -146,11 +149,15 @@ SCAN_NOT_APPLICABLE = "not_scannable"
 SCAN_REFUSED = "refused_by_jail"
 # Never launched: the run's wall-clock deadline (--max-run-seconds) or SIGTERM fired first.
 SCAN_DEADLINE_EXCEEDED = "deadline_exceeded"
+# Never launched: an earlier scan of the run was refused by the provider's credentials,
+# and the run stopped there.
+SCAN_AUTH_NOT_REACHED = "not_reached_after_credential_rejection"
 _NOT_LAUNCHED_STATUSES = (
     SCAN_OVER_BUDGET,
     SCAN_NOT_APPLICABLE,
     SCAN_REFUSED,
     SCAN_DEADLINE_EXCEEDED,
+    SCAN_AUTH_NOT_REACHED,
 )
 
 # Well-known non-code binary media, archive, font, and model/data asset suffixes.
@@ -277,7 +284,9 @@ def filter_diff(diff_text: str, keep: set) -> str:
         if section and section_path in keep:
             out.extend(section)
 
-    for raw in str(diff_text or "").splitlines(keepends=True):
+    # git ends a line at "\n" only; splitlines() also splits at a form feed and
+    # others inside a content line, and what follows could read as a new header.
+    for raw in re.findall(r"[^\n]*\n|[^\n]+", str(diff_text or "")):
         if raw.startswith("diff --git "):
             flush()
             section, section_path, in_header = [raw], "", True
@@ -285,7 +294,7 @@ def filter_diff(diff_text: str, keep: set) -> str:
         if in_header and raw.startswith("@@"):
             in_header = False
         elif in_header and raw.startswith("+++ "):
-            path = raw[4:].strip().split("\t")[0]
+            path = raw[4:].rstrip("\r\n").split("\t")[0]
             if path.startswith("b/"):
                 path = path[2:]
             section_path = "" if path == "/dev/null" else path
@@ -1303,7 +1312,9 @@ def run_scans(state: MantisState, rels: List[str], max_llm_calls: int, model: st
     A scan the provider rejected for credentials -- known from the exit
     status the pipeline reserves for it, not from anything in the log --
     ends the loop: every later file would fail the same way, and the caller
-    reports a setup failure rather than N failed scans.
+    reports a setup failure rather than N failed scans, unless a file was
+    scanned first and the findings are a BLOCK or fail the job under
+    `--fail-on`.
 
     With a daily budget in force the platform's meter is read again before
     each file, not only once at the start. The meter lags by minutes, so
@@ -1384,6 +1395,7 @@ def run_scans(state: MantisState, rels: List[str], max_llm_calls: int, model: st
             finally:
                 log.flush()
 
+        auth_stopped_at: Optional[int] = None
         for i, (job_model, rel_fp) in enumerate(jobs):
             if (stop_requested is not None and stop_requested()) or (
                 run_deadline is not None and time.monotonic() >= run_deadline
@@ -1469,6 +1481,7 @@ def run_scans(state: MantisState, rels: List[str], max_llm_calls: int, model: st
                 order = {f: n for n, f in enumerate(rel_fp)}
                 results.extend(sorted(job, key=lambda r: order[r["file"]]))
                 if code == EXIT_AUTH:
+                    auth_stopped_at = i
                     break
                 continue
             if budget_now > 0 and granted < MIN_SCAN_ALLOWANCE:
@@ -1509,7 +1522,17 @@ def run_scans(state: MantisState, rels: List[str], max_llm_calls: int, model: st
                             if code != -1 else False,
             })
             if code == EXIT_AUTH:
+                auth_stopped_at = i
                 break
+    if auth_stopped_at is not None:
+        # The files after the rejected one were never launched: record each, so
+        # a file with earlier coverage is not taken for audited by this run.
+        for later_model, later in jobs[auth_stopped_at + 1:]:
+            for pf in (list(later) if one_process else [later]):
+                results.append({"file": pf, "model": later_model, "returncode": None,
+                                "status": SCAN_AUTH_NOT_REACHED, "seconds": 0.0,
+                                "tokens": 0, "llm_calls": 0, "granted": 0,
+                                "pause_trigger": "", "examined": False})
     if not (stop_requested is not None and stop_requested()) and not index_is_repo_rooted(state):
         try:
             reindex(state)
@@ -1625,6 +1648,15 @@ def build_report(state: MantisState, diff: str, changed: Dict[str, List[int]],
             _gap(report, r["file"],
                  f"Scan of '{r['file']}' {r['status'].replace('_', ' ')}: its content is unaudited.",
                  "Check the scan log and re-run the workflow.")
+        elif r["status"] == SCAN_AUTH_REJECTED:
+            _gap(report, r["file"],
+                 f"Scan of '{r['file']}' was stopped when the provider rejected the credentials: its content is unaudited.",
+                 "Check the credentials and model configured on the workflow step, then re-run.")
+        elif r["status"] == SCAN_AUTH_NOT_REACHED:
+            _gap(report, r["file"],
+                 f"Scan of '{r['file']}' did not run: the provider rejected the credentials on an earlier file, "
+                 "so its content is unaudited.",
+                 "Check the credentials and model configured on the workflow step, then re-run.")
         elif r["status"] == SCAN_DEADLINE_EXCEEDED:
             _gap(report, r["file"],
                  f"Scan of '{r['file']}' did not run before the workflow wall-clock deadline: its content is unaudited.",
@@ -1833,6 +1865,10 @@ def render_annotations(report: Dict[str, Any]) -> List[str]:
             buckets["warning"].append(annotation(
                 "warning", f"Mantis scan of {r['file']} {r['status'].replace('_', ' ')}; "
                            f"see the scan log in the step summary.",
+                title="Mantis: unscanned"))
+        elif r.get("status") in (SCAN_AUTH_REJECTED, SCAN_AUTH_NOT_REACHED):
+            buckets["warning"].append(annotation(
+                "warning", f"Mantis did not scan {r['file']}: the model provider rejected the credentials.",
                 title="Mantis: unscanned"))
         elif r.get("status") == SCAN_REFUSED:
             buckets["warning"].append(annotation(
@@ -2427,13 +2463,41 @@ def _main_body(
             "examined": False,
         })
     rejected = next((r for r in launched_results if r["status"] == SCAN_AUTH_REJECTED), None)
+    auth_report = None
     if rejected:
-        return _not_run(
-            args.summary,
-            f"The model provider rejected the credentials (pipeline exit {EXIT_AUTH}) while "
-            f"scanning '{rejected['file']}'. Check the credentials and model configured on "
-            f"the workflow step; the provider's message is in the scan log: {log_path}",
-            fail_closed=args.fail_closed, github_output=args.github_output)
+        # A finding that already fails the job under `fail-on` (a block, or under
+        # `review` a review) from files that finished before the rejection is still
+        # a result: it goes on to the report, with the rejected and unreached files
+        # listed as unaudited. With no file scanned first there is nothing of this
+        # run to report, and it is "not run" as before.
+        keep = False
+        if any(r["status"] == SCAN_DONE for r in launched_results):
+            # The knowledge refresh is skipped during an outage (below), so the
+            # report built here is the final one.
+            auth_report = build_report(
+                state, diff, changed, results, skipped, log_path,
+                args.fail_on, max_tokens=run_budget, daily=daily,
+                moves=moves, fail_closed=args.fail_closed,
+                knowledge=knowledge,
+                post_diff_min_id=post_diff_min_id)
+            fv = auth_report.get("findings_verdict")
+            keep = fv == VERDICT_BLOCK or exit_code_for(fv, args.fail_on) != EXIT_OK
+            if args.fail_closed and exit_code_for(fv, args.fail_on) == EXIT_OK:
+                # The findings do not fail the job, the outage does: exit 3, as when
+                # nothing was scanned. The refresh workflow lets exit 1 pass.
+                auth_report["exit_code"] = EXIT_INFRA
+            if args.export_knowledge:
+                # After the report: the base's knowledge was read, this is no gap in it.
+                knowledge["error"] = ((knowledge.get("error") or "") +
+                                      " Refresh skipped: the provider rejected the credentials, so the "
+                                      "scan is incomplete and nothing was exported.").strip()
+        if not keep:
+            return _not_run(
+                args.summary,
+                f"The model provider rejected the credentials (pipeline exit {EXIT_AUTH}) while "
+                f"scanning '{rejected['file']}'. Check the credentials and model configured on "
+                f"the workflow step; the provider's message is in the scan log: {log_path}",
+                fail_closed=args.fail_closed, github_output=args.github_output)
     if rels and launched_results and all(r["status"] == SCAN_FAILED and r["returncode"] == -1 for r in launched_results):
         return _not_run(args.summary, f"Every scan failed to launch; see the scan log: {log_path}",
                         fail_closed=args.fail_closed, github_output=args.github_output)
@@ -2445,7 +2509,9 @@ def _main_body(
     # committed knowledge with an empty one and advance its head.
     # (a base file over the size limit comes back as no export plus a note)
     export_blocked = (extracted is not None or bool(note)) and knowledge["imported"] is None
-    if args.export_knowledge and export_blocked:
+    if args.export_knowledge and rejected:
+        pass  # no export during a credential outage: noted above, the scan is incomplete
+    elif args.export_knowledge and export_blocked:
         knowledge["error"] = ((knowledge.get("error") or "") +
                               " Refresh skipped: the base knowledge could not be imported, so nothing "
                               "was exported over it.").strip()
@@ -2508,11 +2574,12 @@ def _main_body(
                                             fail_closed=args.fail_closed,
                                             coverage=report["coverage"]["status"])
     else:
-        report = build_report(state, diff, changed, results, skipped, log_path,
-                              args.fail_on, max_tokens=run_budget, daily=daily,
-                              moves=moves, fail_closed=args.fail_closed,
-                              knowledge=knowledge,
-                              post_diff_min_id=post_diff_min_id)
+        report = auth_report if auth_report is not None else build_report(
+            state, diff, changed, results, skipped, log_path,
+            args.fail_on, max_tokens=run_budget, daily=daily,
+            moves=moves, fail_closed=args.fail_closed,
+            knowledge=knowledge,
+            post_diff_min_id=post_diff_min_id)
         if not changed_all and not moves.get("deleted"):
             report["reasons"].insert(0, "The pull request changes no scannable files.")
     report["ignored"] = ignored

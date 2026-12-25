@@ -690,6 +690,28 @@ class StructuralIndexNodeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Permission denied", out, out)
         self.assertNotIn("function run", out, out)
 
+    async def test_boundary_reads_the_jail_file_when_the_root_has_a_namesake(self):
+        from core.graph_loader import create_structural_index_node
+        from tools.structural_tools import get_function_boundary
+
+        (self.code / "utils.py").write_text(
+            "def root_helper(a):\n    b = a\n    c = b\n    return c\n", encoding="utf-8")
+        (self.code / "app" / "utils.py").write_text(
+            "import os\n\ndef run_cmd(c):\n    os.system(c)\n    return 0\n", encoding="utf-8")
+        self.install_ctx(
+            jail_dir=str(self.code / "app"),
+            target_file=str(self.code / "app" / "utils.py"),
+            path_root=str(self.code),
+        )
+        mock_ctx = MagicMock()
+        mock_ctx.state = {}
+        await create_structural_index_node("structural_index")._func(mock_ctx, node_input=None)
+        for spelling in ("utils.py", "app/utils.py"):
+            out = await get_function_boundary(spelling, 4)
+            self.assertIn("run_cmd", out.splitlines()[0], out)
+            self.assertIn("return 0", out, out)
+            self.assertNotIn("root_helper", out, out)
+
     async def test_node_without_target_skips_and_routes_on(self):
         from core.graph_loader import create_structural_index_node
         self.install_ctx(jail_dir="")

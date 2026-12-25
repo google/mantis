@@ -94,11 +94,23 @@ cd reference
 
 ## Self-hosting
 
-Self-hosting Qwen3 behind your own OpenAI-compatible SGLang or vLLM server
-should also work using `--model openai/<served-model-name>`, `--api-base`,
-`--max-input-tokens`, and `--timeout 600` (with tool-call parsing enabled on the
-server), though Mantis has only been verified end-to-end against the Vertex AI
-Model Garden deployments above.
+Self-hosting Qwen checkpoints (including Qwen3, Qwen3.8, and Qwen4) behind any
+OpenAI-compatible server with tool-call parsing enabled works using
+`--model openai/<served-model-name>`, `--api-base`, `--max-input-tokens`, and
+`--timeout 600` (or higher).
+
+### Local and self-hosted notes
+
+- **Context-window headroom:** Local and self-hosted model IDs are absent from
+  LiteLLM's registry, so `--max-input-tokens` acts as a direct input cap. Set it
+  **below** your server's configured context window to leave headroom for output
+  and reasoning tokens.
+- **Reasoning effort:** Dense `Qwen3.8-27B` checkpoints spend most output tokens
+  in reasoning at `--reasoning-effort high`; prefer `medium` or `low` for faster
+  multi-stage scans.
+- **Timeouts:** Increase `--timeout` (for example `600`–`900`s) on slower local
+  or single-GPU servers where long thinking or tool-call turns can exceed the
+  default stream timeout.
 
 ## Troubleshooting
 

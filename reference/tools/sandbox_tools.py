@@ -67,14 +67,14 @@ _FRAME_SYMBOL_RES = [
 _GO_PANIC_HEADER_RE = re.compile(r"^panic:\s+", re.M)
 _GO_GOROUTINE_RE = re.compile(r"^goroutine\s+\d+\s+\[", re.M)
 _GO_FRAME_RE = re.compile(
-    r"^(?:[A-Za-z0-9_./()-]+/)?([A-Za-z_][\w()*]*\.[A-Za-z_]\w*)\([^\n]*\)\r?\n\t[^\n]+\.go:\d+",
+    r"^(?:[A-Za-z0-9_./()-]+/)?([A-Za-z_]\w*(?:\.(?:\(\*\w+\)|\w+))+)\([^\n]*\)\r?\n\t[^\n]+\.go:\d+",
     re.M,
 )
 
-_RUST_PANIC_HEADER_RE = re.compile(r"^thread\s+'[^']+'\s+panicked\s+at\s+\S+:\d+:\d+:", re.M)
+_RUST_PANIC_HEADER_RE = re.compile(r"^thread\s+'[^']+'\s+(?:\(\d+\)\s+)?panicked\s+at\s+\S+:\d+:\d+:", re.M)
 _RUST_BACKTRACE_HDR_RE = re.compile(r"^stack backtrace:\s*$", re.M)
 _RUST_FRAME_RE = re.compile(
-    r"^\s*\d+:\s+(?:0x[0-9a-fA-F]+\s+-\s+)?([A-Za-z_][\w:$<>]*?)(?:::h[0-9a-fA-F]{16})?\s*$",
+    r"^\s*\d+:\s+(?:0x[0-9a-fA-F]+\s+-\s+)?([A-Za-z_][\w:$]*?|(?:[A-Za-z_][\w:$]*)?<[\w:$<> ,&]+>[\w:$]*?)(?:::h[0-9a-fA-F]{16})?[ \t\r]*$",
     re.M,
 )
 
@@ -238,6 +238,8 @@ def _is_launcher_enoent(output: str, exit_code: int) -> bool:
         return False
     if "no such file or directory" not in (output or "").lower():
         return False
+    if _SANITIZER_HEADER.search(output):
+        return False  # the target ran and crashed; the words are its own output
     if _SHELL_LAUNCHER_FAIL_RE.search(output) or _ENV_LAUNCHER_FAIL_RE.search(output) or _CLI_MISSING_SCRIPT_RE.search(output):
         return True
     return not _has_target_traceback_frame(output)

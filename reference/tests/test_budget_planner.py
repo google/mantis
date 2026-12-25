@@ -352,6 +352,50 @@ class TestResumeCommandRaisesTheBudget(unittest.TestCase):
             self.assertIn(expected, ctrl.format_pause_banner(trigger="token_budget"))
 
 
+class TestBannerCacheDiscount(unittest.TestCase):
+    def test_the_banner_names_and_resumes_with_the_weight_the_run_used(self):
+        for weight, shown, flag in ((1.0, "@ 1x)", "--cache-discount 1"), (0.0, "@ 0x)", "--cache-discount 0"),
+                                    (0.1, "@ 0.1x)", "")):
+            ctrl = BudgetController(config=_quiet_config(cache_discount=weight), run_id="r")
+            ctrl.record_tokens(1000, 900)
+            banner = ctrl.format_pause_banner(trigger="token_budget")
+            self.assertIn(shown, banner)
+            resume_line = next(l for l in banner.splitlines() if "--resume" in l)
+            self.assertIn(flag, resume_line)
+            self.assertEqual("--cache-discount" in resume_line, bool(flag))
+
+
+class TestResumeCommandQuoting(unittest.TestCase):
+    def _command(self, flags):
+        ctrl = BudgetController(config=_quiet_config(), run_id="r")
+        banner = ctrl.format_pause_banner(trigger="token_budget", resume_flags=flags)
+        return banner, next(l for l in banner.splitlines() if "--resume" in l)
+
+    def test_a_control_character_cannot_open_the_quotes_or_split_the_command(self):
+        import shlex
+
+        for flag, paths, want in (
+            ("--changed-files", ["a\x1b", "b;cmd;#.py"], ["--changed-files=a", "--changed-files=b;cmd;#.py"]),
+            ("--changed-files", ["a\nb.py"], ["--changed-files=a b.py"]),
+            ("--focus", "a\x07'b\r\nc", ["--focus", "a'b c"]),
+        ):
+            banner, line = self._command({flag: paths})
+            args = shlex.split(line)
+            self.assertEqual(args[-len(want):], want, line)
+            self.assertIn(f"Control characters were removed from {flag}", banner)
+        self.assertNotIn("Control characters", self._command({"--changed-files": ["a b.py"]})[0])
+
+    def test_a_value_that_starts_with_a_hyphen_parses_back(self):
+        import shlex
+
+        from scripts.launch import build_parser
+
+        _, line = self._command({"--changed-files": ["-x.py"], "--exclude": ["-foo", "vendor"], "--focus": "-y"})
+        args = shlex.split(line)
+        ns, _rest = build_parser().parse_known_args(args[args.index("--resume"):])
+        self.assertEqual((ns.changed_files, ns.exclude, ns.focus), (["-x.py"], ["-foo", "vendor"], "-y"))
+
+
 class TestResumeCommandCarriesOverrides(unittest.TestCase):
     """One-shot CLI overrides are never persisted, so the banner's resume
     command must restate them: a paste that omits --db resumes against the
@@ -1472,6 +1516,104 @@ class TestReplanSpendReachesTheRun(unittest.TestCase):
         self.assertEqual(rc, 0, out.getvalue() + err.getvalue())
         self.assertEqual(seen["propose"], [("vendor",)])
         self.assertTrue(seen["replan"] and all(e == ("vendor",) for e in seen["replan"]), seen)
+
+
+class TestPausedRunRestatesItsScope(unittest.TestCase):
+    def _run(self, repo, db, campaign, **kwargs):
+        import asyncio
+        import contextlib
+        import io
+
+        import main as mantis_main
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "dummy", "MANTIS_LLM_STREAM": "0"}, clear=True), \
+             patch.object(mantis_main, "execute_sub_task", side_effect=campaign), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = asyncio.run(mantis_main.pipeline(
+                scan_target=str(repo), db_override=db, model_override="openai/gpt-5",
+                api_base_override="http://127.0.0.1:9", sandbox_override="static-only",
+                auto_configure=False, load_local=False, assume_yes=True, no_memory=True, **kwargs))
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_the_resume_command_keeps_what_the_run_was_limited_to(self):
+        import shlex
+
+        from core.budget import BudgetExceededError
+        from core.database import init_db
+
+        tmp = tempfile.TemporaryDirectory(prefix="mantis_test_pause_")
+        self.addCleanup(tmp.cleanup)
+        repo = Path(os.path.realpath(tmp.name)) / "repo"
+        (repo / "svc").mkdir(parents=True)
+        (repo / "svc" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        db = str(repo.parent / "knowledge.db")
+        init_db(db)
+
+        async def _campaign(*_args, **_kwargs):
+            raise BudgetExceededError("token_budget", 2, 1, "r", "spent")
+
+        for kwargs, flags in (
+            ({"scan_mode_override": "whole", "exclude_override": ["vendor", "*_pb2.py"], "path_root": str(repo)},
+             ["--exclude=vendor", "--exclude=*_pb2.py", "--path-root", str(repo)]),
+            ({"scan_mode_override": "changed", "changed_files_override": ["app.py"]}, ["--changed-files=app.py"]),
+            ({"scan_mode_override": "whole", "cache_discount_override": 0.1}, ["--cache-discount", "0.1"]),
+            ({"scan_mode_override": "whole", "cache_discount_override": 0.0}, ["--cache-discount", "0"]),
+        ):
+            _rc, out, err = self._run(repo / "svc", db, _campaign, **kwargs)
+            line = next((l for l in out.splitlines() if "--resume" in l and "--max-time" in l), "")
+            self.assertTrue(line, out + err)
+            args = shlex.split(line)
+            at = args.index(flags[0])
+            self.assertEqual(args[at:at + len(flags)], flags)
+            self.assertLessEqual(line.count("--cache-discount"), 1)
+
+
+class TestLaterPassOutcomeIsReported(unittest.TestCase):
+    def _run(self, repo, db, campaign, **kwargs):
+        import asyncio
+        import contextlib
+        import io
+
+        import main as mantis_main
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "dummy", "MANTIS_LLM_STREAM": "0"}, clear=True), \
+             patch.object(mantis_main, "execute_sub_task", side_effect=campaign), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = asyncio.run(mantis_main.pipeline(
+                scan_target=str(repo), db_override=db, model_override="openai/gpt-5",
+                api_base_override="http://127.0.0.1:9", sandbox_override="static-only",
+                auto_configure=False, load_local=False, assume_yes=True, no_memory=True, **kwargs))
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_a_pause_in_the_second_pass_is_not_hidden_by_the_first(self):
+        import main as mantis_main
+        from core.budget import BudgetExceededError
+        from core.database import init_db
+
+        tmp = tempfile.TemporaryDirectory(prefix="mantis_test_pause_")
+        self.addCleanup(tmp.cleanup)
+        repo = Path(os.path.realpath(tmp.name)) / "repo"
+        (repo / "svc").mkdir(parents=True)
+        (repo / "svc" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        db = str(repo.parent / "knowledge.db")
+        init_db(db)
+        ran = []
+
+        async def _campaign(*_args, **kwargs):
+            ran.append(1)
+            if len(ran) == 2:
+                raise BudgetExceededError("token_budget", 2, 1, "r", "spent")
+            kwargs["budget_controller"].audit_code_reads += 1
+            return False
+
+        self.addCleanup(mantis_main._SPEND_REPORT.clear)
+        mantis_main._SPEND_REPORT.clear()
+        _rc, out, err = self._run(repo, db, _campaign, scan_mode_override="whole", passes=2)
+        campaigns = mantis_main._SPEND_REPORT["campaigns"]
+        self.assertEqual([c["status"] for c in campaigns.values()], ["done", "paused"], out + err)
+        self.assertIn("examined 1 of 2 whole target(s) (50.0%); 1 never opened", out)
 
 
 class TestSteeringTrustSplit(unittest.IsolatedAsyncioTestCase):
