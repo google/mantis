@@ -307,7 +307,7 @@ the result:
   read for the daily budget (the service account needs
   `roles/monitoring.viewer`). The summary names what is missing. A rejected
   credential is reported this way, once, rather than as a failed scan on every
-  file.
+  file. The one exception is described with the setup failure rules below.
 - A verdict and a summary: done. Pull requests from branches of the repository
   now trigger it on their own; forks are skipped by the `if`.
 
@@ -642,6 +642,13 @@ meter unreadable, nothing launched) is reported as **not run**: an annotation, a
 summary saying what to fix, a `verdict` output of `NOT_RUN`, and exit 3 under
 `fail-closed`, exit 0 otherwise. Never a verdict on the pull request, never a
 silent pass.
+
+One exception: when the credentials are rejected after at least one file was
+scanned, and the findings are a `BLOCK` or fail the job under `fail-on`, the
+verdict is reported and the job follows the two policies as usual. The rejected
+file and the files after it are listed as unaudited, and no knowledge is
+exported. Under `fail-closed`, a `BLOCK` that `fail-on` does not fail the job on
+still exits 3, because the outage left the scan incomplete.
 
 Annotations: direct findings are warnings (errors when `fail-on` would fail the
 job on them); same-file and caller-radius findings are notices; unscanned files

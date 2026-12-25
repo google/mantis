@@ -1012,6 +1012,58 @@ class TestKnownFindingsFollowFiles(DriverCase):
                                           "fail_closed": False})
         self.assertIn("2 changed file(s) were not fully audited. The job does not fail", partial)
 
+    def test_a_credential_rejection_on_a_later_file_keeps_the_block_already_found(self):
+        self.seed_known("app.py")
+
+        launched = []
+
+        def scan(state, target, *a, **k):
+            # Files are scanned one after the other: the second one is rejected.
+            launched.append(target)
+            if len(launched) > 1:
+                return [sys.executable, "-c", f"import sys; sys.exit({pr_scan.EXIT_AUTH})"]
+            return fake_scan()(state, target, *a, **k)
+
+        rc, out = self.run_with_seed("--fail-on", "block", scan=scan)
+        self.assertEqual(rc, pr_scan.EXIT_FAILED_GATE, out)
+        rep = self.report()
+        self.assertEqual(rep["findings_verdict"], "BLOCK", rep["reasons"])
+        self.assertEqual(len(launched), 2, launched)
+        self.assertEqual([g["file"] for g in rep["coverage"]["unaudited"]], ["new.py"], rep["coverage"])
+        self.assertNotEqual(rep["coverage"]["status"], "complete")
+
+    def test_a_review_level_finding_survives_a_rejection_under_fail_on_review(self):
+        # A known high finding in app.py far from the change is a REVIEW, not a BLOCK:
+        # under fail-on review it fails the job, so a later rejection must not turn it
+        # into "not run".
+        self.seed_known("app.py", line=40)
+        launched = []
+
+        def scan(state, target, *a, **k):
+            launched.append(target)
+            if len(launched) > 1:
+                return [sys.executable, "-c", f"import sys; sys.exit({pr_scan.EXIT_AUTH})"]
+            return fake_scan()(state, target, *a, **k)
+
+        rc, out = self.run_with_seed("--fail-on", "review", scan=scan)
+        rep = self.report()
+        self.assertEqual(rep["findings_verdict"], "REVIEW", rep["reasons"])
+        self.assertEqual(rc, pr_scan.EXIT_FAILED_GATE, out)
+        # Under fail-on block the same run is not a failure of the gate.
+        launched.clear()
+        rc, out = self.run_with_seed("--fail-on", "block", scan=scan)
+        self.assertEqual(rc, pr_scan.EXIT_OK, out)
+
+    def test_a_rejection_on_the_first_file_is_not_a_run_even_with_a_known_block(self):
+        # Nothing of this run was scanned before the rejection, so a block known
+        # from the base alone is not a result of the run: it is reported as not run.
+        self.seed_known("app.py")
+        rejecting = lambda *a, **k: [sys.executable, "-c", f"import sys; sys.exit({pr_scan.EXIT_AUTH})"]
+        rc, out = self.run_with_seed("--fail-on", "block", scan=rejecting)
+        self.assertEqual(rc, pr_scan.EXIT_OK, out)
+        self.assertIn("rejected the credentials", out)
+        self.assertFalse(self.out_json.exists())
+
     def test_a_deleted_file_with_a_finding_is_a_review(self):
         # gone.py is deleted between base and head in the fixture.
         self.seed_known("gone.py", title="Hardcoded secret", severity="HIGH")
@@ -1548,6 +1600,30 @@ class KnowledgeCase(DriverCase):
 
 
 class TestKnowledgeInTheRun(KnowledgeCase):
+    def test_files_after_a_credential_rejection_are_recorded_and_not_taken_for_covered(self):
+        # app.py is covered by the base's coverage. With a1.py scanned, a2.py
+        # rejected and app.py never reached, app.py must show as unaudited, not
+        # as covered by the earlier run.
+        self.commit_pr({"a1.py": "def one():\n    return 1\n", "a2.py": "def two():\n    return 2\n"})
+        launched = []
+
+        def scan(state, target, *a, **k):
+            launched.append(target)
+            if len(launched) == 2:
+                return [sys.executable, "-c", f"import sys; sys.exit({pr_scan.EXIT_AUTH})"]
+            return fake_scan()(state, target, *a, **k)
+
+        # Fail on the knowledge itself being rewritten is not needed: a known HIGH
+        # on app.py and a finished first file make the run report, not stop.
+        rc, out = self.run_main("--fail-on", "block", scan=scan)
+        rep = self.report()
+        statuses = {r["file"]: r["status"] for r in rep["scan"]["results"]}
+        self.assertEqual(statuses.get("a2.py"), pr_scan.SCAN_AUTH_REJECTED, statuses)
+        self.assertEqual(statuses.get("app.py"), pr_scan.SCAN_AUTH_NOT_REACHED, statuses)
+        unaudited = {g["file"] for g in rep["coverage"]["unaudited"]}
+        self.assertTrue({"a2.py", "app.py"} <= unaudited, rep["coverage"])
+        self.assertEqual(rep["usage"]["files_scanned"], 2, rep["usage"])
+
     def test_ignored_changes_do_not_hide_a_deleted_known_finding(self):
         (self.repo / "app.py").unlink()
         _git(self.repo, "add", "-A")
@@ -1731,6 +1807,41 @@ class TestKnowledgeRefresh(KnowledgeCase):
         self.assertIn("Refresh skipped", rep["knowledge"]["error"])
         self.assertEqual((out_dir / "findings.jsonl").read_text(encoding="utf-8"), "COMMITTED\n")
         self.assertEqual((out_dir / "manifest.json").read_text(encoding="utf-8"), "COMMITTED\n")
+
+    def test_a_credential_outage_keeps_the_block_and_exports_nothing(self):
+        # The refresh archives a finding the rescan did not find again; during an
+        # outage the rescan is incomplete, so it must neither archive nor export.
+        self.commit_pr({"a1.py": "def one():\n    return 1\n"})
+        out_dir = Path(self.tmp) / "export"
+        launched = []
+
+        def scan(state, target, *a, **k):
+            launched.append(target)
+            if len(launched) > 1:
+                return [sys.executable, "-c", f"import sys; sys.exit({pr_scan.EXIT_AUTH})"]
+            return fake_scan()(state, target, *a, **k)
+
+        rc, out, _ = self.refresh("--fail-on", "block", scan=scan)
+        rep = self.report()
+        self.assertEqual(rep["findings_verdict"], "BLOCK", rep["reasons"])
+        self.assertEqual(rc, pr_scan.EXIT_FAILED_GATE, out)
+        self.assertEqual(rep["knowledge"].get("archived") or [], [], rep["knowledge"])
+        self.assertIn("Refresh skipped", rep["knowledge"]["error"])
+        self.assertFalse((out_dir / "findings.jsonl").exists(), "nothing is exported during an outage")
+        self.assertFalse([r for r in rep["reasons"] if "could not be read" in r], rep["reasons"])
+        self.assertRegex(out, r"::warning [^\n]*did not scan [^\n]*rejected the credentials")
+
+        # The outage itself fails the job under fail-closed when fail-on does not.
+        for extra, want in (
+            (("--fail-closed",), pr_scan.EXIT_INFRA),
+            (("--fail-closed", "--fail-on", "block"), pr_scan.EXIT_FAILED_GATE),
+            ((), pr_scan.EXIT_OK),
+        ):
+            launched.clear()
+            rc, out, _ = self.refresh(*extra, scan=scan)
+            rep = self.report()
+            self.assertEqual((rc, rep["exit_code"], rep["findings_verdict"]), (want, want, "BLOCK"), extra)
+            self.assertFalse((out_dir / "findings.jsonl").exists(), extra)
 
     def test_refound_lineage_stays_open(self):
         refound = {"title": "Known issue in helper", "severity": "HIGH", "status": "confirmed",
