@@ -238,6 +238,8 @@ def _is_launcher_enoent(output: str, exit_code: int) -> bool:
         return False
     if "no such file or directory" not in (output or "").lower():
         return False
+    if _SANITIZER_HEADER.search(output):
+        return False  # the target ran and crashed; the words are its own output
     if _SHELL_LAUNCHER_FAIL_RE.search(output) or _ENV_LAUNCHER_FAIL_RE.search(output) or _CLI_MISSING_SCRIPT_RE.search(output):
         return True
     return not _has_target_traceback_frame(output)

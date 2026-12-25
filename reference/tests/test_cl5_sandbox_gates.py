@@ -168,6 +168,23 @@ class SandboxGateInvariantsTest(IsolatedAsyncioTestCase):
         finally:
             current_run_context.reset(tok)
 
+    async def test_a_sanitizer_crash_after_a_missing_file_warning_is_evidence_for_its_own_sink_only(self):
+        warning = "warning: /etc/app.conf: No such file or directory\n"
+        crash = ("==42==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\n"
+                 "    #0 0x4005d4 in parse_header /w/a.c:7\n")
+
+        async def exec_crash(cmd, timeout, env_vars, files):
+            return ExecutionResult(stdout="", stderr=warning + crash, exit_code=1, timed_out=False)
+
+        for sink, want in (("parse_header", True), ("other_fn", False)):
+            ctx = RunContext(jail_dir="/tmp", db_path="", active_node="reproducer", sandbox=_StubDynamicEnv(exec_crash))
+            tok = current_run_context.set(ctx)
+            try:
+                res = await run_sandbox_with_evidence("./poc", finding_id=1, sink_symbol=sink)
+            finally:
+                current_run_context.reset(tok)
+            self.assertEqual((res["evidence_present"], res["ran"]), (want, want), res)
+
     async def test_echoed_sentinel_in_patcher_stderr_does_not_fail_valid_patch(self):
         with tempfile.TemporaryDirectory() as td:
             db_p = str(Path(td) / "k.db")
