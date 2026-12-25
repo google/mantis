@@ -4438,6 +4438,14 @@ async def pipeline(
         banner_resume_flags["--seed-report"] = seed_report_path
     if os.environ.get("VERTEX_FLEX") in ("1", "true", "True"):
         banner_resume_flags["--flex"] = True
+    if exclude_override:
+        banner_resume_flags["--exclude"] = list(exclude_override)
+    if path_root:
+        banner_resume_flags["--path-root"] = os.path.realpath(os.path.expanduser(path_root))
+    if cache_discount_override is not None:
+        banner_resume_flags["--cache-discount"] = f"{cache_discount_override:g}"
+    if changed_files_override:
+        banner_resume_flags["--changed-files"] = list(changed_files_override)
 
     effective_sandbox_override = sandbox_override
     # Auto-resolve unconfigured placeholders if enabled
