@@ -4614,6 +4614,10 @@ async def pipeline(
             print(f"Error: {mode_err}", file=sys.stderr)
             return EXIT_USAGE
     run_id = resume_run_id if resume_run_id else str(uuid.uuid4())
+    # Trace export installs as soon as the run id exists: direct planner
+    # calls happen before the Runner below, and ADK spans are discarded
+    # unless a provider is installed. Inert without an OTEL endpoint.
+    install_trace_export(run_id)
     # The model this run uses, written down once so every record the run
     # leaves -- findings, learnings, coverage, spend, all keyed by run id --
     # can say who produced it. Knowledge built by several models depends on
@@ -5737,10 +5741,6 @@ async def pipeline(
     )
     _SPEND_REPORT["sessions_db_path"] = sessions_db_path
     session_service = _PatientSqliteSessionService(db_path=sessions_db_path)
-    # ADK's spans are discarded unless a provider is installed, and only
-    # `adk web` installs one. Inert unless an OTEL_EXPORTER_OTLP_* endpoint is
-    # set; the --parallel workers below share this process-wide provider.
-    install_trace_export(run_id)
     runner = Runner(
         app=run_app,
         session_service=session_service

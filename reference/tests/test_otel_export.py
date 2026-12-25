@@ -455,5 +455,83 @@ class WiringTest(unittest.TestCase):
             self.assertEqual(order, ["spend", "otel"])
 
 
+class ModelCallSpanTest(_OTelTestCase):
+  """Direct model calls (planner/consolidator/graph_loader) emit spans."""
+
+  def _install(self) -> InMemorySpanExporter:
+    exporter = InMemorySpanExporter()
+    self._replace_adk_exporters(exporter, delay_millis=10)
+    with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+      self.assertTrue(otel_export.install_trace_export('run-1'))
+    return exporter
+
+  def _flush(self, exporter: InMemorySpanExporter):
+    otel_export.shutdown_trace_export()
+    return exporter.get_finished_spans()
+
+  def test_usage_recorded_without_content(self) -> None:
+    exporter = self._install()
+    usage = types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=11,
+        candidates_token_count=7,
+        thoughts_token_count=3,
+        cached_content_token_count=5,
+    )
+    with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+      with otel_export.model_call_span(
+          stage='planner', model='test-model'
+      ) as recorder:
+        recorder.record_usage(usage)
+    spans = self._flush(exporter)
+    self.assertEqual(len(spans), 1)
+    span = spans[0]
+    self.assertEqual(span.name, 'generate_content test-model')
+    attrs = dict(span.attributes or {})
+    self.assertEqual(attrs.get('gen_ai.operation.name'), 'generate_content')
+    self.assertEqual(attrs.get('gen_ai.request.model'), 'test-model')
+    self.assertEqual(attrs.get('mantis.stage'), 'planner')
+    self.assertEqual(attrs.get('gen_ai.usage.input_tokens'), 11)
+    # candidates_token_count only: thoughts are already included upstream.
+    self.assertEqual(attrs.get('gen_ai.usage.output_tokens'), 7)
+    self.assertEqual(attrs.get('gen_ai.usage.reasoning_tokens'), 3)
+    self.assertEqual(attrs.get('gen_ai.usage.cache_read_input_tokens'), 5)
+    for key, value in attrs.items():
+      self.assertNotIn(_SECRET, str(value), key)
+      self.assertNotIn('prompt', key)
+      self.assertNotIn('content', key.replace('cache_read_input_tokens', ''))
+
+  def test_exception_marks_error_and_reraises(self) -> None:
+    exporter = self._install()
+    with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+      with self.assertRaises(ValueError):
+        with otel_export.model_call_span(stage='consolidator', model='m'):
+          raise ValueError('boom-secret-detail')
+    spans = self._flush(exporter)
+    self.assertEqual(len(spans), 1)
+    span = spans[0]
+    self.assertEqual(span.status.status_code.name, 'ERROR')
+    attrs = dict(span.attributes or {})
+    self.assertEqual(attrs.get('error.type'), 'ValueError')
+    for value in attrs.values():
+      self.assertNotIn('boom-secret-detail', str(value))
+
+  def test_cancelled_ends_without_error(self) -> None:
+    exporter = self._install()
+    with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+      with self.assertRaises(asyncio.CancelledError):
+        with otel_export.model_call_span(stage='calibrator', model='m'):
+          raise asyncio.CancelledError()
+    spans = self._flush(exporter)
+    self.assertEqual(len(spans), 1)
+    self.assertNotEqual(spans[0].status.status_code.name, 'ERROR')
+
+  def test_noop_when_export_off(self) -> None:
+    # setUp popped the endpoint vars: span is a no-op recorder.
+    self.assertFalse(otel_export.trace_export_requested())
+    with otel_export.model_call_span(stage='handoff', model='m') as recorder:
+      recorder.record_usage(types.GenerateContentResponseUsageMetadata(prompt_token_count=1))
+      recorder.record_usage(object())
+
+
 if __name__ == "__main__":
     unittest.main()
