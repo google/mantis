@@ -1550,25 +1550,6 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
         for obj in findings:
             finding = obj.model_dump() if hasattr(obj, "model_dump") else (obj if isinstance(obj, dict) else dict(obj))
             code_paths = finding.get("code_paths") or []
-            raw_lines = finding.get("line_numbers")
-            if not raw_lines and code_paths:
-                extracted_lines = []
-                for cp in code_paths:
-                    # path:line, path:line:column or path:line:symbol
-                    m = re.search(r":(\d+)(?::|$)", str(cp).strip())
-                    if m:
-                        extracted_lines.append(int(m.group(1)))
-                if extracted_lines:
-                    raw_lines = extracted_lines
-
-            if raw_lines and isinstance(raw_lines, (list, tuple, set)):
-                try:
-                    line_numbers = json.dumps(sorted(list(raw_lines)))
-                except Exception:
-                    line_numbers = json.dumps(list(raw_lines))
-            else:
-                line_numbers = "[]"
-
             # Graph status authority: Initial status is owned by the graph/harness or finding (default 'reported')
             # Folded at the door: FindingSchema spells statuses UPPERCASE while every
             # comparison in this file and memory.py is lowercase. A status stored in
@@ -1598,6 +1579,32 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
 
             if not raw_fp and filepath and not os.path.isdir(filepath):
                 raw_fp = filepath
+
+            raw_lines = finding.get("line_numbers")
+            if not raw_lines and code_paths:
+                extracted_lines = []
+                # Only lines of the finding's own file: a line of another file on the
+                # path would ground it to an unrelated function here.
+                line_file = canonical_filepath(raw_fp)
+                for cp in code_paths:
+                    # path:line, path:line:column or path:line:symbol
+                    entry = str(cp).strip()
+                    m = re.search(r":(\d+)(?::|$)", entry)
+                    if not m:
+                        continue
+                    cited = canonical_filepath(entry[:m.start()])
+                    if cited and cited == line_file:
+                        extracted_lines.append(int(m.group(1)))
+                if extracted_lines:
+                    raw_lines = extracted_lines
+
+            if raw_lines and isinstance(raw_lines, (list, tuple, set)):
+                try:
+                    line_numbers = json.dumps(sorted(list(raw_lines)))
+                except Exception:
+                    line_numbers = json.dumps(list(raw_lines))
+            else:
+                line_numbers = "[]"
 
             raw_id = finding.get("id")
             explicit_id: Optional[int] = None

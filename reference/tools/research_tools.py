@@ -34,6 +34,7 @@ from core.schemas import (
     VulnerabilityReport,
 )
 from core.database import (
+    canonical_filepath,
     write_findings,
     read_findings,
     merge_findings,
@@ -1285,6 +1286,7 @@ def report_findings(report: ReportedFindingsBatch) -> str:
         # Validate and repair finding filepaths and line numbers per item so a
         # single malformed citation never discards sibling valid findings.
         missing_fp_errors: "dict[int, str]" = {}
+        lines_from_paths: "set[int]" = set()
         for idx, f in enumerate(findings):
             f_dict = f.model_dump() if hasattr(f, "model_dump") else (f if isinstance(f, dict) else dict(f))
             raw_fp = (f_dict.get("filepath") or "").strip()
@@ -1317,7 +1319,8 @@ def report_findings(report: ReportedFindingsBatch) -> str:
                         if cand_path and not cand_path.endswith(("/", "\\")):
                             if not extracted_fp:
                                 extracted_fp = cand_path
-                            if cand_lines and not bad_rng:
+                            # Lines of another file on the path are not lines of this one.
+                            if cand_lines and not bad_rng and cand_path == extracted_fp:
                                 extracted_lines.extend(cand_lines)
                     elif cp_clean and "://" not in cp_clean and ":" not in cp_clean and not cp_clean.endswith(("/", "\\")):
                         if not extracted_fp:
@@ -1328,6 +1331,8 @@ def report_findings(report: ReportedFindingsBatch) -> str:
                         f.filepath = extracted_fp
                     elif isinstance(f, dict):
                         f["filepath"] = extracted_fp
+                    if not f_dict.get("line_numbers"):
+                        lines_from_paths.add(idx)
                     if extracted_lines and not f_dict.get("line_numbers"):
                         if hasattr(f, "line_numbers"):
                             f.line_numbers = extracted_lines
@@ -1432,6 +1437,20 @@ def report_findings(report: ReportedFindingsBatch) -> str:
                         f.filepath = single_target_rel
                     elif isinstance(f, dict):
                         f["filepath"] = single_target_rel
+                if idx in lines_from_paths:
+                    # Again from the repaired paths: two spellings of the finding's
+                    # own file are only now the same one.
+                    f_cur = f.model_dump() if hasattr(f, "model_dump") else dict(f)
+                    own = canonical_filepath(str(f_cur.get("filepath") or ""))
+                    own_lines = []
+                    for cp in f_cur.get("code_paths") or []:
+                        parsed_cp = _parse_code_path_entry(str(cp).strip(), jail_root=jail_real_dir, workdir=workdir)
+                        if parsed_cp is not None and not parsed_cp[3] and canonical_filepath(parsed_cp[0]) == own:
+                            own_lines.extend(parsed_cp[1])
+                    if own_lines and hasattr(f, "line_numbers"):
+                        f.line_numbers = own_lines
+                    elif own_lines and isinstance(f, dict):
+                        f["line_numbers"] = own_lines
                 valid_findings.append(f)
 
         all_problems = list(dict.fromkeys(all_problems))
