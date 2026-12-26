@@ -906,6 +906,74 @@ own `generate_content {model}` span (the `mantis.stage` attribute says which
 caller it was). Like every other span it carries token usage only — never prompt
 or response content.
 
+## Optional Antigravity SDK Backend
+
+By default every agent stage runs on ADK's `LlmAgent` with LiteLLM
+(`sdk: "adk"`), and the core install stays pure OSS. You can optionally run
+individual stages (or the full pipeline's agent stages) on the
+`google-antigravity` SDK in tool-parity mode, keeping ADK's `Workflow`,
+deterministic gates, and `knowledge.db` as the outer harness.
+
+Install the optional hash-pinned dependency (Python 3.12–3.13; bundles the
+`localharness` binary):
+
+```bash
+pip install --require-hashes -r reference/requirements-antigravity.txt
+```
+
+`google-antigravity` is imported lazily only when a stage resolves to
+`sdk="antigravity"`. Selecting it without the package installed fails fast with
+the install command above rather than falling back to ADK.
+
+Select the backend on the CLI or in `workflow.json` (`config.sdk` and per-node
+`sdk`):
+
+```bash
+# Run all supported agent stages on Antigravity
+./run.sh path/to/code --sdk antigravity
+
+# Mix SDKs per stage (repeatable; last value wins for a repeated node)
+./run.sh path/to/code --stage-sdk researcher=antigravity --stage-sdk critic=adk
+```
+
+Precedence is `--stage-sdk NODE=SDK` > `--sdk` > node `sdk` > `config.sdk`
+(default `"adk"`). Deterministic `structural_index` and classifier nodes reject
+`--stage-sdk`. Single-shot `calibrator` (along with campaign planning,
+replanning, consolidation, and synthesis) stays on LiteLLM: a global
+`--sdk antigravity` keeps `calibrator` on LiteLLM with a notice, while an
+explicit `--stage-sdk calibrator=antigravity` (or node-level
+`sdk: "antigravity"`) is rejected.
+
+- **Supported models:** `vertex_ai/gemini-*` (Vertex AI, including `--flex` /
+  `VERTEXAI_SERVICE_TIER`, `reasoning_effort`, and Express Mode via
+  `VERTEXAI_API_KEY`), `gemini/*` (Gemini Developer API via `GEMINI_API_KEY` or
+  `GOOGLE_API_KEY`), and `openai/*` with an explicit `api_base` (via
+  `LocalOpenAIAgentConfig`). All other routes (such as `anthropic/*`,
+  `vertex_ai/claude*`, `bedrock/*`, or `openai/*` without `api_base`) fail fast;
+  set `sdk: "adk"` for those stages.
+- **No auth headers on `LocalOpenAIAgentConfig`:** `LocalOpenAIAgentConfig`
+  sends only `base_url` and the model name — no API key or authorization
+  headers. Mantis warns when `api_base` is not a loopback address or when
+  `OPENAI_API_KEY` is set. Use `sdk: "adk"` or a local loopback proxy for
+  authenticated OpenAI-compatible endpoints.
+- **Tool-parity containment defaults:** Every SDK built-in tool is disabled
+  (`enabled_tools=[]`), sub-agents are disabled (`enable_subagents=False`), the
+  SDK's `eval()` preset is never used, and `workspaces=[]` prevents
+  `localharness` from defaulting to the current directory or loading untrusted
+  `AGENTS.md` / `GEMINI.md` files from the target repository. An explicit
+  deny-by-default policy permits only the stage's wrapped Mantis Python tools
+  (plus `finish` when a stage declares `output_schema`), preserving Mantis's
+  path jails, secret scrubbing, tool-output caps, and error scrubbing. Each turn
+  uses fresh, private (mode `0700`) `app_data_dir` and `save_dir` directories
+  outside the target checkout and outside `~/.gemini/antigravity`, cleaned up
+  when the turn finishes. Both `config.sdk` and per-node `sdk` are locked in
+  `evals/evolve`.
+- **`fork_from` behavior:** Antigravity stages run in `mode="single_turn"` (a
+  fresh conversation per stage invocation, reading shared state from
+  `knowledge.db`). `fork_from` is ignored with a one-line notice; pass
+  `--no-fork` on an ADK run (or `fork: false` in `evals/matrix.py`) for an
+  apples-to-apples comparison.
+
 ## Core Pipeline Stages
 
 The pipeline in `workflow.json` orchestrates 15 canonical stages across the

@@ -340,7 +340,13 @@ def _rehydrate_session_metrics(
         if usage and getattr(usage, "total_token_count", None):
             total_t = max(0, int(usage.total_token_count or 0))
             if total_t > 0:
-                prior_llm_calls += 1
+                ev_meta = getattr(ev, "custom_metadata", None)
+                raw_calls = ev_meta.get("mantis_llm_calls", 1) if isinstance(ev_meta, dict) else 1
+                try:
+                    call_delta = max(1, int(raw_calls)) if not isinstance(raw_calls, bool) else 1
+                except (TypeError, ValueError):
+                    call_delta = 1
+                prior_llm_calls += call_delta
             cached_t = max(0, min(int(getattr(usage, "cached_content_token_count", 0) or 0), total_t))
             prior_tokens += max(0, int((total_t - cached_t) + cached_t * discount))
         node_info = getattr(ev, "node_info", None)
@@ -1065,11 +1071,28 @@ async def _drive_campaign(
                 if budget_controller and usage and getattr(usage, "total_token_count", None):
                     total_tokens = int(usage.total_token_count)
                     cached_tokens = int(getattr(usage, "cached_content_token_count", 0) or 0)
+                    output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
+                    reasoning_tokens = int(getattr(usage, "thoughts_token_count", 0) or 0)
+                    # Optional trailing-usage metadata from core.antigravity_backend.
+                    ev_meta = getattr(event, "custom_metadata", None)
+                    extra_tok_kwargs = {}
+                    if isinstance(ev_meta, dict):
+                        if ev_meta.get("mantis_candidates_exclude_thoughts") is True and reasoning_tokens > 0:
+                            output_tokens += reasoning_tokens
+                        raw_calls = ev_meta.get("mantis_llm_calls")
+                        if raw_calls is not None and not isinstance(raw_calls, bool):
+                            try:
+                                call_delta = max(1, int(raw_calls))
+                            except (TypeError, ValueError):
+                                call_delta = 1
+                            if call_delta != 1:
+                                extra_tok_kwargs["llm_calls"] = call_delta
                     budget_controller.record_tokens(
                         total_tokens, cached_count=cached_tokens,
                         prompt_count=int(getattr(usage, "prompt_token_count", 0) or 0),
-                        output_count=int(getattr(usage, "candidates_token_count", 0) or 0),
-                        reasoning_count=int(getattr(usage, "thoughts_token_count", 0) or 0))
+                        output_count=output_tokens,
+                        reasoning_count=reasoning_tokens,
+                        **extra_tok_kwargs)
                 if budget_controller and getattr(getattr(event, "actions", None), "compaction", None):
                     budget_controller.observe("compactions")
 
@@ -4358,6 +4381,8 @@ async def pipeline(
     intra_run_learning: bool = False,
     stage_model_overrides: Optional[dict[str, str]] = None,
     enable_fork: Optional[bool] = None,
+    sdk_override: Optional[str] = None,
+    stage_sdk_overrides: Optional[dict[str, str]] = None,
 ):
     """Main pipeline loop compiled declaratively from JSON specification."""
     if max_input_tokens is not None and max_input_tokens > 0:
@@ -4393,6 +4418,13 @@ async def pipeline(
         banner_resume_flags["--stage-model"] = [
             f"{node_id}={stage_model}"
             for node_id, stage_model in sorted(stage_model_overrides.items())
+        ]
+    if sdk_override:
+        banner_resume_flags["--sdk"] = sdk_override
+    if stage_sdk_overrides:
+        banner_resume_flags["--stage-sdk"] = [
+            f"{node_id}={stage_sdk}"
+            for node_id, stage_sdk in sorted(stage_sdk_overrides.items())
         ]
     if api_base_override:
         banner_resume_flags["--api-base"] = api_base_override
@@ -4516,6 +4548,8 @@ async def pipeline(
             depth_reasoning_effort=depth_reasoning_effort,
             stage_model_overrides=stage_model_overrides,
             enable_fork=enable_fork,
+            sdk_override=sdk_override,
+            stage_sdk_overrides=stage_sdk_overrides,
         )
     except ConfigValidationError as e:
         print(f"Configuration Error: {e}", file=sys.stderr)
@@ -4834,6 +4868,8 @@ async def pipeline(
                         depth_reasoning_effort=depth_reasoning_effort,
                         stage_model_overrides=stage_model_overrides,
                         enable_fork=enable_fork,
+                        sdk_override=sdk_override,
+                        stage_sdk_overrides=stage_sdk_overrides,
                     )
                     reloaded_cfg["db_path"] = db_path
                     reloaded_cfg["rescan_changed_harness"] = bool(rescan_changed_harness)
@@ -6588,6 +6624,8 @@ async def pipeline(
                 depth_reasoning_effort=depth_reasoning_effort,
                 stage_model_overrides=stage_model_overrides,
                 enable_fork=enable_fork,
+                sdk_override=sdk_override,
+                stage_sdk_overrides=stage_sdk_overrides,
             )
             worker_app = App(
                 name=APP_NAME,

@@ -88,9 +88,9 @@ DEFAULT_WORKFLOW_PATH = REFERENCE_ROOT / "workflow.json"
 
 # SDK seam: add new backend names here as optional node backends land.
 DEFAULT_SDK = "adk"
-SUPPORTED_SDKS: Tuple[str, ...] = ("adk",)
+SUPPORTED_SDKS: Tuple[str, ...] = ("adk", "antigravity")
 # Backends that always start each stage fresh (no fork_from inheritance).
-NON_FORKING_SDKS: frozenset[str] = frozenset()
+NON_FORKING_SDKS: frozenset[str] = frozenset({"antigravity"})
 
 # Stages whose verdicts judge findings; differing across arms without ground
 # truth creates self-grading risk.
@@ -174,6 +174,8 @@ _STAGE_KEYS = frozenset({"model", "reasoning_effort", "api_base", "timeout", "sd
 _FORBIDDEN_EXTRA_LONG_FLAGS = (
     "--model",
     "--stage-model",
+    "--sdk",
+    "--stage-sdk",
     "--reasoning-effort",
     "--workflow",
     "--db",
@@ -708,7 +710,11 @@ def compile_arm_workflow(
     base_workflow_path: Path | str = DEFAULT_WORKFLOW_PATH,
 ) -> Dict[str, Any]:
     """Compiles an arm's standalone ``workflow.json`` dict (no local overlay)."""
-    from core.graph_loader import merge_config_dicts, validate_stage_overrides
+    from core.graph_loader import (
+        merge_config_dicts,
+        validate_stage_overrides,
+        validate_stage_sdk_overrides,
+    )
 
     validate_path_segment(arm.name, kind="arm name")
     arm_sdk = validate_sdk(arm.sdk, f"arm '{arm.name}'.sdk")
@@ -783,6 +789,17 @@ def compile_arm_workflow(
             label=f"arm '{arm.name}'.stages",
             value_name="stage",
         )
+        arm_stage_sdks = {
+            nid: validate_sdk(ov.sdk, f"arm '{arm.name}'.stages.{nid}.sdk") or ""
+            for nid, ov in arm.stages.items()
+            if ov.sdk is not None
+        }
+        if arm_stage_sdks:
+            validate_stage_sdk_overrides(
+                arm_stage_sdks,
+                nodes,
+                label=f"arm '{arm.name}'.stages",
+            )
     if shared.pin_stages:
         validate_stage_overrides(
             {nid: "set" for nid in shared.pin_stages},
@@ -790,6 +807,17 @@ def compile_arm_workflow(
             label=f"shared.pin_stages (arm '{arm.name}')",
             value_name="stage",
         )
+        pinned_stage_sdks = {
+            nid: validate_sdk(ov.sdk, f"shared.pin_stages.{nid}.sdk") or ""
+            for nid, ov in shared.pin_stages.items()
+            if ov.sdk is not None
+        }
+        if pinned_stage_sdks:
+            validate_stage_sdk_overrides(
+                pinned_stage_sdks,
+                nodes,
+                label=f"shared.pin_stages (arm '{arm.name}')",
+            )
 
     nodes_by_id = {
         str(n["id"]): n
@@ -876,7 +904,10 @@ def extract_arm_meta(
                 else default_model
             )
             resolved_models[nid] = resolve_model_id(n_model, n_default, None)
-            stage_sdks[nid] = str(n.get("sdk") or default_sdk).strip().lower()
+            if nid == "calibrator" or "mantis-calibrate" in str(n.get("skill") or ""):
+                stage_sdks[nid] = DEFAULT_SDK
+            else:
+                stage_sdks[nid] = str(n.get("sdk") or default_sdk).strip().lower()
             pg = "" if n.get("system_prompt") else str(n.get("prefix_group") or "").strip()
             if pg:
                 pg_nodes.setdefault(pg, []).append(n)

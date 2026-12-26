@@ -185,6 +185,7 @@ def load_workflow_dict(workflow_path: str, load_local: bool = True) -> dict:
                             "sandbox",
                             "default_model",
                             "fast_model",
+                            "sdk",
                             "api_base",
                             "timeout",
                             "reasoning_effort",
@@ -1054,6 +1055,8 @@ def _apply_config_updates_to_dict(cfg: dict, updates: dict) -> None:
         cfg["default_model"] = updates["default_model"]
     if "fast_model" in updates:
         cfg["fast_model"] = updates["fast_model"]
+    if "sdk" in updates:
+        cfg["sdk"] = updates["sdk"]
     if "api_base" in updates:
         cfg["api_base"] = updates["api_base"]
     if "timeout" in updates:

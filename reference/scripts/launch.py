@@ -111,6 +111,23 @@ def parse_stage_overrides(
     return overrides
 
 
+_SUPPORTED_SDKS = ("adk", "antigravity")
+
+
+def parse_stage_sdk_overrides(raw_items: Optional[list[str]]) -> dict[str, str]:
+    """Parses repeatable ``--stage-sdk NODE=SDK`` flags (last value wins)."""
+    overrides = parse_stage_overrides(
+        raw_items, flag_name="--stage-sdk", value_name="sdk"
+    )
+    for node_id, sdk_val in overrides.items():
+        if sdk_val not in _SUPPORTED_SDKS:
+            raise ValueError(
+                f"--stage-sdk: unsupported sdk {sdk_val!r} for node '{node_id}'; "
+                f"expected one of: {', '.join(_SUPPORTED_SDKS)}"
+            )
+    return overrides
+
+
 def _preflight_config_with_stage_models(
     cfg: dict,
     nodes: list,
@@ -174,6 +191,27 @@ def build_parser() -> argparse.ArgumentParser:
             "Override the LLM model for one LLM-backed agent stage (repeatable; "
             "takes precedence over --model, MANTIS_MODEL, and the node's workflow "
             "model; last value wins when a node is repeated)."
+        ),
+    )
+    parser.add_argument(
+        "--sdk",
+        choices=list(_SUPPORTED_SDKS),
+        default=None,
+        help=(
+            "Global agent runtime backend override ('adk' default, or optional "
+            "'antigravity' in tool-parity mode; requires "
+            "reference/requirements-antigravity.txt)."
+        ),
+    )
+    parser.add_argument(
+        "--stage-sdk",
+        action="append",
+        default=None,
+        metavar="NODE=SDK",
+        help=(
+            "Override the agent runtime backend ('adk' or 'antigravity') for one "
+            "LLM-backed agent stage (repeatable; takes precedence over --sdk and "
+            "workflow sdk; last value wins when a node is repeated)."
         ),
     )
     parser.add_argument("--api-base", type=str, help="Custom LLM API Base URL for OpenAI-compatible models")
@@ -637,8 +675,16 @@ def run_launch(
     intra_run_learning: bool = False,
     stage_model_overrides: Optional[dict[str, str]] = None,
     no_fork: bool = False,
+    sdk: Optional[str] = None,
+    stage_sdk_overrides: Optional[dict[str, str]] = None,
 ) -> int:
     """Core launch workflow: auto-configures, preflights, and executes the Mantis pipeline."""
+    if sdk is not None and sdk not in _SUPPORTED_SDKS:
+        print(
+            f"❌ Error: --sdk: unsupported sdk {sdk!r}; expected one of: {', '.join(_SUPPORTED_SDKS)}",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
     if flex:
         os.environ["VERTEX_FLEX"] = "1"
     if max_input_tokens is not None and max_input_tokens > 0:
@@ -702,12 +748,25 @@ def run_launch(
             except ValueError as exc:
                 print(f"❌ Error: {exc}", file=sys.stderr)
                 return EXIT_USAGE
+        if stage_sdk_overrides:
+            from core.graph_loader import validate_stage_sdk_overrides
+            try:
+                stage_sdk_overrides = validate_stage_sdk_overrides(
+                    stage_sdk_overrides,
+                    wf_data.get("nodes") or [],
+                    label="--stage-sdk",
+                )
+            except ValueError as exc:
+                print(f"❌ Error: {exc}", file=sys.stderr)
+                return EXIT_USAGE
         cfg = wf_data.get("config", {})
         overrides = {}
         if sandbox:
             overrides["sandbox"] = {"type": sandbox, "options": {}}
         if model:
             overrides["default_model"] = model
+        if sdk:
+            overrides["sdk"] = sdk
         if api_base:
             overrides["api_base"] = api_base
         if reasoning_effort:
@@ -846,6 +905,17 @@ def run_launch(
                 except ValueError as exc:
                     print(f"❌ Error: {exc}", file=sys.stderr)
                     return EXIT_USAGE
+            if stage_sdk_overrides:
+                from core.graph_loader import validate_stage_sdk_overrides
+                try:
+                    stage_sdk_overrides = validate_stage_sdk_overrides(
+                        stage_sdk_overrides,
+                        spec.nodes,
+                        label="--stage-sdk",
+                    )
+                except ValueError as exc:
+                    print(f"❌ Error: {exc}", file=sys.stderr)
+                    return EXIT_USAGE
             print("\n" + "=" * 80)
             print("🔍 Synthesized Research Graph Preview:")
             print("=" * 80)
@@ -857,6 +927,11 @@ def run_launch(
             if stage_model_overrides:
                 pairs = ", ".join(f"{k}={v}" for k, v in sorted(stage_model_overrides.items()))
                 print(f"  • Stage Models: {pairs}")
+            if sdk and sdk != "adk":
+                print(f"  • SDK:         {sdk}")
+            if stage_sdk_overrides:
+                pairs = ", ".join(f"{k}={v}" for k, v in sorted(stage_sdk_overrides.items()))
+                print(f"  • Stage SDKs:  {pairs}")
             if no_fork:
                 print("  • Fork:        disabled (--no-fork)")
             print("=" * 80)
@@ -872,6 +947,17 @@ def run_launch(
                 wf_data.get("nodes") or [],
                 label="--stage-model",
                 value_name="model",
+            )
+        except ValueError as exc:
+            print(f"❌ Error: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+    if stage_sdk_overrides:
+        from core.graph_loader import validate_stage_sdk_overrides
+        try:
+            stage_sdk_overrides = validate_stage_sdk_overrides(
+                stage_sdk_overrides,
+                wf_data.get("nodes") or [],
+                label="--stage-sdk",
             )
         except ValueError as exc:
             print(f"❌ Error: {exc}", file=sys.stderr)
@@ -898,6 +984,8 @@ def run_launch(
         overrides["sandbox"] = {"type": sandbox, "options": {}}
     if model:
         overrides["default_model"] = model
+    if sdk:
+        overrides["sdk"] = sdk
     if api_base:
         overrides["api_base"] = api_base
     if reasoning_effort:
@@ -1000,6 +1088,12 @@ def run_launch(
         if stage_model_overrides:
             pairs = ", ".join(f"{k}={v}" for k, v in sorted(stage_model_overrides.items()))
             print(f"  • Stage Models:  {pairs}")
+        effective_sdk = sdk or cfg.get("sdk") or "adk"
+        if effective_sdk != "adk":
+            print(f"  • SDK:           {effective_sdk}")
+        if stage_sdk_overrides:
+            pairs = ", ".join(f"{k}={v}" for k, v in sorted(stage_sdk_overrides.items()))
+            print(f"  • Stage SDKs:    {pairs}")
         if no_fork:
             print("  • Fork:          disabled (--no-fork)")
         print(f"  • Knowledge DB:  {db_path or cfg.get('db_path', 'knowledge.db')}")
@@ -1093,6 +1187,8 @@ def run_launch(
                 intra_run_learning=intra_run_learning,
                 stage_model_overrides=stage_model_overrides or None,
                 enable_fork=False if no_fork else None,
+                sdk_override=sdk,
+                stage_sdk_overrides=stage_sdk_overrides or None,
                 # Already paid for above. Surveying chromium costs ~65s; the pipeline
                 # would otherwise repeat it to answer the same question.
                 precomputed_astm=survey_astm,
@@ -1181,6 +1277,12 @@ def main() -> int:
             )
         except ValueError as exc:
             parser.error(str(exc))
+    stage_sdk_overrides: Optional[dict[str, str]] = None
+    if args.stage_sdk:
+        try:
+            stage_sdk_overrides = parse_stage_sdk_overrides(args.stage_sdk)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     # The spend report is written however the run ended -- a driver that
     # allotted this process a budget needs the number even when the process
@@ -1253,6 +1355,8 @@ def main() -> int:
             intra_run_learning=args.intra_run_learning,
             stage_model_overrides=stage_model_overrides,
             no_fork=args.no_fork,
+            sdk=args.sdk,
+            stage_sdk_overrides=stage_sdk_overrides,
         )
     except MantisAuthError as ae:
         print(f"\n{ae}", file=sys.stderr)
