@@ -17,11 +17,13 @@ the same cost scale: fixed datasets, one stage judged in isolation per dataset
 row, so a regression is attributed to the stage that caused it rather than to
 the pipeline as a whole.
 
-There is deliberately no end-to-end tier yet. A full-pipeline score folds every
-stage's variance into one number, which can say "worse" without saying where;
-the stage benchmarks are that diagnostic layer. An end-to-end tier earns its
-spend only once a corpus is large enough to separate real movement from
-run-to-run noise, which the current seeded corpus is not.
+There is still no single-score end-to-end gate. A full-pipeline score folds
+every stage's variance into one number, which can say "worse" without saying
+where; the stage benchmarks remain that diagnostic layer, and a small corpus
+cannot separate real movement from run-to-run noise. When you do need to compare
+full-pipeline runs across models, per-stage mixes, or fork settings on your own
+repositories, use `matrix.py` below: it reports a per-stage funnel, finding
+overlap, spend, and fairness warnings rather than a single winner.
 
 ## Tier 1 — Surveyor ranking benchmark (`surveyor_benchmark.py`)
 
@@ -289,6 +291,76 @@ loop itself on generated targets (`--eval-seeds dev:N`, then
 > Harness²'s evidence-boundary fence is in every mission; and nothing is written
 > to the production harness without a human running `adopt --yes` after reading
 > the diff.
+
+## Full-pipeline matrix comparison (`matrix.py`)
+
+`matrix.py` runs `main.py` as an isolated subprocess across
+`{target × repeat × arm}` (interleaved in time, like `sweep.py`) from a YAML or
+JSON spec. Each cell writes its own compiled `workflow.json`, `knowledge.db`,
+`spend.json`, `transcript.raw.jsonl`, `stdout.log`, and `cell.json` under
+`<out>/cells/<target>/<arm>/r<k>/`.
+
+```yaml
+target: /path/to/repo          # or targets: [{path, name, ground_truth}]
+repeats: 2
+shared:
+  scan_mode: whole
+  token_budget: 10M
+  sandbox: static-only
+  pin_stages:
+    reviewer: { model: vertex_ai/gemini-4-hydrogen, reasoning_effort: medium }
+    critic: { model: vertex_ai/gemini-4-hydrogen, reasoning_effort: medium }
+    reproducer: { model: vertex_ai/gemini-4-hydrogen, reasoning_effort: medium }
+arms:
+  - name: hydrogen
+    default_model: vertex_ai/gemini-4-hydrogen
+  - name: hydrogen-no-fork
+    default_model: vertex_ai/gemini-4-hydrogen
+    fork: false
+  - name: mixed
+    default_model: vertex_ai/gemini-4-hydrogen
+    stages:
+      researcher: { model: vertex_ai/claude-opus-5-5, reasoning_effort: high }
+```
+
+```bash
+# Validate the spec, compile each arm's workflow.json, and print planned calls:
+python3 -m evals.matrix run --spec matrix.yaml --out runs/m1 --dry-run
+
+# Run (or resume) the matrix and write matrix_report.json and matrix_report.md:
+python3 -m evals.matrix run --spec matrix.yaml --out runs/m1
+
+# Re-render the comparison against a chosen baseline arm:
+python3 -m evals.matrix compare runs/m1 --baseline hydrogen
+```
+
+For one-off runs outside a matrix, `main.py` and `scripts/launch.py` also accept
+repeatable `--stage-model NODE=MODEL` (applied above `--model` and
+`MANTIS_MODEL`; last value wins if repeated) and `--no-fork` (sets
+`enable_fork: false` so every stage starts fresh and reads `knowledge.db`).
+
+What keeps the comparison honest:
+
+- **Isolated per-stage config:** model and effort settings live in each cell's
+  compiled `workflow.json` (never via `--model` or `--reasoning-effort`). Child
+  processes set `MANTIS_IGNORE_LOCAL_CONFIG=1` and strip `MANTIS_MODEL`,
+  `MODEL_ID`, and `REASONING_EFFORT`. `manifest.json` locks `--out` to one spec
+  identity and resumes skip completed graded cells.
+- **Answer-key and holdout guards:** targets carrying answer-key files (or an
+  explicit `ground_truth` file inside the target) are copied without them before
+  scanning. Holdout ground-truth files require `--confirm-holdout`.
+- **`cap_hit` vs `ungraded`:** a graceful budget pause (exit 2) is graded as
+  `cap_hit`. Crashes, timeouts, and other non-zero exits are `ungraded` and
+  excluded from all graded means (never counted as zero cost).
+- **Funnel, overlap, and warnings (no winner badge):** the report shows token
+  and call totals, INV-1 evidence counts, a per-stage finding funnel and stages
+  reached, and deterministic cross-arm finding overlap (normalized path, CWE or
+  class, and line proximity within ±20 lines). It warns on `fork` asymmetry,
+  unpinned `reviewer`/`critic`/`reproducer` stages without ground truth,
+  `repeats: 1`, and small target counts. When `ground_truth` is supplied, active
+  (non-dismissed, non-merged) findings are scored with `research_eval.py` and
+  compared via `compare.py` (paired-bootstrap CI, A/A noise floor, and
+  `union_gain`).
 
 ## Downstream stage benchmarks (`run_eval.py`)
 

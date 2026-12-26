@@ -19,7 +19,7 @@ import os
 import re
 import sqlite3
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -222,6 +222,9 @@ class GlobalConfig(_Base):
     # Paths under the target that are not scanned: patterns relative to the
     # target, see core.exclusions. A list, or one comma-separated string.
     exclude: Optional[list[str] | str] = None
+    # When False, disable fork_from transcript inheritance for every node so
+    # each stage starts from a fresh context and reads state from knowledge.db.
+    enable_fork: bool = True
 
     @field_validator("seed_prompt")
     @classmethod
@@ -1240,6 +1243,7 @@ def compute_harness_fingerprint(
     nodes: Sequence[dict],
     default_model: str = "",
     sandbox: str = "",
+    enable_fork: bool = True,
 ) -> str:
     """Content-addressed identity of a resolved harness configuration.
 
@@ -1277,7 +1281,7 @@ def compute_harness_fingerprint(
         # A fork changes what the stage sees, so it is part of what the
         # harness can find; only present when set, so graphs without one
         # keep the fingerprint they had.
-        if raw.get("fork_from"):
+        if enable_fork and raw.get("fork_from"):
             entry["fork_from"] = str(raw["fork_from"])
         if raw.get("prefix_group"):
             entry["prefix_group"] = str(raw["prefix_group"])
@@ -1285,15 +1289,16 @@ def compute_harness_fingerprint(
             entry["skip_when_static"] = True
         normalized.append(entry)
     normalized.sort(key=lambda n: n["id"])
-    payload = json.dumps(
-        {
-            "default_model": str(default_model or ""),
-            "nodes": normalized,
-            "sandbox": str(sandbox or ""),
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    payload_obj: dict[str, Any] = {
+        "default_model": str(default_model or ""),
+        "nodes": normalized,
+        "sandbox": str(sandbox or ""),
+    }
+    # Omitted when True so existing default-mode fingerprints stay
+    # byte-identical for prior coverage ledgers.
+    if not enable_fork:
+        payload_obj["enable_fork"] = False
+    payload = json.dumps(payload_obj, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
@@ -4930,6 +4935,7 @@ def load_raw_workflow_with_overlay(json_path: str, load_local: bool = True) -> t
                     "context_editing_trigger_tokens",
                     "db_path",
                     "seed_prompt",
+                    "enable_fork",
                 ):
                     if top_k in local_data and (
                         "config" not in local_data
@@ -5111,6 +5117,75 @@ def validate_workflow_topology(
 # fingerprints while still allowing non-Vertex `default_model` configurations
 # to run with zero Vertex dependencies.
 _FAST_TIER_NODE_IDS = frozenset({"history", "deduplicator"})
+# Agent nodes intercepted by deterministic Python implementations (no LLM).
+_NON_LLM_AGENT_NODE_IDS = frozenset({"structural_index"})
+
+
+def validate_stage_overrides(
+    overrides: Optional[Mapping[str, str]],
+    nodes: Sequence[Any],
+    *,
+    label: str = "stage_model_overrides",
+    value_name: str = "model",
+) -> dict[str, str]:
+    """Validates per-stage ``{node_id: value}`` overrides against workflow nodes.
+
+    Every key must name an LLM-backed ``AgentNode`` (not an unknown node, a
+    classifier, or a deterministic stage such as ``structural_index``), and
+    every value must be a non-empty string. Accepts either parsed ``NodeSpec``
+    instances or raw workflow node dicts.
+    """
+    if overrides is None:
+        return {}
+    if not isinstance(overrides, Mapping):
+        raise ValueError(f"{label} must be a mapping of node_id -> {value_name}.")
+    if not overrides:
+        return {}
+
+    node_types: dict[str, str] = {}
+    for item in nodes or ():
+        if isinstance(item, Mapping):
+            nid = item.get("id")
+            ntype = item.get("type")
+        else:
+            nid = getattr(item, "id", None)
+            ntype = getattr(item, "type", None)
+        if isinstance(nid, str) and nid:
+            node_types[nid] = str(ntype or "")
+
+    llm_agent_ids = sorted(
+        nid
+        for nid, ntype in node_types.items()
+        if ntype == "agent" and nid not in _NON_LLM_AGENT_NODE_IDS
+    )
+
+    cleaned: dict[str, str] = {}
+    for raw_node_id, raw_value in overrides.items():
+        if not isinstance(raw_node_id, str) or not raw_node_id.strip():
+            raise ValueError(f"{label}: node id must be a non-empty string.")
+        node_id = raw_node_id.strip()
+        if node_id not in node_types:
+            raise ValueError(
+                f"{label}: unknown node '{node_id}'. "
+                f"Available LLM-backed agent nodes: {llm_agent_ids}."
+            )
+        ntype = node_types[node_id]
+        if ntype != "agent":
+            raise ValueError(
+                f"{label}: node '{node_id}' is a '{ntype}' node, "
+                f"not an LLM-backed agent node."
+            )
+        if node_id in _NON_LLM_AGENT_NODE_IDS:
+            raise ValueError(
+                f"{label}: node '{node_id}' is a deterministic non-LLM stage "
+                f"and cannot take a {value_name} override."
+            )
+        if not isinstance(raw_value, str) or not raw_value.strip():
+            raise ValueError(
+                f"{label}: {value_name} for node '{node_id}' must be a non-empty string."
+            )
+        cleaned[node_id] = raw_value.strip()
+    return cleaned
 
 
 def _resolve_fast_tier_default(
@@ -5141,6 +5216,8 @@ def load_workflow_from_json(
     reasoning_effort_override: Optional[str] = None,
     load_local: bool = True,
     depth_reasoning_effort: Optional[str] = None,
+    stage_model_overrides: Optional[dict[str, str]] = None,
+    enable_fork: Optional[bool] = None,
 ) -> tuple[Workflow, dict]:
     raw_json, base_dir = load_raw_workflow_with_overlay(json_path, load_local=load_local)
     overlay_meta = raw_json.pop("_overlay_meta", {}) if isinstance(raw_json, dict) else {}
@@ -5182,6 +5259,15 @@ def load_workflow_from_json(
         spec.config.reasoning_effort = reasoning_effort_override
     if db_override:
         spec.config.db_path = db_override
+    if enable_fork is not None:
+        spec.config.enable_fork = bool(enable_fork)
+    fork_enabled = bool(spec.config.enable_fork)
+    validated_stage_models = validate_stage_overrides(
+        stage_model_overrides,
+        spec.nodes,
+        label="stage_model_overrides",
+        value_name="model",
+    )
     if sandbox_override:
         base_sb_dump = spec.config.sandbox.model_dump()
         if isinstance(sandbox_override, str):
@@ -5265,22 +5351,24 @@ def load_workflow_from_json(
     pre_resolved_models: dict[str, str] = {}
     prefix_group_tool_names: dict[str, list[str]] = {}
     prefix_group_nodes: dict[str, list[AgentNode]] = {}
+    prefix_group_root_ids: dict[str, str] = {}
     prefix_group_reasoning_effort: dict[str, Optional[str]] = {}
     for n_pre in spec.nodes:
         if not isinstance(n_pre, AgentNode) or n_pre.id == "structural_index":
             continue
+        n_model_override = validated_stage_models.get(n_pre.id) or model_override
         n_def_model = (
             _resolve_fast_tier_default(
                 spec.config.default_model,
                 spec.config.fast_model,
-                model_override,
+                n_model_override,
                 n_pre.api_base or spec.config.api_base,
             )
             if (not n_pre.model and n_pre.id in _FAST_TIER_NODE_IDS)
             else spec.config.default_model
         )
         pre_resolved_models[n_pre.id] = resolve_model_id(
-            n_pre.model, n_def_model, model_override
+            n_pre.model, n_def_model, n_model_override
         )
         if n_pre.prefix_group is not None and not n_pre.system_prompt:
             pg_name = n_pre.prefix_group.strip()
@@ -5308,6 +5396,7 @@ def load_workflow_from_json(
             (m for m in pg_members if not m.fork_from or m.fork_from not in member_ids),
             pg_members[0],
         )
+        prefix_group_root_ids[pg_name] = root_member.id
         prefix_group_reasoning_effort[pg_name] = (
             depth_reasoning_effort
             or root_member.reasoning_effort
@@ -5360,11 +5449,12 @@ def load_workflow_from_json(
                 harness_nodes.append({"id": node_id})
                 continue
             node_has_error = False
+            node_model_override = validated_stage_models.get(node_id) or model_override
             node_default_model = (
                 _resolve_fast_tier_default(
                     spec.config.default_model,
                     spec.config.fast_model,
-                    model_override,
+                    node_model_override,
                     node_cfg.api_base or spec.config.api_base,
                 )
                 if (not node_cfg.model and node_id in _FAST_TIER_NODE_IDS)
@@ -5375,23 +5465,31 @@ def load_workflow_from_json(
             # applies, and available whether or not the credentials it goes
             # on to need are present.
             node_model_id = resolve_model_id(
-                node_cfg.model, node_default_model, model_override
+                node_cfg.model, node_default_model, node_model_override
             )
             if node_model_id not in resolved_node_models:
                 resolved_node_models.append(node_model_id)
             node_pg = None if node_cfg.system_prompt else ((node_cfg.prefix_group or "").strip() or None)
             effective_reasoning_effort = node_cfg.reasoning_effort
             if node_pg and node_pg in prefix_group_reasoning_effort:
-                pg_effort = prefix_group_reasoning_effort[node_pg]
-                node_eff = node_cfg.reasoning_effort or spec.config.reasoning_effort
-                if node_eff != pg_effort and not depth_reasoning_effort and not global_effort_override:
-                    print(
-                        f"[graph_loader] node '{node_id}' in prefix_group '{node_pg}': "
-                        f"normalizing reasoning_effort '{node_eff}' -> '{pg_effort}' to preserve "
-                        "provider KV-cache prefix parity.",
-                        file=sys.stderr,
-                    )
-                effective_reasoning_effort = pg_effort
+                pg_root_id = prefix_group_root_ids.get(node_pg)
+                # Normalize only when this node can share the root's provider
+                # KV cache (same resolved model; per-node backend checks belong here).
+                shares_pg_root_cache = bool(
+                    pg_root_id
+                    and pre_resolved_models.get(node_id) == pre_resolved_models.get(pg_root_id)
+                )
+                if shares_pg_root_cache:
+                    pg_effort = prefix_group_reasoning_effort[node_pg]
+                    node_eff = node_cfg.reasoning_effort or spec.config.reasoning_effort
+                    if node_eff != pg_effort and not depth_reasoning_effort and not global_effort_override:
+                        print(
+                            f"[graph_loader] node '{node_id}' in prefix_group '{node_pg}': "
+                            f"normalizing reasoning_effort '{node_eff}' -> '{pg_effort}' to preserve "
+                            "provider KV-cache prefix parity.",
+                            file=sys.stderr,
+                        )
+                    effective_reasoning_effort = pg_effort
 
             # The exact call graph build used to make eagerly, frozen as a
             # zero-argument resolver so it can run either here (normal path)
@@ -5419,7 +5517,7 @@ def load_workflow_from_json(
                 default_timeout=spec.config.timeout,
                 reasoning_effort=effective_node_effort,
                 default_reasoning_effort=spec.config.reasoning_effort,
-                global_model_override=model_override,
+                global_model_override=node_model_override,
                 config=spec.config.model_dump(),
                 explicit_reasoning_effort=bool(reasoning_effort_override),
             )
@@ -5515,6 +5613,9 @@ def load_workflow_from_json(
             if node_has_error:
                 continue
 
+            effective_fork_from = node_cfg.fork_from if fork_enabled else None
+            effective_ancestor_chain = ancestor_chain if fork_enabled else []
+
             prefix_group = None if node_cfg.system_prompt else ((node_cfg.prefix_group or "").strip() or None)
             is_prefix_group = bool(prefix_group)
 
@@ -5548,7 +5649,7 @@ def load_workflow_from_json(
             # only a display placeholder until then.
             if deferred_env:
                 model_inst = DeferredEnvLiteLlm(
-                    model=str(node_cfg.model or spec.config.default_model or DEFAULT_MODEL),
+                    model=str(node_model_override or node_cfg.model or spec.config.default_model or DEFAULT_MODEL),
                     env_resolver=llm_kwargs_resolver,
                     **model_extra_kwargs,
                 )
@@ -5579,12 +5680,12 @@ def load_workflow_from_json(
                     instruction = f"{instruction.rstrip()}\n{THREAT_MODELER_PREFIX_STEM_ADDENDUM}"
                 elif node_id == "planner":
                     instruction = f"{instruction.rstrip()}\n{PLANNER_PREFIX_STEM_ADDENDUM}"
-                if node_cfg.fork_from:
+                if effective_fork_from:
                     instruction = f"{instruction.rstrip()}\n{PREFIX_FORKED_STAGE_ADDENDUM}"
 
             if (
                 is_prefix_group
-                and node_cfg.fork_from
+                and effective_fork_from
                 and (
                     node_id in {"reviewer", "critic", "reproducer"}
                     or node_cfg.output_schema in {"ReviewVerdict", "CriticVerdict", "ReproVerdict"}
@@ -5682,7 +5783,7 @@ def load_workflow_from_json(
                 "tools": list(node_cfg.tools),
                 "model": node_model_id,
                 "instruction": stage_role_prompt if is_prefix_group else instruction,
-                "fork_from": node_cfg.fork_from or "",
+                "fork_from": effective_fork_from or "",
             }
             if prefix_group:
                 harness_entry["prefix_group"] = prefix_group
@@ -5807,24 +5908,29 @@ def load_workflow_from_json(
                 pg_members_here = prefix_group_nodes.get(prefix_group or "", [])
                 pg_parent_ids = {m.fork_from for m in pg_members_here if m.fork_from}
                 same_prefix_and_model = bool(
-                    ancestor_chain
+                    effective_ancestor_chain
                     and all(
                         (agent_nodes_by_id[a].prefix_group or "").strip() == prefix_group
                         and pre_resolved_models.get(a) == node_model_id
-                        for a in ancestor_chain
+                        for a in effective_ancestor_chain
                     )
+                )
+                enable_stem_cache = bool(
+                    fork_enabled
+                    and same_prefix_and_model
+                    and node_id not in pg_parent_ids
                 )
                 agent_kwargs["before_model_callback"] = [
                     _make_prefix_group_before_model_callback(
                         node_id,
                         base_instruction=agent_instruction_text,
                         stage_role_prompt=stage_role_prompt,
-                        ancestor_chain=ancestor_chain,
-                        parent_id=node_cfg.fork_from,
+                        ancestor_chain=effective_ancestor_chain,
+                        parent_id=effective_fork_from,
                         allowed_tools=node_cfg.tools,
                         preserve_signatures=same_prefix_and_model,
                         prefix_group=prefix_group or "",
-                        enable_explicit_stem_cache=(node_id not in pg_parent_ids),
+                        enable_explicit_stem_cache=enable_stem_cache,
                         model=node_model_id,
                         keep_tool_results=_context_editing_keeps(llm_kwargs.get("context_management")),
                     ),
@@ -5880,11 +5986,11 @@ def load_workflow_from_json(
                         max_continuations=spec.config.max_node_continuations,
                     ),
                 ]
-                if node_cfg.fork_from:
+                if effective_fork_from:
                     # First: the inherited transcript is part of the request the
                     # callbacks below measure and trim.
                     agent_kwargs["before_model_callback"].insert(
-                        0, _make_fork_before_model_callback(node_id, node_cfg.fork_from))
+                        0, _make_fork_before_model_callback(node_id, effective_fork_from))
             if node_id == "reflector" or (
                 node_cfg.skill and "mantis-reflect" in node_cfg.skill
             ):
@@ -6038,6 +6144,8 @@ def load_workflow_from_json(
     cfg["resolved_node_models"] = list(resolved_node_models)
     if model_override:
         cfg["_cli_model_override"] = model_override
+    if validated_stage_models:
+        cfg["_cli_stage_model_overrides"] = dict(validated_stage_models)
     if api_base_override:
         cfg["_cli_api_base"] = api_base_override
     if timeout_override is not None:
@@ -6079,6 +6187,7 @@ def load_workflow_from_json(
             harness_nodes,
             default_model=resolve_model_id(None, spec.config.default_model, model_override),
             sandbox=spec.config.sandbox.type,
+            enable_fork=fork_enabled,
         )
     except Exception as exc:
         print(f"[graph_loader] harness fingerprint unavailable: {exc}", file=sys.stderr)
