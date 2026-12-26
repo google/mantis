@@ -2696,38 +2696,83 @@ def apply_expected_error_filter() -> None:
 
 apply_expected_error_filter()
 
-# Disable ADK node retry on unrecoverable authentication errors or budget pauses
+# Disable ADK node retry on unrecoverable authentication errors or budget pauses,
+# and keep NodeContextExhausted continuations independent of max_attempts.
+def _mantis_node_retry_override(
+    exception: BaseException,
+    *,
+    has_retry_config: bool,
+) -> Optional[bool]:
+    if is_auth_error(exception) or isinstance(exception, MantisAuthError):
+        return False
+    exc_cls_name = getattr(getattr(exception, "__class__", None), "__name__", "")
+    # A stage continuing in a fresh context (core.graph_loader
+    # .NodeContextExhausted): retried for as long as the stage's own
+    # continuation budget says so, whatever the node's attempt count --
+    # the continuation IS the recovery, not a retry of a failure. The
+    # exception carries the verdict so this module need not import the
+    # graph loader.
+    if exc_cls_name == "NodeContextExhausted":
+        return has_retry_config and bool(getattr(exception, "retryable", False))
+    if exc_cls_name in _NON_RETRYABLE_EXC_NAMES:
+        return False
+    cause = getattr(exception, "__cause__", None) or getattr(exception, "__context__", None)
+    if cause is not None and (
+        is_auth_error(cause)
+        or isinstance(cause, MantisAuthError)
+        or getattr(getattr(cause, "__class__", None), "__name__", "") in _NON_RETRYABLE_EXC_NAMES
+    ):
+        return False
+    return None
+
+
+try:
+    # ADK 2.17's NodeRunner calls RetryConfig.should_retry directly instead of
+    # _retry_utils._should_retry_node.
+    from google.adk.workflow._retry_config import RetryConfig as _AdkRetryConfig
+    if hasattr(_AdkRetryConfig, "should_retry"):
+        _orig_adk_retry_config_should_retry = getattr(
+            _AdkRetryConfig.should_retry, "_mantis_orig", _AdkRetryConfig.should_retry
+        )
+
+        def _non_retryable_retry_config_should_retry(
+            self: Any,
+            exception: BaseException,
+            attempt_count: int,
+        ) -> bool:
+            override = _mantis_node_retry_override(exception, has_retry_config=True)
+            if override is not None:
+                return override
+            return _orig_adk_retry_config_should_retry(self, exception, attempt_count)
+
+        _non_retryable_retry_config_should_retry._mantis_orig = (  # type: ignore[attr-defined]
+            _orig_adk_retry_config_should_retry
+        )
+        _AdkRetryConfig.should_retry = _non_retryable_retry_config_should_retry  # type: ignore[method-assign]
+except Exception:
+    pass
+
 try:
     import google.adk.workflow.utils._retry_utils as _adk_retry_utils
-    _orig_adk_should_retry_node = _adk_retry_utils._should_retry_node
+    _orig_adk_should_retry_node = getattr(
+        _adk_retry_utils._should_retry_node,
+        "_mantis_orig",
+        _adk_retry_utils._should_retry_node,
+    )
 
     def _non_retryable_should_retry_node(
         exception: BaseException,
         retry_config: Any,
         node_state: Any,
     ) -> bool:
-        if is_auth_error(exception) or isinstance(exception, MantisAuthError):
-            return False
-        exc_cls_name = getattr(getattr(exception, "__class__", None), "__name__", "")
-        # A stage continuing in a fresh context (core.graph_loader
-        # .NodeContextExhausted): retried for as long as the stage's own
-        # continuation budget says so, whatever the node's attempt count --
-        # the continuation IS the recovery, not a retry of a failure. The
-        # exception carries the verdict so this module need not import the
-        # graph loader.
-        if exc_cls_name == "NodeContextExhausted":
-            return retry_config is not None and bool(getattr(exception, "retryable", False))
-        if exc_cls_name in _NON_RETRYABLE_EXC_NAMES:
-            return False
-        cause = getattr(exception, "__cause__", None) or getattr(exception, "__context__", None)
-        if cause is not None and (
-            is_auth_error(cause)
-            or isinstance(cause, MantisAuthError)
-            or getattr(getattr(cause, "__class__", None), "__name__", "") in _NON_RETRYABLE_EXC_NAMES
-        ):
-            return False
+        override = _mantis_node_retry_override(
+            exception, has_retry_config=(retry_config is not None)
+        )
+        if override is not None:
+            return override
         return _orig_adk_should_retry_node(exception, retry_config, node_state)
 
+    _non_retryable_should_retry_node._mantis_orig = _orig_adk_should_retry_node  # type: ignore[attr-defined]
     _adk_retry_utils._should_retry_node = _non_retryable_should_retry_node
 except Exception:
     pass
