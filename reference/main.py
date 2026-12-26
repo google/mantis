@@ -4614,10 +4614,6 @@ async def pipeline(
             print(f"Error: {mode_err}", file=sys.stderr)
             return EXIT_USAGE
     run_id = resume_run_id if resume_run_id else str(uuid.uuid4())
-    # Trace export installs as soon as the run id exists: direct planner
-    # calls happen before the Runner below, and ADK spans are discarded
-    # unless a provider is installed. Inert without an OTEL endpoint.
-    install_trace_export(run_id)
     # The model this run uses, written down once so every record the run
     # leaves -- findings, learnings, coverage, spend, all keyed by run id --
     # can say who produced it. Knowledge built by several models depends on
@@ -4873,6 +4869,12 @@ async def pipeline(
         except Exception:
             pass
         return 0
+    # Trace export installs here: past the empty-scope early exit above (a
+    # run that scans nothing never reaches a model call, so installing a
+    # provider for it is wasted work) and before the first direct planner
+    # call below (propose_campaigns), whose span ADK would otherwise
+    # discard. Inert without an OTEL endpoint.
+    install_trace_export(run_id)
     try:
         from core.cost import record_run_scan_mode
 

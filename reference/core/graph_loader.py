@@ -2322,16 +2322,17 @@ async def _write_handoff(
         usage = None
         handoff_tok = _HANDOFF_PLAIN_TEXT_TURN.set(True)
         try:
-            with otel_export.model_call_span(stage='handoff', model=model) as span_recorder:
+            with otel_export.model_call_span(stage='handoff', model=getattr(llm, "model", None) or getattr(llm_request, "model", None) or "unknown") as span_recorder:
                 async for response in llm.generate_content_async(request, stream=False):
                     content = getattr(response, "content", None)
                     for part in (getattr(content, "parts", None) or []):
                         if getattr(part, "text", None) and not getattr(part, "thought", False):
                             text_parts.append(part.text)
                     resp_usage = getattr(response, "usage_metadata", None)
-                    if resp_usage and getattr(resp_usage, "total_token_count", None):
-                        usage = resp_usage
+                    if resp_usage:
                         span_recorder.record_usage(resp_usage)
+                        if getattr(resp_usage, "total_token_count", None):
+                            usage = resp_usage
         finally:
             _HANDOFF_PLAIN_TEXT_TURN.reset(handoff_tok)
         return "".join(text_parts).strip(), usage
@@ -4726,7 +4727,7 @@ def create_calibrator_node(
             structured_data = None
             usage_meta = None
             try:
-                with otel_export.model_call_span(stage='calibrator', model=model) as span_recorder:
+                with otel_export.model_call_span(stage='calibrator', model=getattr(llm_model, "model", None) or "unknown") as span_recorder:
                     async for resp in llm_model.generate_content_async(req):
                         if hasattr(resp, "content") and resp.content and hasattr(resp.content, "parts"):
                             for part in resp.content.parts:

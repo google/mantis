@@ -200,71 +200,77 @@ def shutdown_trace_export(timeout_seconds: float = SHUTDOWN_TIMEOUT_SECONDS) -> 
 
 
 class _ModelCallSpanRecorder:
-  """Records token-usage attributes on a model-call span.
+    """Records token-usage attributes on a model-call span.
 
-  A recorder wrapping `None` is a no-op (export off); recording never raises
-  into the caller's model-call path.
-  """
+    A recorder wrapping `None` is a no-op (export off); recording never raises
+    into the caller's model-call path.
+    """
 
-  __slots__ = ('_span',)
+    __slots__ = ("_span",)
 
-  def __init__(self, span: Any) -> None:
-    self._span = span
+    def __init__(self, span: Any) -> None:
+        self._span = span
 
-  def record_usage(self, usage: Any) -> None:
-    """Sets `gen_ai.usage.*` attributes from a response usage object."""
-    span = self._span
-    if span is None or usage is None:
-      return
-    try:
-      for attr, field in (
-          ('gen_ai.usage.input_tokens', 'prompt_token_count'),
-          ('gen_ai.usage.output_tokens', 'candidates_token_count'),
-          ('gen_ai.usage.reasoning_tokens', 'thoughts_token_count'),
-          ('gen_ai.usage.cache_read_input_tokens',
-           'cached_content_token_count'),
-      ):
-        value = getattr(usage, field, None)
-        if value is not None:
-          span.set_attribute(attr, int(value))
-    except Exception:  # Telemetry must never break the model call.
-      pass
+    def record_usage(self, usage: Any) -> None:
+        """Sets `gen_ai.usage.*` attributes from a response usage object."""
+        span = self._span
+        if span is None or usage is None:
+            return
+        try:
+            for attr, field in (
+                ("gen_ai.usage.input_tokens", "prompt_token_count"),
+                ("gen_ai.usage.output_tokens", "candidates_token_count"),
+                ("gen_ai.usage.reasoning.output_tokens", "thoughts_token_count"),
+                ("gen_ai.usage.cache_read.input_tokens",
+                 "cached_content_token_count"),
+            ):
+                value = getattr(usage, field, None)
+                if value is not None:
+                    span.set_attribute(attr, int(value))
+        except Exception:  # Telemetry must never break the model call.
+            pass
 
 
 @contextlib.contextmanager
 def model_call_span(
     stage: str, model: str
 ) -> Iterator[_ModelCallSpanRecorder]:
-  """Span for one direct `generate_content_async` call (issue #91).
+    """Span for one direct `generate_content_async` call (issue #91).
 
-  Stages: `planner`, `replanner`, `consolidator`, `handoff`, `calibrator`.
-  Emits a `generate_content {model}` span carrying only `gen_ai.*` usage
-  attributes and `mantis.stage` — never prompt/response content. Output
-  tokens come from `candidates_token_count` alone (on LiteLLM that count
-  already includes reasoning tokens). A raised exception marks the span
-  ERROR with `error.type` and re-raises; cancellation ends the span without
-  an error status. When trace export is not requested (or OpenTelemetry is
-  unavailable) the yielded recorder is a no-op.
-  """
-  if not trace_export_requested():
-    yield _ModelCallSpanRecorder(None)
-    return
-  try:
-    from opentelemetry import trace
-    from opentelemetry.trace import Status, StatusCode
-  except ImportError:
-    yield _ModelCallSpanRecorder(None)
-    return
-  tracer = trace.get_tracer(SERVICE_NAME)
-  with tracer.start_as_current_span(f'generate_content {model}') as span:
-    span.set_attribute('gen_ai.operation.name', 'generate_content')
-    span.set_attribute('gen_ai.request.model', model)
-    span.set_attribute('mantis.stage', stage)
+    Stages: `planner`, `replanner`, `consolidator`, `handoff`, `calibrator`.
+    Emits a `generate_content {model}` span carrying only `gen_ai.*` usage
+    attributes and `mantis.stage` — never prompt/response content. Output
+    tokens come from `candidates_token_count` alone (on LiteLLM that count
+    already includes reasoning tokens). A raised exception marks the span
+    ERROR with `error.type` and re-raises; cancellation ends the span without
+    an error status. Exception recording and status-on-exception stay off so
+    the raw exception message and stacktrace never land in the span. When
+    trace export is not requested (or OpenTelemetry is unavailable) the
+    yielded recorder is a no-op.
+    """
+    if not trace_export_requested():
+        yield _ModelCallSpanRecorder(None)
+        return
     try:
-      yield _ModelCallSpanRecorder(span)
-    except asyncio.CancelledError:
-      raise
-    except Exception as exc:
-      span.set_attribute('error.type', type(exc).__name__)
-      span.set_status(Status(StatusCode.ERROR))
-      raise
+        from opentelemetry import trace
+        from opentelemetry.trace import Status, StatusCode
+    except ImportError:
+        yield _ModelCallSpanRecorder(None)
+        return
+    tracer = trace.get_tracer(SERVICE_NAME)
+    with tracer.start_as_current_span(
+        f"generate_content {model}",
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        span.set_attribute("gen_ai.operation.name", "generate_content")
+        span.set_attribute("gen_ai.request.model", model)
+        span.set_attribute("mantis.stage", stage)
+        try:
+            yield _ModelCallSpanRecorder(span)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            span.set_attribute("error.type", type(exc).__name__)
+            span.set_status(Status(StatusCode.ERROR))
+            raise
