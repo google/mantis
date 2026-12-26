@@ -899,13 +899,12 @@ usual.
 > the fix, [#7976](https://github.com/google/adk-python/pull/7976), is still
 > open).
 
-The planner (`core/planner.py`), the consolidator
-(`core/consolidator.py`), and the stage handoff and finding calibration
-in `core/graph_loader.py` call the model directly rather than through an
-agent turn, so each such call opens its own `generate_content {model}`
-span (the `mantis.stage` attribute says which caller it was). Like every
-other span it carries token usage only — never prompt or response
-content.
+The planner (`core/planner.py`), the consolidator (`core/consolidator.py`), and
+the stage handoff and finding calibration in `core/graph_loader.py` call the
+model directly rather than through an agent turn, so each such call opens its
+own `generate_content {model}` span (the `mantis.stage` attribute says which
+caller it was). Like every other span it carries token usage only — never prompt
+or response content.
 
 ## Core Pipeline Stages
 
