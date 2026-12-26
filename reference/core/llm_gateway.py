@@ -86,6 +86,15 @@ class SecretScrubber:
         (re.compile(r"(?<![0-9a-zA-Z_])gh[osru]_[0-9a-zA-Z]{36}"), "[REDACTED_GITHUB_TOKEN]"),
         # Slack Tokens (Bot, User, App)
         (re.compile(r"(?<![0-9a-zA-Z_-])xox[baprs]-[0-9a-zA-Z]{10,48}(?:-[0-9a-zA-Z]{10,48}){0,3}"), "[REDACTED_SLACK_TOKEN]"),
+        # Prefixed tokens. Each has a fixed literal prefix, specific enough
+        # to redact anywhere, unlike generic quoted values.
+        # Bounded quantifiers keep the pass linear on adversarial input.
+        (re.compile(r"(?<![0-9A-Za-z_-])glpat-[0-9A-Za-z_-]{20,300}(?:\.[0-9A-Za-z]{2,16}\.[0-9A-Za-z]{2,16})?"), "[REDACTED_GITLAB_TOKEN]"),
+        (re.compile(r"(?<![0-9A-Za-z_])npm_[0-9A-Za-z]{36}(?![0-9A-Za-z])"), "[REDACTED_NPM_TOKEN]"),
+        (re.compile(r"(?<![0-9A-Za-z_-])pypi-AgE[0-9A-Za-z_-]{50,1024}"), "[REDACTED_PYPI_TOKEN]"),
+        (re.compile(r"(?<![0-9A-Za-z_])hf_[0-9A-Za-z]{34}(?![0-9A-Za-z])"), "[REDACTED_HF_TOKEN]"),
+        (re.compile(r"(?<![0-9A-Za-z_])[rs]k_live_[0-9A-Za-z]{24,99}"), "[REDACTED_STRIPE_KEY]"),
+        (re.compile(r"(?<![0-9A-Za-z_-])GOCSPX-[0-9A-Za-z_-]{28}"), "[REDACTED_GOOGLE_CLIENT_SECRET]"),
         # AWS Access Key ID & Secrets
         (re.compile(r"(?<![A-Z0-9])(?:A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}"), "[REDACTED_AWS_KEY_ID]"),
         # The key name may be quoted or subscripted ("aws_secret_access_key": ...,
@@ -98,6 +107,22 @@ class SecretScrubber:
         (
             re.compile(r"(?<![A-Za-z0-9_-])ey[A-Za-z0-9_-]{10,}\.ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_+/=-]{10,}"),
             "[REDACTED_JWT_TOKEN]",
+        ),
+        # scheme://user:pass@host, keeping the user and host. Passwords
+        # shorter than 8 chars and known placeholder shapes (${ENV_VAR},
+        # %(name)s, %s, {name}, {{name}}, <name>, bare placeholder words,
+        # and already-redacted values) are left alone; docker:// and
+        # oci:// image references are not URLs with passwords.
+        (
+            re.compile(r"(?i)(?<![a-z0-9])(?!(?:docker|oci)://)([a-z][a-z0-9+.-]{0,31}://[^\s:/@'\"?#\\`]{0,128}:)(?!(?:\$\{[a-z0-9_.-]{1,64}\}|%\([a-z0-9_.-]{1,64}\)s|%s|\{[a-z0-9_.-]{0,64}\}|\{\{[a-z0-9_.-]{1,64}\}\}|<[a-z0-9_.-]{1,64}>|\[REDACTED_[A-Z_]{1,64}\])@)(?!(?:password|passwd|changeme|change_me|placeholder|redacted|example|none|null|undefined|your_[a-z0-9_]+)@)[^\s/@'\"?#\\`]{8,512}(?=@)"),
+            r"\1[REDACTED_URL_PASSWORD]",
+        ),
+        # Only after an Authorization key (quoted, subscripted, or an
+        # HTTP_* header name), so prose like "Basic authentication"
+        # is left alone.
+        (
+            re.compile(r"(?i)(?<![A-Za-z0-9])(authorization['\"]?\]?[ \t]{0,16}[:=][ \t]{0,16}['\"]?basic[ \t]{1,16})(?!(?:authentication|credentials|placeholder)(?![A-Za-z0-9+/=]))[A-Za-z0-9+/]{8,1024}={0,2}"),
+            r"\1[REDACTED_BASIC_AUTH]",
         ),
         # Generic Bearer / API Key headers and assignments (supports Base64 chars /, +, =)
         (
