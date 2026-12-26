@@ -24,7 +24,7 @@ import random
 import re
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Optional, Tuple, Union
 
 # Suppress ADK warning regarding Gemini via LiteLLM to maintain unified error handling and backoff
@@ -2135,6 +2135,79 @@ def _effective_context_window(model: Any) -> Optional[int]:
         return None
     limits = [l for l in (resolve_context_limit(model), resolve_input_token_cap()) if l]
     return min(limits) if limits else None
+
+
+# --- ADK session compaction threshold ----------------------------------------
+#
+# Opt-in (`enable_compaction` defaults to False). Sits in the window-relative
+# ladder between context editing (0.5) and the node context ceiling (0.8),
+# which itself sits below the pre-dispatch refusal (0.9), so compaction can
+# fire before the ceiling restarts a stage when an operator enables it.
+COMPACTION_TRIGGER_RATIO = 0.7
+DEFAULT_COMPACTION_TOKEN_THRESHOLD = 200_000
+
+
+def resolve_compaction_token_threshold(
+    config: Optional[Mapping[str, Any]] = None,
+    models: Optional[Iterable[Any]] = None,
+) -> int:
+    """Returns the ADK `EventsCompactionConfig.token_threshold` for a run.
+
+    An explicit positive `compaction_token_threshold` in `config` always wins.
+    Otherwise takes `COMPACTION_TRIGGER_RATIO` (70%) of the smallest effective
+    context window (tighter of model input limit and `MANTIS_MAX_INPUT_TOKENS`)
+    across `models`, defaulting to `config["resolved_node_models"]` and then
+    `[config["default_model"]]` when that is empty (since
+    `EventsCompactionConfig` is built once per `App`). If no model window is
+    known, still uses `MANTIS_MAX_INPUT_TOKENS` when set; otherwise falls back
+    to `DEFAULT_COMPACTION_TOKEN_THRESHOLD` (200,000).
+    """
+    if isinstance(config, Mapping):
+        raw = config.get("compaction_token_threshold")
+        if raw is not None:
+            if isinstance(raw, bool):
+                raise ValueError(
+                    f"compaction_token_threshold must be a positive integer, got {raw!r}."
+                )
+            try:
+                val = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"compaction_token_threshold must be a positive integer, got {raw!r}."
+                ) from exc
+            if val <= 0:
+                raise ValueError(
+                    f"compaction_token_threshold must be a positive integer, got {raw!r}."
+                )
+            return val
+
+    candidates: list[Any] = []
+    if models is not None:
+        if isinstance(models, (str, bytes)):
+            if models and str(models).strip():
+                candidates = [models]
+        else:
+            candidates = [m for m in models if m and str(m).strip()]
+    elif isinstance(config, Mapping):
+        resolved = config.get("resolved_node_models")
+        if isinstance(resolved, (str, bytes)):
+            if resolved and str(resolved).strip():
+                candidates = [resolved]
+        elif isinstance(resolved, Iterable) and not isinstance(resolved, Mapping):
+            candidates = [m for m in resolved if m and str(m).strip()]
+        if not candidates:
+            default_model = config.get("default_model")
+            if default_model and str(default_model).strip():
+                candidates = [default_model]
+
+    windows = [w for m in candidates if (w := _effective_context_window(m))]
+    if not windows:
+        cap = resolve_input_token_cap()
+        if cap:
+            windows.append(cap)
+    if not windows:
+        return DEFAULT_COMPACTION_TOKEN_THRESHOLD
+    return max(1, int(min(windows) * COMPACTION_TRIGGER_RATIO))
 
 
 def anthropic_context_editing(model: Any, config: Optional[dict] = None) -> Optional[dict]:

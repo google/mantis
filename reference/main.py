@@ -69,6 +69,7 @@ from core.config import (
     format_auth_error_message,
     get_run_llm_kwargs,
     is_auth_error,
+    resolve_compaction_token_threshold,
 )
 from core.config import configure_llm_streaming, llm_streaming_enabled
 from core.compactor import MantisEventsSummarizer
@@ -5707,7 +5708,7 @@ async def pipeline(
             _, comp_kwargs = get_run_llm_kwargs(comp_model_id, config=config)
             comp_llm = ResilientLiteLlm(**comp_kwargs)
             compaction_config = EventsCompactionConfig(
-                token_threshold=int(config.get("compaction_token_threshold", 500000)),
+                token_threshold=resolve_compaction_token_threshold(config),
                 event_retention_size=int(config.get("compaction_event_retention", 50)),
                 summarizer=MantisEventsSummarizer(llm=comp_llm),
             )
