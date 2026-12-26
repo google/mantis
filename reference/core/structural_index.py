@@ -65,7 +65,7 @@ from core.environments.staging import get_vetted_staging_files
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-_EXTRACTOR_SCHEMA_VERSION = 5
+_EXTRACTOR_SCHEMA_VERSION = 6
 EXTRACTOR_NAME = "tree-sitter"
 STATE_DIRNAME = "structural_index"
 
@@ -634,12 +634,14 @@ _RECEIVER_WORD_TYPES = frozenset({
     "self", "this", "super", "relative_scope",                # ruby, java, php
     "this_expression", "super_expression", "self_expression",  # kotlin, swift
 })
+_RECEIVER_WORDS = frozenset({"self", "this", "super", "static", "parent"})
 # `a.b` as a receiver: the name it ends in is the immediate receiver.
 _RECEIVER_MEMBER_TYPES = frozenset({
     "navigation_expression",                                  # kotlin, swift
     "field_access",                                           # java
-    "scope_resolution",                                       # ruby `A::B`
-    "qualified_name", "member_access_expression",             # php
+    "scope_resolution",                                       # ruby `A::B`, `::A`
+    "qualified_name", "relative_name",                        # php `\A`, `namespace\A`
+    "member_access_expression",                               # php
     "nullsafe_member_access_expression", "scoped_property_access_expression",
 })
 
@@ -658,16 +660,28 @@ def _receiver_name(recv) -> str:
     if recv.type in _RECEIVER_WORD_TYPES:
         try:
             if recv.end_byte - recv.start_byte <= 6:
-                return recv.text.decode("utf-8", errors="replace")
+                word = recv.text.decode("utf-8", errors="replace")
+                if word.lower() in _RECEIVER_WORDS:
+                    return word
         except Exception:
             pass
         return ""
     if recv.type in _RECEIVER_MEMBER_TYPES:
-        kids = recv.named_children
-        recv = kids[-1] if len(kids) >= 2 else None
-        if recv is None or not (recv.type in _NAME_LEAF_TYPES or recv.type in ("navigation_suffix", "variable_name")):
+        parent_type = recv.type
+        if parent_type == "scope_resolution":
+            # Root-anchored Ruby `::Marshal` has only one named child (`name`).
+            tail = recv.child_by_field_name("name")
+        else:
+            kids = recv.named_children
+            min_kids = 1 if parent_type in ("qualified_name", "relative_name") else 2
+            tail = kids[-1] if len(kids) >= min_kids else None
+        if tail is None:
             return ""
-        return _rightmost_name_leaf(recv)
+        if tail.type in _NAME_LEAF_TYPES or tail.type == "navigation_suffix" or (
+            tail.type == "variable_name" and parent_type == "scoped_property_access_expression"
+        ):
+            return _rightmost_name_leaf(tail)
+        return ""
     if recv.type in _NAME_LEAF_TYPES or recv.type == "variable_name":
         return _rightmost_name_leaf(recv)
     return ""

@@ -993,18 +993,28 @@ class LanguageCoverageTest(unittest.TestCase):
                 "super.save()": ("super", "save")}),
             ("r.rb", "def m\n  %s\nend\n", {
                 '"hello_secret".strip': ("", "strip"), "items[IDX].save": ("", "save"),
-                "A::B.save(x)": ("B", "save"), "self.save": ("self", "save"), "(a).save(x)": ("", "save")}),
+                "A::B.save(x)": ("B", "save"), "::Marshal.save(x)": ("Marshal", "save"),
+                "::A::B.save(x)": ("B", "save"), "self.save": ("self", "save"),
+                "(a).save(x)": ("", "save")}),
             ("p.php", "<?php\nfunction m() { %s; }\n", {
                 "$items[$IDX]->save()": ("", "save"), "Foo::$bar->save()": ("bar", "save"),
                 "$this->dao->save()": ("dao", "save"), "$a?->b?->save()": ("b", "save"),
-                "\\A\\Repo::save()": ("Repo", "save"), "static::save()": ("static", "save"),
+                "$this->$prop->save()": ("", "save"), "$a?->$prop->save()": ("", "save"),
+                "$this->$User->save()": ("", "save"), "\\Repo::save()": ("Repo", "save"),
+                "\\A\\Repo::save()": ("Repo", "save"), "namespace\\Repo::save()": ("Repo", "save"),
+                "namespace\\A\\Repo::save()": ("Repo", "save"), "static::save()": ("static", "save"),
+                "SELF::save()": ("SELF", "save"), "parent::save()": ("parent", "save"),
                 "(new A)->save()": ("", "save")}),
             ("k.kt", "fun m() {\n  %s\n}\n", {
                 "getDao().save(id)": ("", "save"), "repo.find(User).save()": ("", "save"),
                 "ctx.items[IDX].save()": ("", "save"), "ctx.dao.save(id)": ("dao", "save"),
-                "foo?.save()": ("foo", "save"), "foo!!.save()": ("foo", "save"), '"x".save()': ("", "save")}),
+                "foo?.save()": ("foo", "save"), "foo!!.save()": ("foo", "save"),
+                "this@A.save()": ("", "save"), "this@AB.save()": ("", "save"),
+                "super.save()": ("super", "save"), '"x".save()': ("", "save")}),
             ("s.swift", "func m() {\n  %s\n}\n", {
-                "a.b().save()": ("", "save"), "ctx.dao.save(id)": ("dao", "save"), "foo!.save()": ("foo", "save")}),
+                "a.b().save()": ("", "save"), "ctx.dao.save(id)": ("dao", "save"),
+                "foo!.save()": ("foo", "save"), "self.save()": ("self", "save"),
+                "Self.save()": ("Self", "save")}),
         ):
             for code, want in cases.items():
                 with self.subTest(lang=fname, code=code):
@@ -1016,9 +1026,10 @@ class LanguageCoverageTest(unittest.TestCase):
             ("J.java", "class J { void m() { a" + ".b()[0]" * 80 + ".c(); } }\n"),
             ("r.rb", "def m\n  a" + ".b()[0]" * 80 + ".c()\nend\n"),
             ("k.kt", "fun m() {\n  a" + ".b()" * 80 + "\n}\n"),
+            ("s.swift", "func m() {\n  a" + ".b()" * 80 + "\n}\n"),
         ):
             with self.subTest(lang=fname):
-                self.assertLessEqual({q for q, _ in self._calls(fname, src)}, {"", "a"})
+                self.assertEqual({q for q, _ in self._calls(fname, src)}, {"", "a"})
 
     def test_a_navigation_node_with_missing_parts_or_a_long_receiver_is_safe(self):
         from types import SimpleNamespace
@@ -1032,7 +1043,8 @@ class LanguageCoverageTest(unittest.TestCase):
         class Unread(SimpleNamespace):
             @property
             def text(self):
-                raise AssertionError("the whole receiver was read")
+                self.reads += 1
+                return b"super"
 
         name = node("simple_identifier", text=b"x")
         call = lambda *kids: node("call_expression", [node("navigation_expression", kids)])
@@ -1041,8 +1053,9 @@ class LanguageCoverageTest(unittest.TestCase):
         self.assertEqual(_callee_parts(call(name, node("navigation_suffix", [name]))), ("x", "x"))
         for kind in ("call_expression", "super_expression"):
             long = Unread(type=kind, named_children=[], start_byte=0, end_byte=10_000,
-                          child_by_field_name=lambda _f: None)
+                          reads=0, child_by_field_name=lambda _f: None)
             self.assertEqual(_callee_parts(call(long, name)), ("", "x"))
+            self.assertEqual(long.reads, 0, f"{kind} receiver text was read")
 
     def test_python_root_module_node_is_not_a_symbol(self):
         # Python's root node type is literally "module". With "module" now
