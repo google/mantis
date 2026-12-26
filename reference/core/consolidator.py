@@ -46,6 +46,7 @@ from core.database import (
     record_artifact,
 )
 from core.llm_gateway import sanitize_egress_text, wrap_untrusted_content
+from core import otel_export
 from core.schemas import ExecutiveReport
 
 logger = logging.getLogger(__name__)
@@ -391,9 +392,28 @@ async def _run_structured_one_shot(
     req = structured_llm_request(prompt, system_instruction, schema_cls)
     resp_text = ""
     structured: Optional[Dict[str, Any]] = None
-    async for resp in llm.generate_content_async(req):
-        if budget_controller is not None:
-            usage = getattr(resp, "usage_metadata", None)
+    usages = []
+    with otel_export.model_call_span(stage='consolidator', model=getattr(llm, 'model', None) or 'unknown') as span_recorder:
+        async for resp in llm.generate_content_async(req):
+            resp_usage = getattr(resp, 'usage_metadata', None)
+            span_recorder.record_usage(resp_usage)
+            usages.append(resp_usage)
+            content = getattr(resp, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                if getattr(part, "thought", False):
+                    continue
+                fc = getattr(part, "function_call", None)
+                if fc is not None and getattr(fc, "name", "") == "set_model_response":
+                    args = getattr(fc, "args", None)
+                    if isinstance(args, dict):
+                        structured = dict(args)
+                elif getattr(part, "text", None):
+                    resp_text += part.text
+    # Budget charging runs after the span closes, as in planner.py and
+    # graph_loader.py: a BudgetExceededError must abort the run, not mark a
+    # successful model call's span ERROR.
+    if budget_controller is not None:
+        for usage in usages:
             total_tok = int(getattr(usage, "total_token_count", 0) or 0) if usage is not None else 0
             cached_tok = int(getattr(usage, "cached_content_token_count", 0) or 0) if usage is not None else 0
             if total_tok > 0 and hasattr(budget_controller, "record_tokens"):
@@ -402,17 +422,6 @@ async def _run_structured_one_shot(
                     prompt_count=int(getattr(usage, "prompt_token_count", 0) or 0),
                     output_count=int(getattr(usage, "candidates_token_count", 0) or 0),
                     reasoning_count=int(getattr(usage, "thoughts_token_count", 0) or 0))
-        content = getattr(resp, "content", None)
-        for part in getattr(content, "parts", None) or []:
-            if getattr(part, "thought", False):
-                continue
-            fc = getattr(part, "function_call", None)
-            if fc is not None and getattr(fc, "name", "") == "set_model_response":
-                args = getattr(fc, "args", None)
-                if isinstance(args, dict):
-                    structured = dict(args)
-            elif getattr(part, "text", None):
-                resp_text += part.text
     if structured is not None:
         return schema_cls.model_validate(structured)
     cleaned = resp_text.strip()

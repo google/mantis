@@ -4869,6 +4869,12 @@ async def pipeline(
         except Exception:
             pass
         return 0
+    # Trace export installs here: past the empty-scope early exit above (a
+    # run that scans nothing never reaches a model call, so installing a
+    # provider for it is wasted work) and before the first direct planner
+    # call below (propose_campaigns), whose span ADK would otherwise
+    # discard. Inert without an OTEL endpoint.
+    install_trace_export(run_id)
     try:
         from core.cost import record_run_scan_mode
 
@@ -5737,10 +5743,6 @@ async def pipeline(
     )
     _SPEND_REPORT["sessions_db_path"] = sessions_db_path
     session_service = _PatientSqliteSessionService(db_path=sessions_db_path)
-    # ADK's spans are discarded unless a provider is installed, and only
-    # `adk web` installs one. Inert unless an OTEL_EXPORTER_OTLP_* endpoint is
-    # set; the --parallel workers below share this process-wide provider.
-    install_trace_export(run_id)
     runner = Runner(
         app=run_app,
         session_service=session_service

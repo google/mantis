@@ -65,6 +65,7 @@ LiteLlm = ResilientLiteLlm
 from core.environments import ENVIRONMENTS, get_shared_proxy_environment
 from core.sandbox import SANDBOXES
 from core.llm_gateway import UNTRUSTED_CODE_AUDIT_GUARD
+from core import otel_export
 
 # What a node may stamp on the findings in its scope when it completes. A
 # strict subset of the status vocabulary: `patch_verified` is the harness's
@@ -2321,14 +2322,17 @@ async def _write_handoff(
         usage = None
         handoff_tok = _HANDOFF_PLAIN_TEXT_TURN.set(True)
         try:
-            async for response in llm.generate_content_async(request, stream=False):
-                content = getattr(response, "content", None)
-                for part in (getattr(content, "parts", None) or []):
-                    if getattr(part, "text", None) and not getattr(part, "thought", False):
-                        text_parts.append(part.text)
-                resp_usage = getattr(response, "usage_metadata", None)
-                if resp_usage and getattr(resp_usage, "total_token_count", None):
-                    usage = resp_usage
+            with otel_export.model_call_span(stage='handoff', model=getattr(llm, "model", None) or getattr(llm_request, "model", None) or "unknown") as span_recorder:
+                async for response in llm.generate_content_async(request, stream=False):
+                    content = getattr(response, "content", None)
+                    for part in (getattr(content, "parts", None) or []):
+                        if getattr(part, "text", None) and not getattr(part, "thought", False):
+                            text_parts.append(part.text)
+                    resp_usage = getattr(response, "usage_metadata", None)
+                    if resp_usage:
+                        span_recorder.record_usage(resp_usage)
+                        if getattr(resp_usage, "total_token_count", None):
+                            usage = resp_usage
         finally:
             _HANDOFF_PLAIN_TEXT_TURN.reset(handoff_tok)
         return "".join(text_parts).strip(), usage
@@ -4723,20 +4727,22 @@ def create_calibrator_node(
             structured_data = None
             usage_meta = None
             try:
-                async for resp in llm_model.generate_content_async(req):
-                    if hasattr(resp, "content") and resp.content and hasattr(resp.content, "parts"):
-                        for part in resp.content.parts:
-                            if getattr(part, "function_call", None):
-                                fc = part.function_call
-                                if getattr(fc, "name", "") == "set_model_response":
-                                    args = getattr(fc, "args", {})
-                                    if isinstance(args, dict):
-                                        structured_data = dict(args)
-                            # Reasoning is not the answer: a draft score in it must not win.
-                            elif getattr(part, "text", None) and not getattr(part, "thought", False):
-                                resp_text += part.text
-                    if hasattr(resp, "usage_metadata") and resp.usage_metadata:
-                        usage_meta = resp.usage_metadata
+                with otel_export.model_call_span(stage='calibrator', model=getattr(llm_model, "model", None) or "unknown") as span_recorder:
+                    async for resp in llm_model.generate_content_async(req):
+                        if hasattr(resp, "content") and resp.content and hasattr(resp.content, "parts"):
+                            for part in resp.content.parts:
+                                if getattr(part, "function_call", None):
+                                    fc = part.function_call
+                                    if getattr(fc, "name", "") == "set_model_response":
+                                        args = getattr(fc, "args", {})
+                                        if isinstance(args, dict):
+                                            structured_data = dict(args)
+                                # Reasoning is not the answer: a draft score in it must not win.
+                                elif getattr(part, "text", None) and not getattr(part, "thought", False):
+                                    resp_text += part.text
+                        if hasattr(resp, "usage_metadata") and resp.usage_metadata:
+                            usage_meta = resp.usage_metadata
+                            span_recorder.record_usage(usage_meta)
             except Exception as call_err:
                 from core.config import is_auth_error, MantisAuthError
                 from core.budget import BudgetExceededError
