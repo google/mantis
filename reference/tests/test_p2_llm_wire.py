@@ -1425,13 +1425,16 @@ class PrefixedTokenAndUrlPasswordScrubTest(unittest.TestCase):
         for text in (
             f"postgres://admin:%21{pw}@db",
             f"postgres://admin:${pw}@db",
-            "postgres://user:${DB_PASS:-s3cr3tpass}@db",
+            f"+postgres://admin:{pw}@db/app",
             f"https://user-name:{pw}@example.com/x?y=1",
         ):
             with self.subTest(text=text):
                 out = SecretScrubber.scrub(text)
                 self.assertIn("[REDACTED_URL_PASSWORD]", out)
                 self.assertNotIn(pw, out)
+        out = SecretScrubber.scrub("postgres://user:${DB_PASS:-s3cr3tpass}@db")
+        self.assertIn("[REDACTED_URL_PASSWORD]", out)
+        self.assertNotIn("s3cr3tpass", out)
         for text in (
             "postgres://user:pass@db",
             "postgres://user:password@db",
@@ -1443,6 +1446,12 @@ class PrefixedTokenAndUrlPasswordScrubTest(unittest.TestCase):
             "postgres://user:pass\\word99@db",
             "postgres://user:pass`word99@db",
             "postgres://user:${DB_PASSWORD}@db",
+            "postgres://user:${db_password}@db",
+            "postgres://user:${dbPassword}@db",
+            "postgres://user:${var.db_password}@db",
+            "postgres://user:${process.env.DB_PASS}@db",
+            "postgres://user:${db-password}@db",
+            "postgres://admin:${S3cr3tPassw0rd}@db",
             "postgres://user:%(password)s@db",
             "postgres://user:%s@db",
             "postgres://user:{password}@db",
@@ -1482,8 +1491,12 @@ class PrefixedTokenAndUrlPasswordScrubTest(unittest.TestCase):
         self.assertIn("[REDACTED_GITHUB_PAT]", once)
         self.assertEqual(SecretScrubber.scrub(once), once)
         long_glpat = "glpat-" + "aB3_-" * 30
-        self.assertIn(
-            "[REDACTED_GITLAB_TOKEN]", SecretScrubber.scrub(long_glpat)
+        self.assertEqual(
+            SecretScrubber.scrub(long_glpat), "[REDACTED_GITLAB_TOKEN]"
+        )
+        routable_glpat = "glpat-" + "aB3_-" * 6 + ".01." + "xY9" * 4
+        self.assertEqual(
+            SecretScrubber.scrub(routable_glpat), "[REDACTED_GITLAB_TOKEN]"
         )
 
     def test_lookalikes_and_placeholders_are_left_alone(self):

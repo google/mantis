@@ -86,9 +86,8 @@ class SecretScrubber:
         (re.compile(r"(?<![0-9a-zA-Z_])gh[osru]_[0-9a-zA-Z]{36}"), "[REDACTED_GITHUB_TOKEN]"),
         # Slack Tokens (Bot, User, App)
         (re.compile(r"(?<![0-9a-zA-Z_-])xox[baprs]-[0-9a-zA-Z]{10,48}(?:-[0-9a-zA-Z]{10,48}){0,3}"), "[REDACTED_SLACK_TOKEN]"),
-        # Prefixed tokens, passwords in connection URLs, and Basic auth.
-        # Each has a fixed literal prefix (or a scheme://user:pass@ shape),
-        # specific enough to redact anywhere, unlike generic quoted values.
+        # Prefixed tokens. Each has a fixed literal prefix, specific enough
+        # to redact anywhere, unlike generic quoted values.
         # Bounded quantifiers keep the pass linear on adversarial input.
         (re.compile(r"(?<![0-9A-Za-z_-])glpat-[0-9A-Za-z_-]{20,300}(?:\.[0-9A-Za-z]{2,16}\.[0-9A-Za-z]{2,16})?"), "[REDACTED_GITLAB_TOKEN]"),
         (re.compile(r"(?<![0-9A-Za-z_])npm_[0-9A-Za-z]{36}(?![0-9A-Za-z])"), "[REDACTED_NPM_TOKEN]"),
@@ -115,7 +114,7 @@ class SecretScrubber:
         # and already-redacted values) are left alone; docker:// and
         # oci:// image references are not URLs with passwords.
         (
-            re.compile(r"(?i)(?<![a-z0-9+.-])(?!(?:docker|oci)://)([a-z][a-z0-9+.-]{0,31}://[^\s:/@'\"?#\\`]{0,128}:)(?!(?:(?-i:\$\{[A-Z][A-Z0-9_]{0,63}\})|%\([a-z0-9_.-]{1,64}\)s|%s|\{[a-z0-9_.-]{0,64}\}|\{\{[a-z0-9_.-]{1,64}\}\}|<[a-z0-9_.-]{1,64}>|\[REDACTED_[A-Z_]{1,64}\])@)(?!(?:password|passwd|changeme|change_me|placeholder|redacted|example|none|null|undefined|your_[a-z0-9_]+)@)[^\s/@'\"?#\\`]{8,512}(?=@)"),
+            re.compile(r"(?i)(?<![a-z0-9])(?!(?:docker|oci)://)([a-z][a-z0-9+.-]{0,31}://[^\s:/@'\"?#\\`]{0,128}:)(?!(?:\$\{[a-z0-9_.-]{1,64}\}|%\([a-z0-9_.-]{1,64}\)s|%s|\{[a-z0-9_.-]{0,64}\}|\{\{[a-z0-9_.-]{1,64}\}\}|<[a-z0-9_.-]{1,64}>|\[REDACTED_[A-Z_]{1,64}\])@)(?!(?:password|passwd|changeme|change_me|placeholder|redacted|example|none|null|undefined|your_[a-z0-9_]+)@)[^\s/@'\"?#\\`]{8,512}(?=@)"),
             r"\1[REDACTED_URL_PASSWORD]",
         ),
         # Only after an Authorization key (quoted, subscripted, or an
