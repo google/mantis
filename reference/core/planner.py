@@ -111,6 +111,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Dict, List, Optional, Tuple
+from core import otel_export
 
 
 def _connect(db_path: str) -> sqlite3.Connection:
@@ -1534,18 +1535,20 @@ async def propose_campaigns(
         structured: Optional[Dict[str, Any]] = None
         usage_meta = None
         try:
-            async for resp in llm_model.generate_content_async(req):
-                content = getattr(resp, "content", None)
-                for part in getattr(content, "parts", None) or []:
-                    fc = getattr(part, "function_call", None)
-                    if fc is not None and getattr(fc, "name", "") == "set_model_response":
-                        args = getattr(fc, "args", None)
-                        if isinstance(args, dict):
-                            structured = dict(args)
-                    elif getattr(part, "text", None):
-                        resp_text += part.text
-                if getattr(resp, "usage_metadata", None):
-                    usage_meta = resp.usage_metadata
+            with otel_export.model_call_span(stage='planner', model=getattr(llm_model, 'model', None) or 'unknown') as span_recorder:
+                async for resp in llm_model.generate_content_async(req):
+                    content = getattr(resp, "content", None)
+                    for part in getattr(content, "parts", None) or []:
+                        fc = getattr(part, "function_call", None)
+                        if fc is not None and getattr(fc, "name", "") == "set_model_response":
+                            args = getattr(fc, "args", None)
+                            if isinstance(args, dict):
+                                structured = dict(args)
+                        elif getattr(part, "text", None):
+                            resp_text += part.text
+                    if getattr(resp, "usage_metadata", None):
+                        usage_meta = resp.usage_metadata
+                        span_recorder.record_usage(usage_meta)
         except Exception as call_err:
             # Auth failures and budget exhaustion must propagate: they mean the RUN
             # cannot continue, not that the plan was bad, and swallowing them here
@@ -1792,18 +1795,20 @@ async def replan_campaigns(
         structured: Optional[Dict[str, Any]] = None
         usage_meta = None
         try:
-            async for resp in llm.generate_content_async(req):
-                content = getattr(resp, "content", None)
-                for part in getattr(content, "parts", None) or []:
-                    fc = getattr(part, "function_call", None)
-                    if fc is not None and getattr(fc, "name", "") == "set_model_response":
-                        args = getattr(fc, "args", None)
-                        if isinstance(args, dict):
-                            structured = dict(args)
-                    elif getattr(part, "text", None):
-                        resp_text += part.text
-                if getattr(resp, "usage_metadata", None):
-                    usage_meta = resp.usage_metadata
+            with otel_export.model_call_span(stage='replanner', model=getattr(llm, 'model', None) or 'unknown') as span_recorder:
+                async for resp in llm.generate_content_async(req):
+                    content = getattr(resp, "content", None)
+                    for part in getattr(content, "parts", None) or []:
+                        fc = getattr(part, "function_call", None)
+                        if fc is not None and getattr(fc, "name", "") == "set_model_response":
+                            args = getattr(fc, "args", None)
+                            if isinstance(args, dict):
+                                structured = dict(args)
+                        elif getattr(part, "text", None):
+                            resp_text += part.text
+                    if getattr(resp, "usage_metadata", None):
+                        usage_meta = resp.usage_metadata
+                        span_recorder.record_usage(usage_meta)
         except Exception as call_err:
             # Same rule as propose_campaigns: auth failures and budget exhaustion
             # are facts about the RUN and must propagate; everything else costs the

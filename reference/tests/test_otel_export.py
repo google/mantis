@@ -31,6 +31,7 @@ import inspect
 import io
 import os
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -424,7 +425,7 @@ class WiringTest(unittest.TestCase):
         import main as M
 
         tree = ast.parse(textwrap.dedent(inspect.getsource(M.pipeline)))
-        installs, runners = [], []
+        installs, runners, proposes = [], [], []
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
@@ -432,10 +433,15 @@ class WiringTest(unittest.TestCase):
                     installs.append(node)
                 elif name == "Runner":
                     runners.append(node.lineno)
+                elif name == "propose_campaigns":
+                    proposes.append(node.lineno)
         self.assertEqual(len(installs), 1, "pipeline() no longer installs the trace export hook")
         self.assertEqual([a.id for a in installs[0].args if isinstance(a, ast.Name)], ["run_id"])
         self.assertLess(installs[0].lineno, min(runners),
                         "the first Runner is built before a provider exists for its spans")
+        self.assertTrue(proposes, "pipeline() no longer calls propose_campaigns")
+        self.assertLess(installs[0].lineno, min(proposes),
+                        "the first planner call runs before a provider exists for its span")
 
     def test_launch_flushes_after_the_spend_report_however_the_run_ends(self):
         from scripts import launch
@@ -453,6 +459,362 @@ class WiringTest(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(launch.main(), expected_code)
             self.assertEqual(order, ["spend", "otel"])
+
+
+class ModelCallSpanTest(_OTelTestCase):
+    """Direct model calls (planner/consolidator/graph_loader) emit spans."""
+
+    def _install(self) -> InMemorySpanExporter:
+        exporter = InMemorySpanExporter()
+        self._replace_adk_exporters(exporter, delay_millis=10)
+        self.addCleanup(otel_export.shutdown_trace_export)
+        with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+            self.assertTrue(otel_export.install_trace_export("run-1"))
+        return exporter
+
+    def _flush(self, exporter: InMemorySpanExporter):
+        otel_export.shutdown_trace_export()
+        return exporter.get_finished_spans()
+
+    def test_usage_recorded_without_content(self) -> None:
+        from types import SimpleNamespace
+
+        exporter = self._install()
+        # The secret rides along on the usage object; record_usage reads only
+        # the token-count fields, so it must never reach the span.
+        usage = SimpleNamespace(
+            prompt_token_count=11,
+            candidates_token_count=7,
+            thoughts_token_count=3,
+            cached_content_token_count=5,
+            content=_SECRET,
+            prompt=_SECRET,
+        )
+        with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+            with otel_export.model_call_span(
+                stage="planner", model="test-model"
+            ) as recorder:
+                recorder.record_usage(usage)
+        spans = self._flush(exporter)
+        self.assertEqual(len(spans), 1)
+        span = spans[0]
+        self.assertEqual(span.name, "generate_content test-model")
+        self.assertEqual(span.events, ())
+        attrs = dict(span.attributes or {})
+        self.assertEqual(attrs.get("gen_ai.operation.name"), "generate_content")
+        self.assertEqual(attrs.get("gen_ai.request.model"), "test-model")
+        self.assertEqual(attrs.get("mantis.stage"), "planner")
+        self.assertEqual(attrs.get("gen_ai.usage.input_tokens"), 11)
+        # candidates_token_count only: thoughts are already included upstream.
+        self.assertEqual(attrs.get("gen_ai.usage.output_tokens"), 7)
+        self.assertEqual(attrs.get("gen_ai.usage.reasoning.output_tokens"), 3)
+        self.assertEqual(attrs.get("gen_ai.usage.cache_read.input_tokens"), 5)
+        for key, value in attrs.items():
+            self.assertNotIn(_SECRET, str(value), key)
+            self.assertNotIn(_SECRET, key)
+            self.assertNotIn("prompt", key)
+            self.assertNotIn("content", key)
+
+    def test_exception_marks_error_and_reraises(self) -> None:
+        exporter = self._install()
+        with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+            with self.assertRaises(ValueError):
+                with otel_export.model_call_span(stage="consolidator", model="m"):
+                    raise ValueError("boom-secret-detail")
+        spans = self._flush(exporter)
+        self.assertEqual(len(spans), 1)
+        span = spans[0]
+        self.assertEqual(span.status.status_code.name, "ERROR")
+        # record_exception / set_status_on_exception stay off: no exception
+        # event, and the raw message never becomes the status description.
+        self.assertEqual(span.events, ())
+        self.assertIsNone(span.status.description)
+        attrs = dict(span.attributes or {})
+        self.assertEqual(attrs.get("error.type"), "ValueError")
+        for value in attrs.values():
+            self.assertNotIn("boom-secret-detail", str(value))
+
+    def test_cancelled_ends_without_error(self) -> None:
+        exporter = self._install()
+        with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+            with self.assertRaises(asyncio.CancelledError):
+                with otel_export.model_call_span(stage="calibrator", model="m"):
+                    raise asyncio.CancelledError()
+        spans = self._flush(exporter)
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0].events, ())
+        self.assertNotEqual(spans[0].status.status_code.name, "ERROR")
+
+    def test_noop_when_export_off(self) -> None:
+        # setUp popped the endpoint vars: span is a no-op recorder and the
+        # tracer lookup never runs.
+        self.assertFalse(otel_export.trace_export_requested())
+        with mock.patch.object(trace, "get_tracer") as get_tracer:
+            with otel_export.model_call_span(stage="handoff", model="m") as recorder:
+                recorder.record_usage(types.GenerateContentResponseUsageMetadata(prompt_token_count=1))
+                recorder.record_usage(object())
+        get_tracer.assert_not_called()
+
+
+class ModelCallSiteTest(_OTelTestCase):
+    """The wrapped call sites still call their model and emit their span."""
+
+    def _install(self) -> InMemorySpanExporter:
+        exporter = InMemorySpanExporter()
+        self._replace_adk_exporters(exporter, delay_millis=10)
+        self.addCleanup(otel_export.shutdown_trace_export)
+        with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+            self.assertTrue(otel_export.install_trace_export("run-1"))
+        return exporter
+
+    def _flush(self, exporter: InMemorySpanExporter):
+        otel_export.shutdown_trace_export()
+        return exporter.get_finished_spans()
+
+    @staticmethod
+    def _usage(**overrides):
+        from types import SimpleNamespace
+
+        values = dict(
+            prompt_token_count=11,
+            candidates_token_count=7,
+            thoughts_token_count=3,
+            cached_content_token_count=5,
+            total_token_count=23,
+        )
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def _stage_spans(self, spans, stage):
+        return [
+            span for span in spans
+            if dict(span.attributes or {}).get("mantis.stage") == stage
+        ]
+
+    def test_handoff_calls_model_with_export_off_and_spans_with_it_on(self) -> None:
+        from types import SimpleNamespace
+
+        import core.graph_loader as graph_loader
+        from google.adk.models.llm_request import LlmRequest
+
+        usage = self._usage()
+        calls = []
+
+        class FakeLlm:
+            model = "fake-model"
+
+            async def generate_content_async(self, request, stream=False):
+                calls.append(request)
+                part = SimpleNamespace(text="handoff text", thought=False)
+                yield SimpleNamespace(
+                    content=SimpleNamespace(parts=[part]),
+                    usage_metadata=usage,
+                )
+
+        def make_request():
+            return LlmRequest(
+                model="fake-model",
+                contents=[types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text="review")],
+                )],
+                config=types.GenerateContentConfig(),
+            )
+
+        # Export off first: an undefined `model` here raised NameError before
+        # any LLM call, swallowed into ("", None). It must still call.
+        text, got_usage = asyncio.run(graph_loader._write_handoff(
+            "reviewer", FakeLlm(), make_request(), limit_tokens=100000
+        ))
+        self.assertEqual(text, "handoff text")
+        self.assertIs(got_usage, usage)
+        self.assertEqual(len(calls), 1)
+
+        exporter = self._install()
+        with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+            text, got_usage = asyncio.run(graph_loader._write_handoff(
+                "reviewer", FakeLlm(), make_request(), limit_tokens=100000
+            ))
+        self.assertEqual(text, "handoff text")
+        self.assertIs(got_usage, usage)
+        spans = self._stage_spans(self._flush(exporter), "handoff")
+        self.assertEqual(len(spans), 1)
+        attrs = dict(spans[0].attributes or {})
+        self.assertEqual(attrs.get("gen_ai.request.model"), "fake-model")
+        self.assertEqual(attrs.get("gen_ai.usage.input_tokens"), 11)
+        self.assertEqual(attrs.get("gen_ai.usage.reasoning.output_tokens"), 3)
+        self.assertEqual(attrs.get("gen_ai.usage.cache_read.input_tokens"), 5)
+        for value in attrs.values():
+            self.assertNotIn("handoff text", str(value))
+
+    def _patch_fake_consolidator_llm(self, usage):
+        from types import SimpleNamespace
+
+        class FakeLlm:
+            model = "fake-model"
+
+            def __init__(self, **kwargs):
+                pass
+
+            async def generate_content_async(self, req):
+                part = SimpleNamespace(
+                    thought=False,
+                    function_call=SimpleNamespace(
+                        name="set_model_response", args={"note": "ok"}
+                    ),
+                    text=None,
+                )
+                yield SimpleNamespace(
+                    content=SimpleNamespace(parts=[part]),
+                    usage_metadata=usage,
+                )
+
+        for patcher in (
+            mock.patch.dict(os.environ, {"GOOGLE_CLOUD_PROJECT": "ci-offline-project"}),
+            mock.patch("core.config.ResilientLiteLlm", FakeLlm),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_consolidator_one_shot_emits_span_and_charges_budget_outside_it(self) -> None:
+        from pydantic import BaseModel
+
+        import core.consolidator as consolidator
+
+        class Answer(BaseModel):
+            note: str
+
+        class RecordingBudget:
+            def __init__(self):
+                self.calls = []
+
+            def record_tokens(self, total, cached_count=0, **kwargs):
+                self.calls.append((total, cached_count, kwargs))
+
+        self._patch_fake_consolidator_llm(self._usage())
+        budget = RecordingBudget()
+        exporter = self._install()
+        with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+            answer = asyncio.run(consolidator._run_structured_one_shot(
+                "p", "s", Answer, {}, budget_controller=budget
+            ))
+        self.assertEqual(answer.note, "ok")
+        self.assertEqual(len(budget.calls), 1)
+        spans = self._stage_spans(self._flush(exporter), "consolidator")
+        self.assertEqual(len(spans), 1)
+        attrs = dict(spans[0].attributes or {})
+        self.assertEqual(attrs.get("gen_ai.request.model"), "fake-model")
+        self.assertEqual(attrs.get("gen_ai.usage.input_tokens"), 11)
+
+    def test_consolidator_budget_blowout_does_not_mark_span_error(self) -> None:
+        from pydantic import BaseModel
+
+        import core.consolidator as consolidator
+        from core.budget import BudgetExceededError
+
+        class Answer(BaseModel):
+            note: str
+
+        class ExplodingBudget:
+            def record_tokens(self, *args, **kwargs):
+                raise BudgetExceededError(
+                    trigger="token_budget",
+                    current_value=10,
+                    limit_value=10,
+                    run_id="run-1",
+                )
+
+        self._patch_fake_consolidator_llm(self._usage())
+        exporter = self._install()
+        with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+            with self.assertRaises(BudgetExceededError):
+                asyncio.run(consolidator._run_structured_one_shot(
+                    "p", "s", Answer, {}, budget_controller=ExplodingBudget()
+                ))
+        spans = self._stage_spans(self._flush(exporter), "consolidator")
+        self.assertEqual(len(spans), 1)
+        self.assertNotEqual(spans[0].status.status_code.name, "ERROR")
+
+    def test_planner_call_emits_span(self) -> None:
+        from types import SimpleNamespace
+
+        import core.planner as planner
+        from core.cost import record_spend
+
+        usage = self._usage()
+
+        class FakeLlm:
+            model = "fake-model"
+
+            async def generate_content_async(self, req, stream=False):
+                part = SimpleNamespace(function_call=None, text="{}")
+                yield SimpleNamespace(
+                    content=SimpleNamespace(parts=[part]),
+                    usage_metadata=usage,
+                )
+
+        with tempfile.TemporaryDirectory(prefix="mantis_test_otel_planner_") as tmp:
+            root = Path(tmp).resolve()
+            (root / "a.py").write_text("a = 1\n", encoding="utf-8")
+            db = str(root / "knowledge.db")
+            self.assertTrue(record_spend(
+                db,
+                run_id="r_seed",
+                target=str(root / "a.py"),
+                scan_mode="cross-functional",
+                tokens=60_000,
+                llm_calls=120,
+                graph_steps=16,
+            ))
+            self.assertTrue(planner.has_planning_history(db, str(root)))
+            exporter = self._install()
+            with mock.patch.dict(os.environ, _TRACES_ENDPOINT):
+                result = asyncio.run(planner.propose_campaigns(
+                    db_path=db,
+                    target=str(root),
+                    surveyor_targets=[str(root / "a.py")],
+                    llm_model=FakeLlm(),
+                    token_budget=0,
+                    scan_mode="cross-functional",
+                ))
+            self.assertFalse(result["available"])
+            spans = self._stage_spans(self._flush(exporter), "planner")
+            self.assertEqual(len(spans), 1)
+            attrs = dict(spans[0].attributes or {})
+            self.assertEqual(attrs.get("gen_ai.request.model"), "fake-model")
+            self.assertEqual(attrs.get("gen_ai.usage.input_tokens"), 11)
+
+    def test_every_call_site_passes_a_derived_model_name(self) -> None:
+        # The calibrator and replanner sites sit inside node builders that
+        # are impractical to run here; pin every site statically instead. A
+        # bare `model` name in a scope with no `model` raised NameError
+        # before any LLM call and was swallowed by the caller's fallback.
+        stages = set()
+        for rel in (
+            "core/planner.py",
+            "core/consolidator.py",
+            "core/graph_loader.py",
+        ):
+            tree = ast.parse((_REF_ROOT / rel).read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func_name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+                if func_name != "model_call_span":
+                    continue
+                kwargs = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+                self.assertIn("model", kwargs, f"{rel}:{node.lineno}")
+                self.assertNotIsInstance(
+                    kwargs["model"], ast.Name,
+                    f"{rel}:{node.lineno} passes a bare `model` name",
+                )
+                stage = kwargs.get("stage")
+                if isinstance(stage, ast.Constant):
+                    stages.add(stage.value)
+        self.assertEqual(
+            stages,
+            {"planner", "replanner", "consolidator", "handoff", "calibrator"},
+        )
 
 
 if __name__ == "__main__":
