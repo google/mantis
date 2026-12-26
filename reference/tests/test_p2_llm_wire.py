@@ -1409,15 +1409,82 @@ class PrefixedTokenAndUrlPasswordScrubTest(unittest.TestCase):
                 self.assertEqual(SecretScrubber.scrub(text), kept)
 
     def test_basic_authorization_is_redacted(self):
-        value = "RmFrZTpGYWtlRmFrZQ"  # base64-shaped runtime string
+        value = "RmFrZTpGYWtlRmFrZQ=="  # base64 of the fake creds, with == padding
         for text in (
-            f"Authorization: Basic {value}=",
-            "{'Authorization': 'Basic " + value + "='}",
+            f"Authorization: Basic {value}",
+            "{'Authorization': 'Basic " + value + "'}",
         ):
             with self.subTest(text=text):
                 out = SecretScrubber.scrub(text)
                 self.assertNotIn(value, out)
                 self.assertIn("[REDACTED_BASIC_AUTH]", out)
+
+
+    def test_url_password_and_basic_auth_review_cases(self):
+        pw = "S3cr3tPassw0rd"
+        for text in (
+            f"postgres://admin:%21{pw}@db",
+            f"postgres://admin:${pw}@db",
+            "postgres://user:${DB_PASS:-s3cr3tpass}@db",
+            f"https://user-name:{pw}@example.com/x?y=1",
+        ):
+            with self.subTest(text=text):
+                out = SecretScrubber.scrub(text)
+                self.assertIn("[REDACTED_URL_PASSWORD]", out)
+                self.assertNotIn(pw, out)
+        for text in (
+            "postgres://user:pass@db",
+            "postgres://user:password@db",
+            "docker://alpine:3.19.1-alpine@sha256:deadbeef",
+            "oci://alpine:3.19.1-alpine@sha256:deadbeef",
+            "https://example.com:80@evil.com",
+            f"postgres://user:{pw}?query=1@db",
+            f"postgres://user:{pw}#frag@db",
+            "postgres://user:pass\\word99@db",
+            "postgres://user:pass`word99@db",
+            "postgres://user:${DB_PASSWORD}@db",
+            "postgres://user:%(password)s@db",
+            "postgres://user:%s@db",
+            "postgres://user:{password}@db",
+            "postgres://user:{{password}}@db",
+            "postgres://user:<password>@db",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(SecretScrubber.scrub(text), text)
+        basic_value = "RmFrZTpGYWtlRmFrZQ=="
+        for text in (
+            f'headers["Authorization"] = "Basic {basic_value}"',
+            f"HTTP_AUTHORIZATION=Basic {basic_value}",
+            f"HTTP_PROXY_AUTHORIZATION: Basic {basic_value}",
+            f"Authorization: Basic {basic_value}",
+        ):
+            with self.subTest(text=text):
+                out = SecretScrubber.scrub(text)
+                self.assertIn("[REDACTED_BASIC_AUTH]", out)
+                self.assertNotIn(basic_value, out)
+        self.assertEqual(
+            SecretScrubber.scrub("Authorization: Basic authentication"),
+            "Authorization: Basic authentication",
+        )
+        jwt = (
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+            ".eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ"
+            ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        )
+        out = SecretScrubber.scrub(f"Authorization: Basic {jwt}")
+        self.assertIn("[REDACTED_JWT_TOKEN]", out)
+        self.assertNotIn("eyJ", out)
+        once = SecretScrubber.scrub(f"https://user:{jwt}@example.com")
+        self.assertIn("[REDACTED_JWT_TOKEN]", once)
+        self.assertEqual(SecretScrubber.scrub(once), once)
+        pat = "ghp_" + "A" * 36
+        once = SecretScrubber.scrub(f"https://x-access-token:{pat}@github.com")
+        self.assertIn("[REDACTED_GITHUB_PAT]", once)
+        self.assertEqual(SecretScrubber.scrub(once), once)
+        long_glpat = "glpat-" + "aB3_-" * 30
+        self.assertIn(
+            "[REDACTED_GITLAB_TOKEN]", SecretScrubber.scrub(long_glpat)
+        )
 
     def test_lookalikes_and_placeholders_are_left_alone(self):
         for text in (
