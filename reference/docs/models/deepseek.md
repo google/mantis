@@ -81,7 +81,7 @@ cd reference
   `reasoning_effort` through LiteLLM's parameter filter. Per-stage reasoning
   levels from `workflow.json` and `--depth` profiles activate thinking mode
   automatically. Override globally with `--reasoning-effort low|medium|high`
-  (`xhigh` and `max` clamp to `high` for non-Claude models).
+  (`xhigh` and `max` currently clamp to `high` on DeepSeek routes).
 - **Context window and output ceiling for dated snapshots:** Mantis resolves
   context windows and output token ceilings from LiteLLM's registry
   (`resolve_context_limit` and `resolve_output_ceiling`). When a dated Vertex

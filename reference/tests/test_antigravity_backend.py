@@ -259,7 +259,7 @@ class ModelRoutingTest(unittest.TestCase):
 
     def test_thinking_level_and_service_tier_mapping(self):
         fake_enum = std_types.SimpleNamespace(
-            MINIMAL="minimal", LOW="low", MEDIUM="medium", HIGH="high"
+            MINIMAL="minimal", LOW="low", MEDIUM="medium", HIGH="high", EXTRA_HIGH="xhigh"
         )
         self.assertIsNone(agy_be.map_thinking_level(None, fake_enum))
         self.assertIsNone(agy_be.map_thinking_level("none", fake_enum))
@@ -267,8 +267,40 @@ class ModelRoutingTest(unittest.TestCase):
         self.assertEqual(agy_be.map_thinking_level("low", fake_enum), "low")
         self.assertEqual(agy_be.map_thinking_level("medium", fake_enum), "medium")
         self.assertEqual(agy_be.map_thinking_level("high", fake_enum), "high")
+        # Without a model_id, or for Gemini models capped at high, clamp to high.
         self.assertEqual(agy_be.map_thinking_level("xhigh", fake_enum), "high")
         self.assertEqual(agy_be.map_thinking_level("max", fake_enum), "high")
+        for capped in (
+            "vertex_ai/gemini-4-carbon",
+            "vertex_ai/gemini-4-argon",
+            "vertex_ai/gemini-3.8-flash",
+            "gemini/gemini-2.5-pro",
+        ):
+            for effort in ("xhigh", "max"):
+                self.assertEqual(
+                    agy_be.map_thinking_level(effort, fake_enum, model_id=capped),
+                    "high",
+                    (capped, effort),
+                )
+        for xhigh_model in (
+            "vertex_ai/gemini-4-hydrogen",
+            "gemini/gemini-4-hydrogen",
+            "vertex_ai/gemini-4-neon",
+            "vertex_ai/gemini-4-neon-cyber-permissive",
+            "vertex_ai/gemini-helium",
+            "gemini/gemini-helium",
+        ):
+            for effort in ("xhigh", "max"):
+                self.assertEqual(
+                    agy_be.map_thinking_level(effort, fake_enum, xhigh_model),
+                    "xhigh",
+                    (xhigh_model, effort),
+                )
+        legacy_enum = std_types.SimpleNamespace(HIGH="high")
+        self.assertEqual(
+            agy_be.map_thinking_level("xhigh", legacy_enum, "vertex_ai/gemini-4-neon"),
+            "high",
+        )
         with self.assertRaises(ValueError):
             agy_be.map_thinking_level("turbo", fake_enum)
 
@@ -1615,6 +1647,47 @@ class AntigravityRealSdkTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cfg_v.model.endpoint.options.thinking_level, sdk_types.ThinkingLevel.HIGH)
                 self.assertEqual(cfg_v.model.endpoint.options.service_tier, sdk_types.ServiceTier.FLEX)
                 cfg_v.create_strategy(tool_runner=None, hook_runner=None)._validate_connection()
+
+            # xhigh/max stay EXTRA_HIGH via get_llm_kwargs only on xhigh-capable Gemini models.
+            from core.config import get_llm_kwargs
+            from google.antigravity.connections.local.local_connection import build_models_proto
+
+            xhigh_env = {
+                "GOOGLE_CLOUD_PROJECT": "proj-1",
+                "VERTEXAI_LOCATION": "global",
+                "GEMINI_API_KEY": "dev-test-key",
+            }
+            with mock.patch.dict(os.environ, xhigh_env, clear=True):
+                for model_id, expected_level in (
+                    ("vertex_ai/gemini-4-hydrogen", sdk_types.ThinkingLevel.EXTRA_HIGH),
+                    ("vertex_ai/gemini-4-neon", sdk_types.ThinkingLevel.EXTRA_HIGH),
+                    ("vertex_ai/gemini-4-neon-cyber-permissive", sdk_types.ThinkingLevel.EXTRA_HIGH),
+                    ("vertex_ai/gemini-helium", sdk_types.ThinkingLevel.EXTRA_HIGH),
+                    ("gemini/gemini-helium", sdk_types.ThinkingLevel.EXTRA_HIGH),
+                    ("vertex_ai/gemini-4-carbon", sdk_types.ThinkingLevel.HIGH),
+                    ("vertex_ai/gemini-4-argon", sdk_types.ThinkingLevel.HIGH),
+                    ("vertex_ai/gemini-3.8-flash", sdk_types.ThinkingLevel.HIGH),
+                ):
+                    for effort in ("xhigh", "max"):
+                        with self.subTest(model=model_id, effort=effort):
+                            _, resolved_kw = get_llm_kwargs(model_id=model_id, reasoning_effort=effort)
+                            cfg_xh = agy_be.build_antigravity_sdk_config(
+                                route=agy_be.classify_antigravity_model(model_id),
+                                llm_kwargs=resolved_kw,
+                                app_data_dir=tmp,
+                                save_dir=tmp,
+                            )
+                            self.assertEqual(
+                                cfg_xh.model.endpoint.options.thinking_level,
+                                expected_level,
+                            )
+                            proto = build_models_proto([cfg_xh.model], env={})[0]
+                            ep_proto = (
+                                proto.vertex_endpoint
+                                if model_id.startswith("vertex_ai/")
+                                else proto.gemini_api_endpoint
+                            )
+                            self.assertEqual(ep_proto.options.thinking_level, expected_level.value)
 
             # Vertex express mode
             with mock.patch.dict(os.environ, {"VERTEXAI_API_KEY": "express-test-key"}, clear=True):

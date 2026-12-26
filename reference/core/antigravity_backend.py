@@ -71,6 +71,7 @@ from core.config import (
     _reason_code_name,
     _run_budget_controller,
     format_auth_error_message,
+    gemini_supports_xhigh,
     is_auth_error,
     is_placeholder,
     resolve_input_token_cap,
@@ -414,20 +415,32 @@ def _resolve_service_tier_name(
     return None
 
 
-def map_thinking_level(reasoning_effort: Optional[str], thinking_level_enum: Any) -> Any:
-    """Maps a Mantis ``reasoning_effort`` string onto SDK ``ThinkingLevel``."""
+def map_thinking_level(
+    reasoning_effort: Optional[str],
+    thinking_level_enum: Any,
+    model_id: Optional[str] = None,
+) -> Any:
+    """Maps a Mantis ``reasoning_effort`` string onto SDK ``ThinkingLevel``.
+
+    Matches ``core.config.get_llm_kwargs``: ``xhigh`` and ``max`` map to
+    ``ThinkingLevel.EXTRA_HIGH`` when ``model_id`` supports ``xhigh`` (and the
+    SDK enum defines ``EXTRA_HIGH``), and clamp to ``ThinkingLevel.HIGH``
+    otherwise.
+    """
     clean = str(reasoning_effort or "").strip().lower()
     if not clean or clean == "none":
         return None
+    if clean in ("xhigh", "max"):
+        if model_id and gemini_supports_xhigh(model_id):
+            extra_high = getattr(thinking_level_enum, "EXTRA_HIGH", None)
+            if extra_high is not None:
+                return extra_high
+        return getattr(thinking_level_enum, "HIGH", None)
     mapping = {
         "minimal": "MINIMAL",
         "low": "LOW",
         "medium": "MEDIUM",
         "high": "HIGH",
-        # Match core.config.get_llm_kwargs: Gemini clamps xhigh/max to high so
-        # high-depth profiles work uniformly across Gemini models.
-        "xhigh": "HIGH",
-        "max": "HIGH",
     }
     attr = mapping.get(clean)
     if attr is None:
@@ -1517,6 +1530,7 @@ def build_antigravity_sdk_config(
     thinking_level = map_thinking_level(
         llm_kwargs.get("reasoning_effort"),
         agy_types.ThinkingLevel,
+        model_id=route.raw_model or route.model_name,
     )
     tier_name = _resolve_service_tier_name(route.kind, llm_kwargs, workflow_config)
     service_tier = _map_service_tier(tier_name, agy_types.ServiceTier)

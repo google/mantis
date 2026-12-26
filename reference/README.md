@@ -945,12 +945,12 @@ explicit `--stage-sdk calibrator=antigravity` (or node-level
 `sdk: "antigravity"`) is rejected.
 
 - **Supported models:** `vertex_ai/gemini-*` (Vertex AI, including `--flex` /
-  `VERTEXAI_SERVICE_TIER`, `reasoning_effort`, and Express Mode via
-  `VERTEXAI_API_KEY`), `gemini/*` (Gemini Developer API via `GEMINI_API_KEY` or
-  `GOOGLE_API_KEY`), and `openai/*` with an explicit `api_base` (via
-  `LocalOpenAIAgentConfig`). All other routes (such as `anthropic/*`,
-  `vertex_ai/claude*`, `bedrock/*`, or `openai/*` without `api_base`) fail fast;
-  set `sdk: "adk"` for those stages.
+  `VERTEXAI_SERVICE_TIER`, `reasoning_effort` including `xhigh` on supported
+  Gemini models, and Express Mode via `VERTEXAI_API_KEY`), `gemini/*` (Gemini
+  Developer API via `GEMINI_API_KEY` or `GOOGLE_API_KEY`), and `openai/*` with
+  an explicit `api_base` (via `LocalOpenAIAgentConfig`). All other routes (such
+  as `anthropic/*`, `vertex_ai/claude*`, `bedrock/*`, or `openai/*` without
+  `api_base`) fail fast; set `sdk: "adk"` for those stages.
 - **No auth headers on `LocalOpenAIAgentConfig`:** `LocalOpenAIAgentConfig`
   sends only `base_url` and the model name — no API key or authorization
   headers. Mantis warns when `api_base` is not a loopback address or when

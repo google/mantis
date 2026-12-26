@@ -221,8 +221,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["low", "medium", "high", "xhigh", "max"],
         help=(
             "Reasoning effort override for every node (low, medium, high; xhigh and max "
-            "where the model offers them, as current Anthropic models do -- a model "
-            "without them is sent the nearest level it has)."
+            "where the model offers them, such as current Anthropic models and "
+            "xhigh-capable Gemini models -- a model without them is sent the nearest "
+            "level it has)."
         ),
     )
     parser.add_argument("--timeout", type=float, help="LLM request timeout in seconds")
