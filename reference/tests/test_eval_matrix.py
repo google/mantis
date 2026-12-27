@@ -957,12 +957,15 @@ class MatrixSpecAndCompileTests(unittest.TestCase):
         self.assertIn("--no-replan", cmd)
         self.assertIn("--no-memory", cmd)
 
-        # adapter.run_pipeline passes the supplied env through to subprocess.run.
-        with mock.patch("evals.evolve.adapter.subprocess.run", return_value=SimpleNamespace(returncode=0)) as sp:
+        # adapter.run_pipeline passes the supplied env through to subprocess.Popen
+        # in its own session so timeouts can terminate the full process group.
+        fake_proc = SimpleNamespace(pid=None, returncode=0, wait=lambda timeout=None: 0)
+        with mock.patch("evals.evolve.adapter.subprocess.Popen", return_value=fake_proc) as sp:
             res = evolve_adapter.run_pipeline(
                 self.repo, self.tmp / "workflow.json", self.tmp / "cell", settings, env=env
             )
         self.assertEqual(res["exit_code"], 0)
+        self.assertIs(sp.call_args.kwargs["start_new_session"], True)
         passed_env = sp.call_args.kwargs["env"]
         self.assertEqual(passed_env["MANTIS_IGNORE_LOCAL_CONFIG"], "1")
         self.assertNotIn("MANTIS_MODEL", passed_env)

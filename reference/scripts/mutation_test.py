@@ -2148,6 +2148,179 @@ MUTANTS = {
          "        )",
          "        return 1  # MUTATED: return EXIT_FAILED_GATE instead of EXIT_INFRA NOT_RUN"),
     ],
+    # ---- Whole-harness PR 5 ----
+    "wh_pr5_surface_locks_config_harness": [
+        ("evals/evolve/surface.py",
+         "    if new_harness != base_harness:",
+         "    if False:  # MUTATED: allow evolve proposal to change config.harness"),
+    ],
+    "wh_pr5_evolve_rejects_sandboxed_workflow": [
+        ("evals/evolve/adapter.py",
+         "    if harness_err:\n"
+         "        raise ValueError(harness_err)",
+         "    if False:  # MUTATED: allow sandboxed workflow in evolve adapter\n"
+         "        raise ValueError(harness_err)"),
+    ],
+    "wh_pr5_evolve_rmtree_refuses_pending": [
+        ("evals/evolve/adapter.py",
+         "            if _has_pending_harness_attempt(run_dir):",
+         "            if False:  # MUTATED: delete rollout dir despite pending marker"),
+    ],
+    "wh_pr5_matrix_forbids_harness_mode_flag": [
+        ("evals/matrix.py",
+         '    "--harness-mode",\n',
+         '    # MUTATED: allow --harness-mode in extra_args\n'),
+    ],
+    "wh_pr5_matrix_forbids_harness_image_flag": [
+        ("evals/matrix.py",
+         '    "--harness-image",\n',
+         '    # MUTATED: allow --harness-image in extra_args\n'),
+    ],
+    "wh_pr5_matrix_forbids_harness_verify_flag": [
+        ("evals/matrix.py",
+         '    "--harness-verify",\n',
+         '    # MUTATED: allow --harness-verify in extra_args\n'),
+    ],
+    "wh_pr5_matrix_forbids_abbreviated_long_flag": [
+        ("evals/matrix.py",
+         "            and any(flag.startswith(opt_name) for flag in _FORBIDDEN_EXTRA_LONG_FLAGS)",
+         "            and opt_name in _FORBIDDEN_EXTRA_LONG_FLAGS  # MUTATED: allow abbreviated flags"),
+    ],
+    "wh_pr5_matrix_forbids_dry_run_flag": [
+        ("evals/matrix.py",
+         '    "--help",\n    "--dry-run",\n',
+         '    "--help",\n    # MUTATED: allow --dry-run in extra_args\n'),
+    ],
+    "wh_pr5_matrix_forbids_bundled_short_flags": [
+        ("evals/matrix.py",
+         "            or _FORBIDDEN_BUNDLED_SHORT_RE.match(item) is not None",
+         "            or False  # MUTATED: allow -y-bundled managed short flags"),
+    ],
+    "wh_pr5_matrix_rejects_replay_arm_stages": [
+        ("evals/matrix_harness.py",
+         '    if verify == "replay":\n'
+         "        return frozenset()",
+         "    if False:  # MUTATED: treat verify='replay' as having active tail stages\n"
+         "        return frozenset()"),
+    ],
+    "wh_pr5_matrix_rejects_non_tail_arm_stages": [
+        ("evals/matrix_harness.py",
+         "    if bad_arm_stages:",
+         "    if False:  # MUTATED: allow non-tail arm.stages on sandboxed arm"),
+    ],
+    "wh_pr5_matrix_rejects_sandbox_downgrade": [
+        ("evals/matrix_harness.py",
+         '    if env.get("MANTIS_ALLOW_SANDBOX_DOWNGRADE") == "1":',
+         "    if False:  # MUTATED: allow MANTIS_ALLOW_SANDBOX_DOWNGRADE=1"),
+    ],
+    "wh_pr5_matrix_requires_gvisor": [
+        ("evals/matrix_harness.py",
+         '    if eff_sandbox != "gvisor":',
+         "    if False:  # MUTATED: allow non-gvisor sandbox for sandboxed arm"),
+    ],
+    "wh_pr5_matrix_rejects_no_budget": [
+        ("evals/matrix_harness.py",
+         '    if _has_cli_flag(combined_extra, "--no-budget"):',
+         "    if False:  # MUTATED: allow --no-budget on sandboxed arm"),
+    ],
+    "wh_pr5_matrix_rejects_objective": [
+        ("evals/matrix_harness.py",
+         "    if cli_objective is not None:",
+         "    if False:  # MUTATED: allow --objective on sandboxed arm"),
+    ],
+    "wh_pr5_matrix_enforces_guest_limits": [
+        ("evals/matrix_harness.py",
+         "        compute_guest_limits(\n"
+         "            max_tokens=eff_tokens,\n"
+         "            max_llm_calls=eff_calls,\n"
+         "            max_wall_clock_seconds=eff_wall,\n"
+         "            accumulated_tokens=0,\n"
+         "            verify=verify_mode,\n"
+         "            verify_token_reserve=verify_token_reserve,\n"
+         "        )",
+         "        pass  # MUTATED: skip sandboxed budget and max_wall_clock_seconds check"),
+    ],
+    "wh_pr5_matrix_validates_harness_dir_regex": [
+        ("evals/matrix_harness_state.py",
+         "        and _HARNESS_DIR_RE.fullmatch(raw_harness_dir) is not None",
+         "        and True  # MUTATED: skip harness_dir regex validation"),
+    ],
+    "wh_pr5_matrix_bundle_rejects_symlinks": [
+        ("evals/matrix_harness_state.py",
+         "            if part.is_symlink() or not part.resolve(strict=True).is_relative_to(run_root):",
+         "            if not part.resolve(strict=True).is_relative_to(run_root):  # MUTATED: allow symlinks"),
+        ("evals/matrix_harness_state.py",
+         "    nofollow = os.O_NOFOLLOW",
+         "    nofollow = 0  # MUTATED: drop O_NOFOLLOW on bundle_import.json"),
+    ],
+    "wh_pr5_matrix_tool_calls_prefers_spend": [
+        ("evals/matrix.py",
+         '    if spend and spend.get("tool_calls") is not None:',
+         "    if False:  # MUTATED: ignore spend['tool_calls'] precedence"),
+    ],
+    "wh_pr5_matrix_classify_tripwire_first": [
+        ("evals/matrix.py",
+         '    if pause_trigger == "tripwire_killed":\n'
+         '        return False, False, "ungraded", "tripwire_killed"',
+         '    if False:  # MUTATED: skip tripwire_killed classification\n'
+         '        return False, False, "ungraded", "tripwire_killed"'),
+    ],
+    "wh_pr5_matrix_classify_pending_before_timeout": [
+        ("evals/matrix.py",
+         '    if has_pending or pause_trigger == "ledger_incomplete" or other_incomplete > 0:',
+         '    if pause_trigger == "ledger_incomplete" or other_incomplete > 0:  # MUTATED: ignore has_pending'),
+    ],
+    "wh_pr5_matrix_classify_other_ledger_incomplete": [
+        ("evals/matrix.py",
+         '    other_incomplete = _spend_other_int(spend_map, "ledger_incomplete")',
+         "    other_incomplete = 0  # MUTATED: ignore spend.other.ledger_incomplete"),
+    ],
+    "wh_pr5_matrix_has_pending_blocks_dangling_symlink": [
+        ("evals/matrix_harness_state.py",
+         "                    os.lstat(str(pending))",
+         "                    os.stat(str(pending))  # MUTATED: follow dangling pending symlink"),
+    ],
+    "wh_pr5_matrix_has_pending_fails_closed_on_oserror": [
+        ("evals/matrix_harness_state.py",
+         "        return True  # fail closed on unreadable harness dir",
+         "        return False  # MUTATED: fail open on unreadable harness dir"),
+    ],
+    "wh_pr5_matrix_clear_stale_refuses_pending": [
+        ("evals/matrix.py",
+         "    if has_pending_harness_attempt(d):\n"
+         "        raise RuntimeError(",
+         "    if False:  # MUTATED: clear cell outputs despite pending marker\n"
+         "        raise RuntimeError("),
+    ],
+    "wh_pr5_matrix_terminal_no_retry_in_loop": [
+        ("evals/matrix.py",
+         "            exhausted = (not graded) and (is_terminal or attempt >= spec.max_attempts)",
+         "            exhausted = (not graded) and attempt >= spec.max_attempts  # MUTATED: ignore terminal"),
+    ],
+    "wh_pr5_matrix_recovers_terminal_spend": [
+        ("evals/matrix_harness_state.py",
+         "    if spend_reason is not None:\n"
+         "        reasons.add(spend_reason)",
+         "    if False:  # MUTATED: ignore terminal spend.json on recovery\n"
+         "        reasons.add(spend_reason)"),
+    ],
+    "wh_pr5_matrix_terminal_no_retry_on_restart": [
+        ("evals/matrix_harness_state.py",
+         '    if isinstance(attempts_data, dict) and attempts_data.get("terminal") is True:',
+         "    if False:  # MUTATED: ignore terminal attempts.json on recovery"),
+    ],
+    "wh_pr5_matrix_restart_pending_before_graded": [
+        ("evals/matrix.py",
+         "        if terminal_reason is not None:  # restart terminal guard",
+         "        if False:  # MUTATED: skip terminal check on restart"),
+    ],
+    "wh_pr5_matrix_load_cells_synthesizes_pending": [
+        ("evals/matrix.py",
+         "                    if terminal_reason is None:\n"
+         "                        continue",
+         "                    if True:  # MUTATED: skip terminal cell without cell.json\n"
+         "                        continue"),
+    ],
 }
 
 
@@ -2487,6 +2660,37 @@ KILLER_TESTS: dict[str, str] = {
     "wh_pr4_graph_rejects_pipeline_harness_fields": "tests.test_harness_runner.TestHarnessConfigAndGraphLoader.test_harness_config_validation_and_gated_features",
     "wh_pr4_runner_tail_timeout_checks_expired": "tests.test_harness_runner.TestRunSandboxedHarness.test_tail_timeout_replay_deadline_skip_warning_and_fallback_meta",
     "wh_pr4_pr_scan_sandboxed_fails_closed_infra": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_pr_scan_and_mcp_server_reject_sandboxed_workflow",
+    # ---- Whole-harness PR 5 ----
+    "wh_pr5_surface_locks_config_harness": "tests.test_matrix_harness.TestSurfaceHarnessLock.test_locks_config_harness_changes",
+    "wh_pr5_evolve_rejects_sandboxed_workflow": "tests.test_matrix_harness.TestSurfaceHarnessLock.test_evolve_rejects_sandboxed_workflow_and_overlay",
+    "wh_pr5_evolve_rmtree_refuses_pending": "tests.test_matrix_harness.TestSurfaceHarnessLock.test_evolve_execute_refuses_rmtree_with_pending_or_symlink",
+    "wh_pr5_matrix_forbids_harness_mode_flag": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_extra_args_rejects_harness_flags",
+    "wh_pr5_matrix_forbids_harness_image_flag": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_extra_args_rejects_harness_flags",
+    "wh_pr5_matrix_forbids_harness_verify_flag": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_extra_args_rejects_harness_flags",
+    "wh_pr5_matrix_forbids_abbreviated_long_flag": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_extra_args_rejects_harness_flags",
+    "wh_pr5_matrix_forbids_dry_run_flag": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_extra_args_rejects_harness_flags",
+    "wh_pr5_matrix_forbids_bundled_short_flags": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_extra_args_rejects_harness_flags",
+    "wh_pr5_matrix_rejects_replay_arm_stages": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_compile_harness_merge_and_gated_features",
+    "wh_pr5_matrix_rejects_non_tail_arm_stages": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_compile_harness_merge_and_gated_features",
+    "wh_pr5_matrix_rejects_sandbox_downgrade": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_dry_run_preconditions_and_max_wall_clock_fail_fast",
+    "wh_pr5_matrix_requires_gvisor": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_dry_run_preconditions_and_max_wall_clock_fail_fast",
+    "wh_pr5_matrix_rejects_no_budget": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_dry_run_preconditions_and_max_wall_clock_fail_fast",
+    "wh_pr5_matrix_rejects_objective": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_dry_run_preconditions_and_max_wall_clock_fail_fast",
+    "wh_pr5_matrix_enforces_guest_limits": "tests.test_matrix_harness.TestMatrixHarnessSpecAndCompile.test_dry_run_preconditions_and_max_wall_clock_fail_fast",
+    "wh_pr5_matrix_validates_harness_dir_regex": "tests.test_matrix_harness.TestSpendBundleAndOutcome.test_read_spend_summary_retains_14_other_keys_and_validates_harness_dir",
+    "wh_pr5_matrix_bundle_rejects_symlinks": "tests.test_matrix_harness.TestSpendBundleAndOutcome.test_build_cell_record_bundle_import_e2e_and_symlink_rejection",
+    "wh_pr5_matrix_tool_calls_prefers_spend": "tests.test_matrix_harness.TestSpendBundleAndOutcome.test_count_cell_tool_calls_prefers_spend_first",
+    "wh_pr5_matrix_classify_tripwire_first": "tests.test_matrix_harness.TestSpendBundleAndOutcome.test_classify_outcome_precedence_and_guards",
+    "wh_pr5_matrix_classify_pending_before_timeout": "tests.test_matrix_harness.TestSpendBundleAndOutcome.test_classify_outcome_precedence_and_guards",
+    "wh_pr5_matrix_classify_other_ledger_incomplete": "tests.test_matrix_harness.TestSpendBundleAndOutcome.test_classify_outcome_precedence_and_guards",
+    "wh_pr5_matrix_has_pending_blocks_dangling_symlink": "tests.test_matrix_harness.TestSpendBundleAndOutcome.test_has_pending_and_clear_stale_cell_outputs",
+    "wh_pr5_matrix_has_pending_fails_closed_on_oserror": "tests.test_matrix_harness.TestSpendBundleAndOutcome.test_has_pending_and_clear_stale_cell_outputs",
+    "wh_pr5_matrix_clear_stale_refuses_pending": "tests.test_matrix_harness.TestSpendBundleAndOutcome.test_has_pending_and_clear_stale_cell_outputs",
+    "wh_pr5_matrix_terminal_no_retry_in_loop": "tests.test_matrix_harness.TestMatrixHarnessExecutionAndRestart.test_tripwire_killed_no_retry_in_loop_and_on_restart",
+    "wh_pr5_matrix_recovers_terminal_spend": "tests.test_matrix_harness.TestMatrixHarnessExecutionAndRestart.test_parent_crash_recovers_terminal_spend_and_attempts",
+    "wh_pr5_matrix_terminal_no_retry_on_restart": "tests.test_matrix_harness.TestMatrixHarnessExecutionAndRestart.test_parent_crash_recovers_terminal_spend_and_attempts",
+    "wh_pr5_matrix_restart_pending_before_graded": "tests.test_matrix_harness.TestMatrixHarnessExecutionAndRestart.test_host_death_restart_dry_run_and_direct_compare",
+    "wh_pr5_matrix_load_cells_synthesizes_pending": "tests.test_matrix_harness.TestMatrixHarnessExecutionAndRestart.test_host_death_restart_dry_run_and_direct_compare",
 }
 
 
@@ -2510,6 +2714,8 @@ _ALL_MUTATION_SUITES = (
     # ---- Whole-harness PR 4 ----
     "tests.test_harness_runner",
     "tests.test_antigravity_guest_adapter",
+    # ---- Whole-harness PR 5 ----
+    "tests.test_matrix_harness",
 )
 
 _PINNED_TEST_FILES = frozenset({
@@ -2532,6 +2738,8 @@ _PINNED_TEST_FILES = frozenset({
     # ---- Whole-harness PR 4 ----
     "tests/test_harness_runner.py",
     "tests/test_antigravity_guest_adapter.py",
+    # ---- Whole-harness PR 5 ----
+    "tests/test_matrix_harness.py",
 })
 
 _META_SELF_CHECK_METHODS = frozenset({

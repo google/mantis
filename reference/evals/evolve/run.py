@@ -50,7 +50,13 @@ from evals.evolve import selection as ev_selection  # noqa: E402
 from evals.evolve import surface as hsurface  # noqa: E402
 from evals.evolve import surface_text  # noqa: E402
 from evals.evolve._vendor import load_harness2  # noqa: E402
-from evals.evolve.adapter import DEFAULT_ROLLOUT_TIMEOUT_SECONDS, MantisEvalAdapter, MantisRepoAdapter, RunSettings  # noqa: E402
+from evals.evolve.adapter import (  # noqa: E402
+    DEFAULT_ROLLOUT_TIMEOUT_SECONDS,
+    MantisEvalAdapter,
+    MantisRepoAdapter,
+    RunSettings,
+    pipeline_signal_guard,
+)
 from evals.evolve.proposer import MantisProposer  # noqa: E402
 
 ADOPTION_FILE = "adoption.json"
@@ -102,14 +108,17 @@ def evolve_task(task_id: str, *, adapter, proposer, selector, work_dir: Path, k:
         _write_adoption(work_dir, record)
         return record
 
-    # 2. Propose, probe, compose (upstream).
+    # 2. Propose, probe, compose (upstream). recursion.run_mode rolls out
+    # candidates on a ThreadPoolExecutor, so install the signal guard here on
+    # the main thread to clean up worker-thread pipeline process groups.
     lib_dir = library.context_dir() if library else None
-    result = recursion.run_mode(
-        mode, task_id, k, base,
-        adapter=adapter, prop=proposer, work_dir=work_dir,
-        run_id_of=lambda lbl: _run_id_of(task_id, lbl),
-        base_tree=base_tree, library_dir=lib_dir,
-    )
+    with pipeline_signal_guard():
+        result = recursion.run_mode(
+            mode, task_id, k, base,
+            adapter=adapter, prop=proposer, work_dir=work_dir,
+            run_id_of=lambda lbl: _run_id_of(task_id, lbl),
+            base_tree=base_tree, library_dir=lib_dir,
+        )
 
     # 3. Evidence-first selection among the finals.
     finals = {label: result.rollouts[label] for label in result.finals if label in result.rollouts}
@@ -211,7 +220,16 @@ def _write_adoption(work_dir: Path, record: Dict[str, Any]) -> None:
 
 def adopt(adopted_dir: Path, workflow_path: Path, *, yes: bool, log=print) -> bool:
     """Writes an adopted tree over the production workflow. Prints the diff first; needs --yes."""
+    from core.graph_loader import check_workflow_not_sandboxed
+
     adopted_dir, workflow_path = Path(adopted_dir), Path(workflow_path)
+    for load_local in (False, True):
+        harness_err = check_workflow_not_sandboxed(
+            str(workflow_path), caller="evals.evolve", load_local=load_local
+        )
+        if harness_err:
+            log(f"refusing to adopt: {harness_err}")
+            return False
     base_tree = hsurface.base_tree(workflow_path)
     tree = hsurface.read_tree(adopted_dir)
     merged = dict(base_tree)
@@ -289,6 +307,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if not args.target and not args.eval_seeds:
         parser.error("run needs --target <dir> (repeatable) or --eval-seeds")
+    from core.graph_loader import check_workflow_not_sandboxed
+
+    for load_local in (False, True):
+        harness_err = check_workflow_not_sandboxed(
+            str(args.workflow), caller="evals.evolve", load_local=load_local
+        )
+        if harness_err:
+            print(harness_err, file=sys.stderr)
+            return 1
     adapter = _make_adapter(args)
     tasks = adapter.tasks()
     cost = rollouts_per_iteration(args.k)

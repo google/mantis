@@ -75,6 +75,37 @@ from core.llm_gateway import (  # noqa: E402
 from core.transcript import read_transcript  # noqa: E402
 from evals import compare as eval_compare  # noqa: E402
 from evals.evolve import adapter as evolve_adapter  # noqa: E402
+from evals.matrix_harness import (  # noqa: E402
+    _active_sandboxed_stage_ids,
+    _apply_arm_harness_config,
+    _is_sandboxed_meta,
+    _parse_harness,
+    _resolve_effective_wall_seconds,
+    _slice_sandboxed_meta_nodes,
+    _validate_sandboxed_arm_preconditions,
+    _validate_sandboxed_arm_stages,
+    get_ignored_pin_stages,
+)
+from evals.matrix_harness_state import (  # noqa: E402
+    BUNDLE_IMPORT_NAME,
+    EVIDENCE_ORIGIN_GUEST_POC,
+    HARNESS_DIR_NAME,
+    PENDING_MARKER_NAME,
+    TERMINAL_UNGRADED_REASONS,
+    _HARNESS_DIR_RE,
+    _apply_loaded_terminal_override,
+    _clear_stale_harness_outputs,
+    _extract_replay_observed,
+    _extract_spend_harness_fields,
+    _harness_config_fairness_warnings,
+    _harness_outcome_fairness_warnings,
+    _read_bundle_import,
+    _read_json_dict_strict,
+    _recover_terminal_reason_from_dir,
+    _spend_other_int,
+    _summarize_arm_harness_metrics,
+    has_pending_harness_attempt,
+)
 from evals.research_eval import (  # noqa: E402
     GROUND_TRUTH_BASENAME,
     ground_truth_version,
@@ -168,6 +199,7 @@ _ARM_KEYS = frozenset({
     "workflow",
     "extra_args",
     "stages",
+    "harness",
 })
 _STAGE_KEYS = frozenset({"model", "reasoning_effort", "api_base", "timeout", "sdk"})
 
@@ -184,8 +216,14 @@ _FORBIDDEN_EXTRA_LONG_FLAGS = (
     "--db",
     "--spend-report",
     "--transcript-out",
+    "--help",
+    "--dry-run",
+    "--preflight-only",
+    "--preflight",
+    "--test",
 )
-_FORBIDDEN_EXTRA_SHORT_FLAGS = ("-m", "-w", "-d")
+_FORBIDDEN_EXTRA_SHORT_FLAGS = ("-m", "-w", "-d", "-h")
+_FORBIDDEN_BUNDLED_SHORT_RE = re.compile(r"^-y+[mwdh]")
 
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _CWE_RE = re.compile(r"\bcwe[\s_-]*0*(\d+)\b", re.IGNORECASE)
@@ -273,6 +311,7 @@ class ArmSpec:
     workflow: Optional[Path] = None
     extra_args: Tuple[str, ...] = ()
     stages: Dict[str, StageOverride] = field(default_factory=dict)
+    harness: Optional[Dict[str, Any]] = None
 
 
 @dataclass(frozen=True)
@@ -385,8 +424,10 @@ def _parse_extra_args(val: Any, where: str) -> Tuple[str, ...]:
             and len(opt_name) > 2
             and any(flag.startswith(opt_name) for flag in _FORBIDDEN_EXTRA_LONG_FLAGS)
         )
-        if is_forbidden_long or any(
-            item.startswith(flag) for flag in _FORBIDDEN_EXTRA_SHORT_FLAGS
+        if (
+            is_forbidden_long
+            or any(item.startswith(flag) for flag in _FORBIDDEN_EXTRA_SHORT_FLAGS)
+            or _FORBIDDEN_BUNDLED_SHORT_RE.match(item) is not None
         ):
             raise ValueError(
                 f"{where}[{i}]: flag {item!r} is managed by evals.matrix "
@@ -613,6 +654,7 @@ def parse_matrix_spec(raw: Any, *, base_dir: Optional[Path] = None) -> MatrixSpe
                 ),
                 extra_args=_parse_extra_args(item.get("extra_args"), f"{where}.extra_args"),
                 stages=_parse_stage_map(item.get("stages"), f"{where}.stages"),
+                harness=_parse_harness(item.get("harness"), f"{where}.harness"),
             )
         )
 
@@ -716,9 +758,15 @@ def compile_arm_workflow(
     shared: SharedSpec,
     base_workflow_path: Path | str = DEFAULT_WORKFLOW_PATH,
 ) -> Dict[str, Any]:
-    """Compiles an arm's standalone ``workflow.json`` dict (no local overlay)."""
+    """Compiles an arm's standalone ``workflow.json`` dict (no local overlay).
+
+    On sandboxed arms, ``arm.stages`` may only target active host-tail LLM
+    stages (none when ``verify == 'replay'``). ``shared.pin_stages`` keys are
+    still validated against the arm's base workflow to catch typos, and any
+    inactive pinned stages (such as ``reproducer``) are skipped rather than
+    applied.
+    """
     from core.graph_loader import (
-        is_sandboxed_config,
         merge_config_dicts,
         validate_stage_overrides,
         validate_stage_sdk_overrides,
@@ -744,8 +792,7 @@ def compile_arm_workflow(
         compiled["config"] = cfg
     if not isinstance(cfg, dict):
         raise ValueError(f"arm '{arm.name}': workflow 'config' must be a JSON object")
-    if is_sandboxed_config(cfg):
-        raise ValueError("sandboxed harness mode is not yet supported in evals/matrix.py")
+    _apply_arm_harness_config(cfg, arm.harness, arm_name=arm.name)
     nodes = compiled.get("nodes")
     if not isinstance(nodes, list):
         raise ValueError(f"arm '{arm.name}': workflow 'nodes' must be a list")
@@ -791,8 +838,16 @@ def compile_arm_workflow(
     elif arm_sdk == DEFAULT_SDK:
         cfg.pop("sdk", None)
     config_sdk = str(cfg.get("sdk") or DEFAULT_SDK)
+    active_stages = _active_sandboxed_stage_ids(cfg)
+    if active_stages is not None and config_sdk != DEFAULT_SDK:
+        raise ValueError(
+            f"arm '{arm.name}': sandboxed harness mode requires sdk='adk' for host stages "
+            f"(got {config_sdk!r})"
+        )
 
     if arm.stages:
+        if active_stages is not None:
+            _validate_sandboxed_arm_stages(arm.name, arm.stages, active_stages)
         validate_stage_overrides(
             {nid: "set" for nid in arm.stages},
             nodes,
@@ -810,6 +865,14 @@ def compile_arm_workflow(
                 nodes,
                 label=f"arm '{arm.name}'.stages",
             )
+            if active_stages is not None:
+                for nid, n_sdk in sorted(arm_stage_sdks.items()):
+                    if n_sdk != DEFAULT_SDK:
+                        raise ValueError(
+                            f"arm '{arm.name}'.stages.{nid}: sandboxed harness mode requires "
+                            f"sdk='adk' on kept tail nodes (got {n_sdk!r})"
+                        )
+    effective_pin_stages: Dict[str, StageOverride] = dict(shared.pin_stages)
     if shared.pin_stages:
         validate_stage_overrides(
             {nid: "set" for nid in shared.pin_stages},
@@ -828,6 +891,16 @@ def compile_arm_workflow(
                 nodes,
                 label=f"shared.pin_stages (arm '{arm.name}')",
             )
+        if active_stages is not None:
+            effective_pin_stages = {
+                nid: ov for nid, ov in shared.pin_stages.items() if nid in active_stages
+            }
+            for nid, n_sdk in sorted(pinned_stage_sdks.items()):
+                if nid in active_stages and n_sdk != DEFAULT_SDK:
+                    raise ValueError(
+                        f"shared.pin_stages.{nid} (arm '{arm.name}'): sandboxed harness mode "
+                        f"requires sdk='adk' on kept tail nodes (got {n_sdk!r})"
+                    )
 
     nodes_by_id = {
         str(n["id"]): n
@@ -839,7 +912,7 @@ def compile_arm_workflow(
             nodes_by_id[nid], ov, config_sdk=config_sdk, where=f"arm '{arm.name}'.stages.{nid}"
         )
     # Pinned stages apply last on every arm to prevent self-grading drift.
-    for nid, ov in shared.pin_stages.items():
+    for nid, ov in effective_pin_stages.items():
         _apply_stage_override(
             nodes_by_id[nid], ov, config_sdk=config_sdk, where=f"shared.pin_stages.{nid}"
         )
@@ -852,11 +925,7 @@ def validate_compiled_workflow(
     arm_name: str = "",
 ) -> Dict[str, Any]:
     """Validates a compiled workflow with ``load_workflow_from_json`` (no local overlay)."""
-    from core.graph_loader import is_sandboxed_config, load_workflow_from_json
-
-    raw_cfg = workflow.get("config") if isinstance(workflow, Mapping) else None
-    if is_sandboxed_config(raw_cfg):
-        raise ValueError("sandboxed harness mode is not yet supported in evals/matrix.py")
+    from core.graph_loader import load_workflow_from_json
 
     with tempfile.TemporaryDirectory(prefix="mantis-matrix-validate-") as tmp:
         wf_path = Path(tmp) / "workflow.json"
@@ -869,8 +938,6 @@ def validate_compiled_workflow(
             raise ValueError(
                 f"{prefix}compiled workflow failed validation: {type(exc).__name__}: {exc}"
             ) from exc
-    if is_sandboxed_config(cfg):
-        raise ValueError("sandboxed harness mode is not yet supported in evals/matrix.py")
     return cfg
 
 
@@ -884,13 +951,15 @@ def extract_arm_meta(
     *,
     harness_fingerprint: str = "",
     extra_args: Sequence[str] = (),
+    ignored_pin_stages: Sequence[str] = (),
 ) -> Dict[str, Any]:
-    """Extracts effective fork, SDK, and judge-stage metadata from a compiled workflow."""
+    """Extracts effective fork, SDK, harness, and judge-stage metadata from a compiled workflow."""
     from core.config import DEFAULT_MODEL, resolve_model_id
     from core.graph_loader import _FAST_TIER_NODE_IDS, _resolve_fast_tier_default
 
     cfg = workflow.get("config") if isinstance(workflow.get("config"), Mapping) else {}
-    nodes = workflow.get("nodes") if isinstance(workflow.get("nodes"), list) else []
+    nodes: List[Any] = workflow.get("nodes") if isinstance(workflow.get("nodes"), list) else []
+    harness_meta, nodes = _slice_sandboxed_meta_nodes(workflow, cfg, nodes)
     default_model = str(cfg.get("default_model") or DEFAULT_MODEL)
     fast_model = cfg.get("fast_model")
     default_api_base = str(cfg.get("api_base") or "")
@@ -963,7 +1032,7 @@ def extract_arm_meta(
             "sdk": stage_sdks[nid],
         }
 
-    return {
+    meta: Dict[str, Any] = {
         "enable_fork": enable_fork,
         "sdk": default_sdk,
         "stage_sdks": dict(sorted(stage_sdks.items())),
@@ -971,6 +1040,17 @@ def extract_arm_meta(
         "judge_stages": judge_stages,
         "harness_fingerprint": harness_fingerprint,
     }
+    if harness_meta is not None:
+        meta["harness"] = harness_meta
+        try:
+            eff_wall = _resolve_effective_wall_seconds(workflow, extra_args, where="arm")
+        except ValueError:
+            eff_wall = None
+        if eff_wall is not None and math.isfinite(eff_wall):
+            meta["max_wall_clock_seconds"] = eff_wall
+    if ignored_pin_stages:
+        meta["ignored_pin_stages"] = [str(s) for s in ignored_pin_stages]
+    return meta
 
 
 def build_cell_settings(
@@ -992,8 +1072,8 @@ def build_cell_settings(
         extra += ["--max-input-tokens", str(spec.shared.max_input_tokens)]
     if spec.shared.parallel is not None:
         extra += ["--parallel", str(spec.shared.parallel)]
-    extra.extend(spec.shared.extra_args)
-    extra.extend(arm.extra_args)
+    extra.extend(_parse_extra_args(list(spec.shared.extra_args), "shared.extra_args"))
+    extra.extend(_parse_extra_args(list(arm.extra_args), f"arm '{arm.name}'.extra_args"))
     return evolve_adapter.RunSettings(
         model="",
         effort="",
@@ -1261,6 +1341,11 @@ def build_spec_identity(
                 "extra_args": list(arm.extra_args),
                 "enable_fork": bool(arms_meta[arm.name].get("enable_fork", True)),
                 "sdk": str(arms_meta[arm.name].get("sdk") or DEFAULT_SDK),
+                **(
+                    {"harness": copy.deepcopy(dict(arms_meta[arm.name]["harness"]))}
+                    if _is_sandboxed_meta(arms_meta[arm.name])
+                    else {}
+                ),
             }
             for arm in sorted(spec.arms, key=lambda a: a.name)
         },
@@ -1311,7 +1396,7 @@ def _is_graded_complete(d: Path) -> bool:
 
 
 def _attempt_count(d: Path) -> int:
-    data = _read_json(d / ATTEMPTS_NAME, None)
+    data, _ = _read_json_dict_strict(d / ATTEMPTS_NAME)
     if isinstance(data, dict):
         raw = data.get("attempts")
         if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
@@ -1319,11 +1404,64 @@ def _attempt_count(d: Path) -> int:
     return 0
 
 
+def _is_terminal_attempt(d: Path) -> bool:
+    data, _ = _read_json_dict_strict(d / ATTEMPTS_NAME)
+    return isinstance(data, dict) and data.get("terminal") is True
+
+
+def _recover_terminal_reason(
+    run_dir: Path,
+    *,
+    has_pending: Optional[bool] = None,
+) -> Optional[str]:
+    """Recovers a durable terminal reason for ``run_dir`` (or ``None``)."""
+    d = Path(run_dir)
+    pending = has_pending_harness_attempt(d) if has_pending is None else bool(has_pending)
+    return _recover_terminal_reason_from_dir(
+        d,
+        has_pending=pending,
+        attempts_name=ATTEMPTS_NAME,
+        parse_spend_summary=_parse_spend_summary,
+    )
+
+
+def _is_terminal_persisted(d: Path, expected_reason: Optional[str] = None) -> bool:
+    attempts_data, _ = _read_json_dict_strict(d / ATTEMPTS_NAME)
+    if not isinstance(attempts_data, dict) or attempts_data.get("terminal") is not True:
+        return False
+    if expected_reason is not None and attempts_data.get("last_reason") != expected_reason:
+        return False
+    marker = _read_json(d / COMPLETE_MARKER, None)
+    if not isinstance(marker, dict) or marker.get("exhausted") is not True:
+        return False
+    res = _read_json(d / CELL_RESULT_NAME, None)
+    reason = res.get("reason") if isinstance(res, dict) else None
+    if not (
+        isinstance(res, dict)
+        and res.get("graded") is False
+        and res.get("exhausted") is True
+        and isinstance(reason, str)
+        and reason in TERMINAL_UNGRADED_REASONS
+    ):
+        return False
+    return expected_reason is None or reason == expected_reason
+
+
 def _clear_stale_cell_outputs(d: Path) -> None:
+    if has_pending_harness_attempt(d):
+        raise RuntimeError(
+            f"refusing to clear cell outputs at {d}: pending harness attempt marker present"
+        )
+    terminal_reason = _recover_terminal_reason(d, has_pending=False)
+    if terminal_reason is not None:
+        raise RuntimeError(
+            f"refusing to clear cell outputs at {d}: terminal outcome {terminal_reason!r} present"
+        )
     for name in _CELL_STALE_FILES:
         p = d / name
         if p.exists() or p.is_symlink():
             p.unlink()
+    _clear_stale_harness_outputs(d)
 
 
 # --- Reading cell artifacts -----------------------------------------------------------
@@ -1344,7 +1482,11 @@ def _finite_float(val: Any, *, nonneg: bool = False) -> Optional[float]:
 
 def read_spend_summary(path: Path) -> Optional[Dict[str, Any]]:
     """Reads ``spend.json`` written by ``main.write_spend_report`` (or ``None``)."""
-    data = _read_json(path, None)
+    data, _ = _read_json_dict_strict(path)
+    return _parse_spend_summary(data)
+
+
+def _parse_spend_summary(data: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(data, dict):
         return None
 
@@ -1383,6 +1525,8 @@ def read_spend_summary(path: Path) -> Optional[Dict[str, Any]]:
             if isinstance(camp, dict):
                 _add_nodes(camp.get("nodes"))
 
+    other, harness_dir = _extract_spend_harness_fields(data)
+
     return {
         "run_id": str(data.get("run_id") or ""),
         "prompt_tokens": prompt or 0,
@@ -1399,11 +1543,17 @@ def read_spend_summary(path: Path) -> Optional[Dict[str, Any]]:
         "pause_trigger": str(data.get("pause_trigger") or ""),
         "nodes": nodes,
         "tool_calls": _nonneg_int(data.get("tool_calls")),
+        "other": other,
+        "harness_dir": harness_dir,
     }
 
 
 def count_cell_tool_calls(run_dir: Path, spend: Optional[Mapping[str, Any]] = None) -> int:
-    """Counts tool calls from ``transcript.raw.jsonl``, falling back to ``stdout.log``."""
+    """Counts tool calls, preferring ``spend['tool_calls']`` before transcript/stdout."""
+    if spend and spend.get("tool_calls") is not None:
+        parsed_tc = _nonneg_int(spend.get("tool_calls"))
+        if parsed_tc is not None:
+            return parsed_tc
     transcript_path = run_dir / "transcript.raw.jsonl"
     if transcript_path.is_file():
         rows = read_transcript(transcript_path)
@@ -1417,8 +1567,6 @@ def count_cell_tool_calls(run_dir: Path, spend: Optional[Mapping[str, Any]] = No
         count = sum(1 for ev in events if ev.get("type") == "tool_call")
         if count > 0:
             return count
-    if spend and spend.get("tool_calls") is not None:
-        return int(spend["tool_calls"])
     return 0
 
 
@@ -1494,13 +1642,20 @@ def classify_outcome(
     *,
     timed_out: bool = False,
     spend: Optional[Mapping[str, Any]] = None,
+    has_pending: bool = False,
 ) -> Tuple[bool, bool, str, str]:
     """Returns ``(graded, cap_hit, status, reason)`` for a cell subprocess exit."""
+    spend_map = spend if isinstance(spend, Mapping) else {}
+    pause_trigger = str(spend_map.get("pause_trigger") or "")
+    if pause_trigger == "tripwire_killed":
+        return False, False, "ungraded", "tripwire_killed"
+    other_incomplete = _spend_other_int(spend_map, "ledger_incomplete")
+    if has_pending or pause_trigger == "ledger_incomplete" or other_incomplete > 0:
+        return False, False, "ungraded", "ledger_incomplete"
     if timed_out:
         return False, False, "ungraded", "timeout"
     if isinstance(exit_code, bool) or not isinstance(exit_code, int):
         return False, False, "ungraded", f"invalid_exit_code:{exit_code!r}"
-    pause_trigger = str((spend or {}).get("pause_trigger") or "")
     if exit_code == 0:
         if pause_trigger:
             return True, True, "cap_hit", pause_trigger
@@ -1521,7 +1676,8 @@ def _build_cell_record(
     gt_version: Optional[str] = None,
     run_errors: Sequence[str] = (),
 ) -> Dict[str, Any]:
-    spend = read_spend_summary(run_dir / "spend.json")
+    spend_data, spend_ok = _read_json_dict_strict(run_dir / "spend.json")
+    spend = _parse_spend_summary(spend_data) if spend_ok and spend_data is not None else None
     pipeline_run_id = str((spend or {}).get("run_id") or "")
     findings = evolve_adapter._read_findings(run_dir / "knowledge.db", pipeline_run_id)
     non_merged = [f for f in findings if _norm_status(f) != _MERGED_STATUS]
@@ -1531,7 +1687,10 @@ def _build_cell_record(
 
     exit_code = outcome.get("exit_code")
     timed_out = bool(outcome.get("timed_out", False))
-    graded, cap_hit, status, reason = classify_outcome(exit_code, timed_out=timed_out, spend=spend)
+    has_pending = has_pending_harness_attempt(run_dir)
+    graded, cap_hit, status, reason = classify_outcome(
+        exit_code, timed_out=timed_out, spend=spend, has_pending=has_pending or not spend_ok
+    )
     if run_errors:
         graded, cap_hit, status = False, False, "ungraded"
         reason = reason or "runner_error"
@@ -1560,9 +1719,81 @@ def _build_cell_record(
         "funnel": funnel,
         "run_errors": list(run_errors),
     }
+    harness_dir = spend.get("harness_dir") if isinstance(spend, Mapping) else None
+    if isinstance(harness_dir, str) and _HARNESS_DIR_RE.fullmatch(harness_dir) is not None:
+        bundle = _read_bundle_import(run_dir, harness_dir)
+        record["evidence_origin"] = EVIDENCE_ORIGIN_GUEST_POC
+        record["replay_observed"] = _extract_replay_observed(bundle)
     if gt_entries is not None:
         record["ground_truth_version"] = gt_version
         record["ground_truth_score"] = _score_against_ground_truth(findings, gt_entries)
+    return record
+
+
+def _pending_attempt_number(d: Path) -> int:
+    prev = _attempt_count(d)
+    return max(1, prev) if _is_terminal_attempt(d) else prev + 1
+
+
+def _recovered_terminal_outcome(run_dir: Path) -> Dict[str, Any]:
+    existing = _read_json(run_dir / CELL_RESULT_NAME, None)
+    if _is_terminal_attempt(run_dir) and isinstance(existing, dict):
+        return {
+            "exit_code": existing.get("exit_code"),
+            "timed_out": bool(existing.get("timed_out", False)),
+            "wall_seconds": existing.get("wall_seconds"),
+        }
+    raw_spend, _ = _read_json_dict_strict(run_dir / "spend.json")
+    raw_exit = raw_spend.get("exit_code") if isinstance(raw_spend, dict) else None
+    exit_code = raw_exit if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else None
+    return {"exit_code": exit_code, "timed_out": False, "wall_seconds": None}
+
+
+def _persist_terminal_cell(
+    cell: MatrixCell,
+    run_dir: Path,
+    *,
+    terminal_reason: str,
+    gt_entries: Optional[Sequence[Dict[str, Any]]] = None,
+    gt_version: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Persists terminal ungraded metadata for ``run_dir``, preserving ``harness/``."""
+    attempt = _pending_attempt_number(run_dir)
+    outcome = _recovered_terminal_outcome(run_dir)
+    record = _build_cell_record(
+        cell,
+        run_dir,
+        outcome,
+        attempt=attempt,
+        exhausted=True,
+        gt_entries=gt_entries,
+        gt_version=gt_version,
+    )
+    final_reason = (
+        "tripwire_killed"
+        if "tripwire_killed" in (terminal_reason, record.get("reason"))
+        else terminal_reason
+    )
+    record["graded"] = False
+    record["cap_hit"] = False
+    record["status"] = "ungraded"
+    record["reason"] = final_reason
+    record["zero_findings_complete"] = False
+    record["exhausted"] = True
+    _write_json_atomic(
+        run_dir / ATTEMPTS_NAME,
+        {
+            "attempts": attempt,
+            "last_status": record["status"],
+            "last_reason": record["reason"],
+            "terminal": True,
+        },
+    )
+    _write_json_atomic(run_dir / CELL_RESULT_NAME, sanitize_egress_data(record))
+    _write_json_atomic(
+        run_dir / COMPLETE_MARKER,
+        {"at": time.time(), "attempt": attempt, "exhausted": True},
+    )
     return record
 
 
@@ -1626,17 +1857,37 @@ def run_matrix(
         )
 
     # Compile and validate every arm's workflow before starting any subprocess.
+    _parse_extra_args(list(spec.shared.extra_args), "shared.extra_args")
+    child_env = build_child_env(base_env)
     compiled_workflows: Dict[str, Dict[str, Any]] = {}
     arms_meta: Dict[str, Dict[str, Any]] = {}
+    precondition_warnings: List[str] = []
     for arm in spec.arms:
+        _parse_extra_args(list(arm.extra_args), f"arm '{arm.name}'.extra_args")
         compiled = compile_arm_workflow(arm, spec.shared, spec.base_workflow)
         loaded_cfg = validate_compiled_workflow(compiled, arm_name=arm.name)
-        compiled_workflows[arm.name] = compiled
-        arms_meta[arm.name] = extract_arm_meta(
+        ignored_pins = get_ignored_pin_stages(compiled, spec.shared.pin_stages)
+        meta = extract_arm_meta(
             compiled,
             harness_fingerprint=str(loaded_cfg.get("harness_fingerprint") or ""),
             extra_args=(*spec.shared.extra_args, *arm.extra_args),
+            ignored_pin_stages=ignored_pins,
         )
+        if _is_sandboxed_meta(meta):
+            precondition_warnings.extend(
+                _validate_sandboxed_arm_preconditions(
+                    arm, compiled, spec, env=child_env, valid_scan_modes=VALID_SCAN_MODES
+                )
+            )
+            if ignored_pins:
+                precondition_warnings.append(
+                    f"arm '{arm.name}': ignoring inactive shared.pin_stages: "
+                    f"{', '.join(ignored_pins)}"
+                )
+        compiled_workflows[arm.name] = compiled
+        arms_meta[arm.name] = meta
+    for msg in precondition_warnings:
+        log(f"[matrix] warning: {msg}")
 
     # Reject an incompatible existing manifest before staging any target copies.
     identity = build_spec_identity(spec, compiled_workflows, arms_meta, gt_versions)
@@ -1682,7 +1933,18 @@ def run_matrix(
     skipped_exhausted = 0
     for c in cells:
         d = cell_dir(out, c)
-        if _is_graded_complete(d):
+        terminal_reason = _recover_terminal_reason(d)
+        if terminal_reason is not None:  # restart terminal guard
+            if not dry_run and not _is_terminal_persisted(d, terminal_reason):
+                _persist_terminal_cell(
+                    c,
+                    d,
+                    terminal_reason=terminal_reason,
+                    gt_entries=gt_entries_by_target[c.target],
+                    gt_version=gt_versions[c.target],
+                )
+            skipped_exhausted += 1
+        elif _is_graded_complete(d):
             skipped_graded += 1
         elif _attempt_count(d) >= spec.max_attempts:
             skipped_exhausted += 1
@@ -1716,7 +1978,6 @@ def run_matrix(
         }
 
     exec_fn = runner or evolve_adapter.run_pipeline
-    child_env = build_child_env(base_env)
     ran = 0
     outcomes: Dict[str, int] = {}
     for c in todo:
@@ -1726,6 +1987,22 @@ def run_matrix(
         settings = build_cell_settings(spec, arm, python=python)
         wf_path = d / "workflow.json"
         while _attempt_count(d) < spec.max_attempts:
+            terminal_reason = _recover_terminal_reason(d)
+            if terminal_reason is not None:
+                if not _is_terminal_persisted(d, terminal_reason):
+                    _persist_terminal_cell(
+                        c,
+                        d,
+                        terminal_reason=terminal_reason,
+                        gt_entries=gt_entries_by_target[c.target],
+                        gt_version=gt_versions[c.target],
+                    )
+                outcomes["exhausted"] = outcomes.get("exhausted", 0) + 1
+                log(
+                    f"  {c.key}: terminal harness outcome ({terminal_reason}) detected; "
+                    "preserving harness/ and skipping retry -> exhausted"
+                )
+                break
             attempt = _attempt_count(d) + 1
             _clear_stale_cell_outputs(d)
             _write_json_atomic(wf_path, compiled_workflows[c.arm])
@@ -1758,10 +2035,17 @@ def run_matrix(
                 run_errors=run_errors,
             )
             graded = bool(record["graded"])
-            exhausted = (not graded) and attempt >= spec.max_attempts
+            is_terminal = (not graded) and record["reason"] in TERMINAL_UNGRADED_REASONS
+            exhausted = (not graded) and (is_terminal or attempt >= spec.max_attempts)
             record["exhausted"] = exhausted
             _write_json_atomic(
-                d / ATTEMPTS_NAME, {"attempts": attempt, "last_status": record["status"]}
+                d / ATTEMPTS_NAME,
+                {
+                    "attempts": attempt,
+                    "last_status": record["status"],
+                    "last_reason": record["reason"],
+                    "terminal": is_terminal,
+                },
             )
             _write_json_atomic(d / CELL_RESULT_NAME, sanitize_egress_data(record))
             ran += 1
@@ -2132,10 +2416,20 @@ def load_matrix_cells(out_dir: Path | str) -> List[Dict[str, Any]]:
                 m = _REPEAT_DIR_RE.fullmatch(r_dir.name)
                 if not m:
                     continue
+                terminal_reason = _recover_terminal_reason(r_dir)
                 raw = _read_json(r_dir / CELL_RESULT_NAME, None)
                 if not isinstance(raw, dict):
-                    continue
-                rec = dict(raw)
+                    if terminal_reason is None:
+                        continue
+                    rec = _build_cell_record(
+                        MatrixCell(target=t_dir.name, arm=a_dir.name, repeat=int(m.group(1))),
+                        r_dir,
+                        _recovered_terminal_outcome(r_dir),
+                        attempt=_pending_attempt_number(r_dir),
+                        exhausted=True,
+                    )
+                else:
+                    rec = dict(raw)
                 rec.setdefault("target", t_dir.name)
                 rec.setdefault("target_id", rec["target"])
                 rec.setdefault("arm", a_dir.name)
@@ -2147,14 +2441,24 @@ def load_matrix_cells(out_dir: Path | str) -> List[Dict[str, Any]]:
                 if spend is None and (r_dir / "spend.json").is_file():
                     spend = read_spend_summary(r_dir / "spend.json")
                     rec["spend"] = spend
+                spend_map = spend if isinstance(spend, Mapping) else None
+                _apply_loaded_terminal_override(rec, spend_map, terminal_reason)
                 if "stages_reached" not in rec:
-                    rec["stages_reached"] = list((spend or {}).get("nodes") or [])
+                    rec["stages_reached"] = list((spend_map or {}).get("nodes") or [])
                 if rec.get("tool_calls") is None:
-                    rec["tool_calls"] = count_cell_tool_calls(r_dir, spend)
+                    rec["tool_calls"] = count_cell_tool_calls(r_dir, spend_map)
+                if "evidence_origin" not in rec and spend_map is not None:
+                    h_dir = spend_map.get("harness_dir")
+                    if isinstance(h_dir, str) and _HARNESS_DIR_RE.fullmatch(h_dir) is not None:
+                        rec["evidence_origin"] = EVIDENCE_ORIGIN_GUEST_POC
+                        rec.setdefault(
+                            "replay_observed",
+                            _extract_replay_observed(_read_bundle_import(r_dir, h_dir)),
+                        )
 
                 db_path = r_dir / "knowledge.db"
                 if db_path.is_file():
-                    run_id = str(rec.get("pipeline_run_id") or (spend or {}).get("run_id") or "")
+                    run_id = str(rec.get("pipeline_run_id") or (spend_map or {}).get("run_id") or "")
                     findings = evolve_adapter._read_findings(db_path, run_id)
                 elif isinstance(rec.get("findings"), list):
                     findings = [dict(f) for f in rec["findings"] if isinstance(f, Mapping)]
@@ -2176,6 +2480,8 @@ def load_matrix_cells(out_dir: Path | str) -> List[Dict[str, Any]]:
 
 
 def _effective_fork_state(meta: Mapping[str, Any]) -> bool:
+    if _is_sandboxed_meta(meta):
+        return False
     if not bool(meta.get("enable_fork", True)):
         return False
     sdk = str(meta.get("sdk") or DEFAULT_SDK).strip().lower()
@@ -2313,10 +2619,32 @@ def compute_fairness_warnings(
     targets_with_gt: Sequence[str],
     repeats: int,
     arm_summaries: Mapping[str, Mapping[str, Any]],
+    shared_timeout_seconds: Optional[float] = None,
 ) -> List[str]:
     """Builds plain-language fairness and validity warnings (no winner badge)."""
     warnings: List[str] = []
+    sandboxed_arms = [a for a in arms if a in arms_meta and _is_sandboxed_meta(arms_meta[a])]
+    sandboxed_set = set(sandboxed_arms)
+    pipeline_arms = [a for a in arms if a in arms_meta and a not in sandboxed_set]
+    guest_poc_arms = [
+        a
+        for a in arms
+        if a in sandboxed_set
+        or (
+            isinstance(arm_summaries.get(a), Mapping)
+            and arm_summaries[a].get("evidence_origin") == EVIDENCE_ORIGIN_GUEST_POC
+        )
+    ]
+
     if len(arms) >= 2:
+        if sandboxed_arms and pipeline_arms:
+            warnings.append(
+                "Harness mode asymmetry (harness.mode): comparing sandboxed whole-harness "
+                f"arm(s) ({', '.join(sandboxed_arms)}) against host pipeline arm(s) "
+                f"({', '.join(pipeline_arms)}). Sandboxed arms run native tools inside "
+                "gVisor without proxy-side SecretScrubber and withhold coverage credit."
+            )
+
         fork_on = [a for a in arms if a in arms_meta and _effective_fork_state(arms_meta[a])]
         fork_off = [a for a in arms if a in arms_meta and not _effective_fork_state(arms_meta[a])]
         fork_warning = _fork_asymmetry_warning(fork_on, fork_off, arms_meta)
@@ -2331,7 +2659,9 @@ def compute_fairness_warnings(
                 if len({
                     json.dumps((arms_meta[a].get("judge_stages") or {}).get(stage), sort_keys=True)
                     for a in arms
-                    if a in arms_meta and isinstance(arms_meta[a].get("judge_stages"), Mapping)
+                    if a in arms_meta
+                    and isinstance(arms_meta[a].get("judge_stages"), Mapping)
+                    and not (stage == "reproducer" and a in sandboxed_set)
                 }) > 1
             ]
             if differing_judges:
@@ -2341,6 +2671,17 @@ def compute_fairness_warnings(
                     f"without ground_truth ({', '.join(missing_gt)}). "
                     "Pin them with shared.pin_stages or supply ground_truth."
                 )
+
+    warnings.extend(
+        _harness_config_fairness_warnings(
+            arms=arms,
+            arms_meta=arms_meta,
+            sandboxed_arms=sandboxed_arms,
+            guest_poc_arms=guest_poc_arms,
+            arm_summaries=arm_summaries,
+            shared_timeout_seconds=shared_timeout_seconds,
+        )
+    )
 
     if repeats <= 1:
         warnings.append(
@@ -2377,6 +2718,8 @@ def compute_fairness_warnings(
             + ", ".join(capped_arms)
             + "): paused gracefully at a budget ceiling and graded as results-at-cap."
         )
+
+    warnings.extend(_harness_outcome_fairness_warnings(arms, arm_summaries))
     return warnings
 
 
@@ -2387,6 +2730,7 @@ def _summarize_arm(
     graded = [c for c in arm_cells if c.get("graded") is True]
     ungraded = len(arm_cells) - len(graded)
     cap_hit = sum(1 for c in graded if c.get("cap_hit"))
+    harness_metrics, replay_observed_count = _summarize_arm_harness_metrics(arm_cells)
 
     def _spend_vals(key: str) -> List[Optional[float]]:
         return [
@@ -2402,6 +2746,7 @@ def _summarize_arm(
         "graded": len(graded),
         "ungraded": ungraded,
         "cap_hit": cap_hit,
+        **harness_metrics,
         "mean_wall_seconds": _mean_or_none([c.get("wall_seconds") for c in graded]),
         "mean_tool_calls": _mean_or_none([c.get("tool_calls") for c in graded]),
         "mean_llm_calls": _mean_or_none(_spend_vals("llm_calls")),
@@ -2425,6 +2770,9 @@ def _summarize_arm(
             "total_dismissed": _sum_or_none([e.get("dismissed") for e in ev_list]),
         },
     }
+    if replay_observed_count is not None:
+        summary["evidence_origin"] = EVIDENCE_ORIGIN_GUEST_POC
+        summary["replay_observed"] = replay_observed_count
 
     bucket_keys = (
         "total",
@@ -2950,6 +3298,9 @@ def compare_matrix(
         arm_summaries[arm], funnels[arm] = _summarize_arm(arm, cells)
 
     arms_meta = _infer_arms_meta(manifest, arms, cells)
+    identity = manifest.get("identity") if isinstance(manifest.get("identity"), Mapping) else {}
+    shared_id = identity.get("shared") if isinstance(identity.get("shared"), Mapping) else {}
+    shared_timeout_seconds = _finite_float(shared_id.get("timeout_seconds"), nonneg=True)
     warnings = compute_fairness_warnings(
         arms=arms,
         arms_meta=arms_meta,
@@ -2957,6 +3308,7 @@ def compare_matrix(
         targets_with_gt=targets_with_gt,
         repeats=repeats,
         arm_summaries=arm_summaries,
+        shared_timeout_seconds=shared_timeout_seconds,
     )
     matching = match_findings_across_arms(
         cells, arms, line_window=line_window, target_prefixes=target_prefixes

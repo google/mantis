@@ -731,7 +731,9 @@ rather than an accident.
    a model-chosen path cannot break out into a second command.
 3. Your tool's output is secret-scrubbed and wrapped in untrusted-data
    delimiters before the model sees it, the same treatment `run_sandbox` gives
-   guest output.
+   guest output. (This applies to host-managed `pipeline` tools; opt-in
+   whole-harness sandboxed mode does not run a proxy-side `SecretScrubber` — see
+   [docs/whole_harness.md](docs/whole_harness.md).)
 4. Your tool cannot set a verdict, rebind a built-in, or widen containment.
 5. A tool that cannot be built or cannot be honoured **fails the run loudly**.
    It is never silently dropped, because a report from a run that skipped your
@@ -974,6 +976,54 @@ explicit `--stage-sdk calibrator=antigravity` (or node-level
   `--no-fork` on an ADK run (or `fork: false` in `evals/matrix.py`) for an
   apples-to-apples comparison.
 
+## Optional Whole-Harness Sandboxed Mode (v1)
+
+To run an entire agent with its own native tools instead of Mantis's wrapped
+host tools, set `config.harness.mode` to `"sandboxed"` (or pass
+`--harness-mode sandboxed`). This is opt-in and separate from `config.sdk`,
+which stays `"adk"` for host stages; the host virtualenv does not need
+`google-antigravity` installed. The guest (the shipped
+`sandbox/Dockerfile.antigravity` adapter or any custom `contract_version: 1`
+image) runs inside a networkless, read-only gVisor (`runsc`) container on Linux
+and reaches the LLM (`gemini` protocol in v1) only through the two-piece proxy
+built from the root-level `proxy/` workspace:
+
+```bash
+./reference/install.sh --with-proxy
+docker build -f reference/sandbox/Dockerfile.antigravity -t mantis-agy:local reference/
+```
+
+Launch from `reference/` with `--sandbox gvisor`, `--scan-mode whole`,
+`--harness-mode sandboxed`, `--harness-image <image>`, optional
+`--harness-verify {replay+judge,replay}` (default `replay+judge`; no `"none"`),
+and `--max-time` strictly below `22200 s` (the default `43200 s` fails closed).
+
+- **No proxy-side `SecretScrubber`:** Unlike ADK (`sdk: "adk"`) and Antigravity
+  tool-parity (`sdk: "antigravity"`) modes above, the whole-harness proxy does
+  **not** scrub guest-to-LLM traffic. Mantis does not inject host provider
+  credentials into the guest, but in-scope target files and other guest-readable
+  data (image files/caches, task inputs, and `command` arguments) can be sent
+  verbatim to the configured LLM provider. Pre-scrub targets (for example with
+  `gitleaks`, `trufflehog`, or by removing secret files), keep images and
+  command arguments secret-free, treat output directories as sensitive, and use
+  provider zero data retention (ZDR) where required. Host-side sanitization at
+  `/out` import and Markdown/SARIF rendering stays active.
+- **Verification & limits:** Findings are imported as untrusted `reported`
+  claims (8-field allowlist, `insert_only`), optionally judged by the sliced ADK
+  host tail (`reviewer` -> `critic` -> `calibrator`), and replayed in fresh,
+  proxy-less gVisor containers labeled `evidence_origin="guest_authored_poc"`.
+  Coverage credit is withheld (`audit_code_reads` stays `0`); never treat a
+  sandboxed run as a PR-gate `PASS` or auto-merge guest-authored patches without
+  human review.
+- **Evaluation & evolution:** Compare sandboxed arms against host `pipeline`
+  arms via `arm.harness` in `evals/matrix.py`. `evals/evolve` rejects sandboxed
+  workflows in v1 and locks `config.harness`, per-node `sdk` and `api_base`
+  (plus `skip_when_static` on sandboxed host-tail judge stages).
+
+See [docs/whole_harness.md](docs/whole_harness.md) for architecture, same-UID
+trust limits, the `contract_version: 1` `/in` -> `/out` contract, constants,
+exit codes, and `pending` / `ledger_incomplete` recovery.
+
 ## Core Pipeline Stages
 
 The pipeline in `workflow.json` orchestrates 15 canonical stages across the
@@ -1148,7 +1198,10 @@ disabled), or `exec` (`exec_argv` command prefix executed with `shell=False`).
   `.env.local`, `.npmrc`, `.pypirc`, `.pre-commit-config.yaml`,
   `.pre-commit-config.yml`) are denied. Other files inside the target (e.g.
   `.env.production`, `.aws/credentials`, `secrets.yaml`) are within the analyzed
-  target scope and will be read if requested.
+  target scope and will be read if requested. In whole-harness sandboxed mode,
+  those in-scope files are not scrubbed by the proxy before reaching the LLM;
+  pre-scrub the target checkout first (see
+  [docs/whole_harness.md](docs/whole_harness.md)).
 - **Untrusted Git Hardening**: All host git inspection tools (`get_git_diff`,
   `get_git_log`, `ls-files`) are hardened with `--no-ext-diff`, `--no-textconv`,
   `-c diff.external=`, `-c diff.tool=`, `-c core.attributesFile=/dev/null`, and

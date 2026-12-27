@@ -46,12 +46,16 @@ import json
 import os
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from evals.evolve import surface as hsurface
 from evals.evolve._vendor import load_harness2
@@ -83,6 +87,7 @@ DISMISSED_STATUSES = ("false_positive", "non_viable", "sample_or_test")
 CONFIRMED_STATUSES = ("static_confirmed", "confirmed", "viable", "reproduced", "dynamic_confirmed", "patch_verified")
 MACHINE_VERIFIED_STATUSES = ("dynamic_confirmed", "patch_verified", "reproduced")
 DEFAULT_ROLLOUT_TIMEOUT_SECONDS = 3 * 3600
+DEFAULT_TIMEOUT_GRACE_SECONDS = 10.0
 
 _TOOL_CALL_RE = re.compile(r"^\[TOOL CALL: ([^\]]+)\] args=(.*)$")
 _TOOL_RESP_RE = re.compile(r"^\[TOOL (RESPONSE|FEEDBACK|FATAL ERROR): ([^\]]+)\] ?(.*)$")
@@ -130,6 +135,191 @@ def build_command(target: Path, workflow_path: Path, run_dir: Path, settings: Ru
     return cmd
 
 
+def _terminate_process_group(proc: subprocess.Popen[Any], grace_seconds: float) -> None:
+    """Sends SIGTERM to ``proc`` for cleanup, then SIGKILLs its isolated process group."""
+    pid = getattr(proc, "pid", None)
+    grace = max(0.0, float(grace_seconds))
+    try:
+        if grace > 0.0:
+            # Signal the leader first so main.py can flush STOP and tear down its
+            # sandbox before host proxy children in the same group are killed.
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=grace)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+    finally:
+        if isinstance(pid, int) and pid > 0 and hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=5.0)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+
+
+_TERMINATION_SIGNALS: Tuple[signal.Signals, ...] = tuple(
+    getattr(signal, name) for name in ("SIGHUP", "SIGTERM") if hasattr(signal, name)
+)
+# Keyed by a unique object() token (not proc itself, which may be an unhashable
+# test double). RLock avoids self-deadlock if a signal fires on the main thread
+# while it holds the lock; worker threads only hold it for dict/flag updates.
+_ACTIVE_PIPELINES_LOCK = threading.RLock()
+_ACTIVE_PIPELINES: Dict[object, Tuple[subprocess.Popen[Any], float]] = {}
+_signal_guard_depth = 0
+_signal_aborting = False
+_in_signal_cleanup = False
+_in_signal_force_kill = False
+
+
+def _is_signal_aborting() -> bool:
+    with _ACTIVE_PIPELINES_LOCK:
+        return _signal_aborting
+
+
+def _register_active_pipeline(
+    token: object, proc: subprocess.Popen[Any], grace_seconds: float
+) -> bool:
+    """Registers ``proc``; returns False if a signal abort is already in progress."""
+    with _ACTIVE_PIPELINES_LOCK:
+        if _signal_aborting:
+            return False
+        _ACTIVE_PIPELINES[token] = (proc, grace_seconds)
+        return True
+
+
+def _pop_active_pipeline(token: object) -> bool:
+    """Removes ``token`` from the active registry; returns True if it was present."""
+    with _ACTIVE_PIPELINES_LOCK:
+        return _ACTIVE_PIPELINES.pop(token, None) is not None
+
+
+def _handle_termination_signal(signum: int, _frame: Any) -> None:
+    """Terminates active pipeline process groups, then raises ``SystemExit(128 + signum)``."""
+    global _signal_aborting, _in_signal_cleanup, _in_signal_force_kill
+    with _ACTIVE_PIPELINES_LOCK:
+        _signal_aborting = True
+        if _in_signal_force_kill:
+            # Already draining or running non-grace SIGKILL teardown; let it finish.
+            return
+        if _in_signal_cleanup:
+            # Second signal during a SIGTERM grace wait: cut the wait short;
+            # the outer finally block still SIGKILLs every remaining group.
+            _in_signal_force_kill = True
+            raise SystemExit(128 + signum)
+        # Defer re-entrant raises until `pending` is guarded by the try/finally below.
+        _in_signal_force_kill = True
+        _in_signal_cleanup = True
+        pending = list(_ACTIVE_PIPELINES.values())
+        _ACTIVE_PIPELINES.clear()
+    # Terminate before raising so callers inside a ThreadPoolExecutor (whose
+    # __exit__ joins worker threads before unwinding) do not block on proc.wait().
+    idx = 0
+    try:
+        _in_signal_force_kill = False
+        while idx < len(pending):
+            proc, grace = pending[idx]
+            _terminate_process_group(proc, grace)
+            idx += 1
+    finally:
+        _in_signal_force_kill = True
+        try:
+            for proc, _grace in pending[idx:]:
+                _terminate_process_group(proc, 0.0)
+        finally:
+            _in_signal_cleanup = False
+            _in_signal_force_kill = False
+    raise SystemExit(128 + signum)
+
+
+@contextmanager
+def pipeline_signal_guard() -> Iterator[None]:
+    """Cleans up active ``run_pipeline`` process groups on ``SIGHUP``/``SIGTERM``.
+
+    Because ``run_pipeline`` spawns children with ``start_new_session=True``,
+    parent termination signals would otherwise orphan them. Installs handlers
+    only on the main thread (re-entrant when nested), leaves ``SIG_IGN`` (e.g.
+    ``nohup``) and non-Python (``None``) handlers untouched, and restores
+    previous handlers on exit. Callers that invoke ``run_pipeline`` from worker
+    threads should enter this context manager on the main thread.
+    """
+    global _signal_guard_depth, _signal_aborting
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    if _signal_guard_depth > 0:
+        _signal_guard_depth += 1
+        try:
+            yield
+        finally:
+            _signal_guard_depth -= 1
+        return
+    previous: List[Tuple[signal.Signals, Any]] = []
+    _signal_guard_depth = 1
+    try:
+        for sig in _TERMINATION_SIGNALS:
+            try:
+                prev = signal.getsignal(sig)
+            except (ValueError, OSError):
+                continue
+            if prev is None or prev == signal.SIG_IGN:
+                continue
+            previous.append((sig, prev))
+            try:
+                signal.signal(sig, _handle_termination_signal)
+            except (ValueError, OSError):
+                previous.pop()
+        yield
+    finally:
+        try:
+            for sig, prev in reversed(previous):
+                try:
+                    signal.signal(sig, prev)
+                except (ValueError, OSError):
+                    pass
+        finally:
+            with _ACTIVE_PIPELINES_LOCK:
+                _signal_guard_depth = 0
+                _signal_aborting = False
+
+
+def _require_not_sandboxed_workflow(workflow_path: Path) -> None:
+    """Rejects sandboxed workflows (raw base and ``workflow.local.json`` overlays)."""
+    from core.graph_loader import check_workflow_not_sandboxed
+
+    # Check the raw base too: evolve copies workflow.json without its sibling
+    # overlay, so a local overlay setting mode="pipeline" must not mask it.
+    harness_err: Optional[str] = None
+    for load_local in (False, True):
+        harness_err = check_workflow_not_sandboxed(
+            str(workflow_path), caller="evals.evolve", load_local=load_local
+        )
+        if harness_err:
+            break
+    if harness_err:
+        raise ValueError(harness_err)
+
+
+def _has_pending_harness_attempt(run_dir: Path) -> bool:
+    """True if ``run_dir/harness/*/pending`` exists or cannot be safely inspected."""
+    from core.harness_runner import find_pending_markers
+
+    try:
+        return bool(find_pending_markers(run_dir))
+    except OSError:
+        return True
+
+
 def run_pipeline(
     target: Path,
     workflow_path: Path,
@@ -137,8 +327,17 @@ def run_pipeline(
     settings: RunSettings,
     *,
     env: Optional[Dict[str, str]] = None,
+    terminate_grace_seconds: float = DEFAULT_TIMEOUT_GRACE_SECONDS,
 ) -> Dict[str, Any]:
-    """Runs main.py once; returns {exit_code, wall_seconds, timed_out}. Never raises."""
+    """Runs main.py once; returns {exit_code, wall_seconds, timed_out}.
+
+    Does not raise on timeout or OSError; on other exceptions (such as
+    ``KeyboardInterrupt`` or ``SystemExit``), terminates the process group
+    before re-raising. On the main thread (or from worker threads inside
+    :func:`pipeline_signal_guard`), ``SIGHUP`` and ``SIGTERM`` (unless
+    ``SIG_IGN``) also terminate the process group and raise
+    ``SystemExit(128 + signum)`` on the main thread.
+    """
     run_dir.mkdir(parents=True, exist_ok=True)
     cmd = build_command(target, workflow_path, run_dir, settings)
     (run_dir / "command.txt").write_text(" ".join(cmd) + "\n", encoding="utf-8")
@@ -147,16 +346,54 @@ def run_pipeline(
     child_env.setdefault("PYTHONUNBUFFERED", "1")
     started = time.time()
     timed_out = False
-    with (run_dir / "stdout.log").open("wb") as out:
-        try:
-            proc = subprocess.run(cmd, cwd=str(REFERENCE_ROOT), stdout=out, stderr=subprocess.STDOUT,
-                                  env=child_env, timeout=settings.timeout_seconds, check=False)
-            code = proc.returncode
-        except subprocess.TimeoutExpired:
-            code, timed_out = -1, True
-        except OSError as exc:
-            out.write(f"[adapter] could not start pipeline: {exc}\n".encode())
+    with (run_dir / "stdout.log").open("wb") as out, pipeline_signal_guard():
+        if _is_signal_aborting():
+            out.write(b"[adapter] skipped pipeline start due to termination signal\n")
             code = -2
+        else:
+            proc: Optional[subprocess.Popen[Any]] = None
+            token = object()
+            registered = False
+            terminated = False
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(REFERENCE_ROOT),
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    env=child_env,
+                    start_new_session=True,
+                )
+                registered = _register_active_pipeline(token, proc, terminate_grace_seconds)
+                if not registered:
+                    terminated = True
+                    _terminate_process_group(proc, terminate_grace_seconds)
+                    out.write(b"[adapter] aborted pipeline due to termination signal\n")
+                    code = -2
+                else:
+                    code = proc.wait(timeout=settings.timeout_seconds)
+                    if not _pop_active_pipeline(token) and code == 0:
+                        # The signal handler claimed and terminated this run; do
+                        # not report a graceful exit 0 as a completed rollout.
+                        code = -int(signal.SIGTERM)
+            except subprocess.TimeoutExpired:
+                if proc is not None and not terminated and (not registered or _pop_active_pipeline(token)):
+                    _terminate_process_group(proc, terminate_grace_seconds)
+                code, timed_out = -1, True
+            except OSError as exc:
+                if proc is None:
+                    out.write(f"[adapter] could not start pipeline: {exc}\n".encode())
+                else:
+                    if not terminated and (not registered or _pop_active_pipeline(token)):
+                        _terminate_process_group(proc, 0.0)
+                    out.write(f"[adapter] error waiting for pipeline: {exc}\n".encode())
+                code = -2
+            except BaseException:
+                if proc is not None and not terminated and (not registered or _pop_active_pipeline(token)):
+                    _terminate_process_group(proc, terminate_grace_seconds)
+                raise
+            finally:
+                _pop_active_pipeline(token)
     return {"exit_code": code, "wall_seconds": round(time.time() - started, 1), "timed_out": timed_out}
 
 
@@ -501,6 +738,7 @@ class MantisAdapterBase:
         from harness2.core.spec import BenchPrompts, BenchSpec, ChannelSpec
 
         self.workflow_path = Path(workflow_path)
+        _require_not_sandboxed_workflow(self.workflow_path)
         self.runs_root = Path(runs_root)
         self.settings = settings or RunSettings()
         self._domain = domain
@@ -572,10 +810,22 @@ class MantisAdapterBase:
         load_harness2()
         from harness2.core import runmark
 
+        _require_not_sandboxed_workflow(self.workflow_path)
         run_dir = self.run_dir_for(run_id)
         if runmark.is_complete(run_dir, harness_dir=harness_dir):
             return run_dir
-        if run_dir.exists():
+        try:
+            rd_st = os.lstat(str(run_dir))
+        except FileNotFoundError:
+            rd_st = None
+        if rd_st is not None:
+            if stat.S_ISLNK(rd_st.st_mode):
+                raise RuntimeError(f"refusing to remove symlinked rollout directory: {run_dir}")
+            if _has_pending_harness_attempt(run_dir):
+                raise RuntimeError(
+                    f"refusing to remove rollout directory {run_dir}: pending harness "
+                    "attempt marker present (or harness directory could not be safely inspected)"
+                )
             shutil.rmtree(run_dir)
         run_dir.mkdir(parents=True)
 
