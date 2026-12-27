@@ -928,6 +928,35 @@ class ChangedModeSettlementFixesTest(_Base):
         self.assertIn(f"run {NEW}", buf.getvalue())
         self.assertIn("second look", buf.getvalue())
 
+    def test_cli_regressions_outcome_leaves_out_overridden_checks(self):
+        import contextlib
+        import io
+        from scripts import knowledge as knowledge_cli
+
+        old = self.seed_old()
+        a_id = int(old["SQLi in a"]["id"])
+        b_id = int(old["traversal in b"]["id"])
+        record_regression_check(self.db, NEW, a_id, "inconclusive", reason="PoC import failed", node="harness")
+        record_regression_check(self.db, NEW, a_id, "fixed", reason="guard added", node="reviewer")
+        record_regression_check(self.db, NEW, a_id, "still_present", reason="re-reported by this run", node="harness")
+        # Settlement refused to close b: it stays open and must stay listed as inconclusive.
+        record_regression_check(self.db, NEW, b_id, "fixed", reason="path is contained", node="reviewer")
+        record_regression_check(self.db, NEW, b_id, "inconclusive", reason="needs corroboration", node="harness")
+
+        shown = {}
+        for outcome in ("all", "still_present", "fixed", "inconclusive"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = knowledge_cli.main(["regressions", "--db", self.db, "--run-id", NEW, "--outcome", outcome])
+            self.assertEqual(rc, 0)
+            shown[outcome] = [ln.split("/")[0].strip() for ln in buf.getvalue().splitlines() if ln.startswith("  - #")]
+
+        a_open, b_fixed, b_held = f"- #{a_id} [still_present", f"- #{b_id} [fixed", f"- #{b_id} [inconclusive"
+        self.assertEqual(
+            shown,
+            {"all": [a_open, b_fixed], "still_present": [a_open], "fixed": [b_fixed], "inconclusive": [b_held]},
+        )
+
     async def test_list_prior_findings_enforces_cross_target_isolation(self):
         from core.database import record_run
         from tools import research_tools as rt

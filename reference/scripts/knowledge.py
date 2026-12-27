@@ -334,6 +334,10 @@ def main(argv=None) -> int:
         if not target_run:
             target_run = str(checks[0].get("run_id") or "")  # newest first
             checks = [c for c in checks if str(c.get("run_id") or "") == target_run]
+        if args.outcome in ("fixed", "inconclusive"):
+            # As at settlement, a still_present check overrides the other checks of that finding.
+            present = {c["prior_finding_id"] for c in checks if c["outcome"] == "still_present"}
+            checks = [c for c in checks if c["prior_finding_id"] not in present]
         if args.outcome != "all":
             checks = [c for c in checks if str(c.get("outcome") or "").lower() == args.outcome]
         findings_by_id = {int(f["id"]): f for f in read_findings(args.db) if f.get("id") is not None}
