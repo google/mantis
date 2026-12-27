@@ -51,7 +51,13 @@ class LicenseHeaderTest(unittest.TestCase):
 
     def test_source_set_is_code_only(self):
         rels = {str(p.relative_to(_REPO)) for p in chk.tracked_source_files(_REPO)}
-        for must in ("reference/main.py", "reference/run.sh", "reference/core/memory.py"):
+        for must in (
+            "reference/main.py",
+            "reference/run.sh",
+            "reference/core/memory.py",
+            "proxy/gatekeeper_core/src/lib.rs",
+            "proxy/scripts/audit_verus.py",
+        ):
             self.assertIn(must, rels)
         # Configuration, data, prose and generated lockfiles are out of scope.
         for must_not in (
@@ -98,6 +104,20 @@ class LicenseHeaderTest(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertFalse(chk.has_header(wrong_holder))
+            good_rs = Path(tmp) / "good.rs"
+            good_rs.write_text(
+                "// Copyright 2026 Google LLC\n//\n"
+                + "".join(f"// {line}\n" for line in chk.HEADER_LINES)
+                + "\n#![forbid(unsafe_code)]\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(chk.has_header(good_rs))
+            partial_rs = Path(tmp) / "partial.rs"
+            partial_rs.write_text(
+                "// Copyright 2026 Google LLC\npub fn f() {}\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(chk.has_header(partial_rs))
 
 
 if __name__ == "__main__":

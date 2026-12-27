@@ -15,6 +15,20 @@
 
 set -e
 
+WITH_PROXY=0
+for _arg in "$@"; do
+    case "$_arg" in
+        --with-proxy)
+            WITH_PROXY=1
+            ;;
+        *)
+            echo "ERROR: Unknown option: $_arg" >&2
+            echo "Usage: $0 [--with-proxy]" >&2
+            exit 2
+            ;;
+    esac
+done
+
 cd "$(dirname "$0")"
 
 # --- Platform Gate ---
@@ -234,6 +248,16 @@ else
     fi
 fi
 
+
+# --- Rust proxy workspace (optional: enables sandboxed whole-harness mode) ---
+if [ "$WITH_PROXY" -eq 1 ]; then
+    if ! command -v cargo >/dev/null 2>&1; then
+        echo "ERROR: --with-proxy requires 'cargo' (install Rust via rustup)." >&2
+        exit 1
+    fi
+    echo "Building Rust proxy workspace..."
+    (cd ../proxy && unset RUSTUP_TOOLCHAIN && cargo build --release --locked --workspace)
+fi
 
 # --- Authoritative MANTIS_HOME ---
 # Skills instruct agents to anchor every script invocation via "$MANTIS_HOME/reference/...".
