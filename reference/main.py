@@ -6598,7 +6598,13 @@ async def pipeline(
                 _note_campaign_spend(pass_resource or scan_item, campaign_files, budget_ctrl, "failed",
                                      elapsed_seconds=budget_ctrl.elapsed_seconds - spend_t0)
             finally:
-                await sandbox.aclose()
+                try:
+                    await sandbox.aclose()
+                except Exception as exc:
+                    cprint(
+                        f"[SANDBOX CLEANUP WARNING] {scan_item}: {exc}",
+                        file=sys.stderr,
+                    )
         return None
 
     # The pool. One worker IS the sequential loop; N workers are N copies of

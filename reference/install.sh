@@ -255,8 +255,18 @@ if [ "$WITH_PROXY" -eq 1 ]; then
         echo "ERROR: --with-proxy requires 'cargo' (install Rust via rustup)." >&2
         exit 1
     fi
+    if ! command -v rustup >/dev/null 2>&1; then
+        echo "ERROR: --with-proxy requires 'rustup' to add the musl target." >&2
+        exit 1
+    fi
+    case "$(uname -m)" in
+        x86_64|amd64) MUSL_TRIPLE="x86_64-unknown-linux-musl" ;;
+        aarch64|arm64) MUSL_TRIPLE="aarch64-unknown-linux-musl" ;;
+        *) echo "Unsupported architecture for mantis-bridge: $(uname -m)" >&2; exit 1 ;;
+    esac
     echo "Building Rust proxy workspace..."
     (cd ../proxy && unset RUSTUP_TOOLCHAIN && cargo build --release --locked --workspace)
+    (cd ../proxy && unset RUSTUP_TOOLCHAIN && rustup target add "$MUSL_TRIPLE" && cargo build --release --locked -p mantis-bridge --target "$MUSL_TRIPLE")
 fi
 
 # --- Authoritative MANTIS_HOME ---

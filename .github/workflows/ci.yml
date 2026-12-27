@@ -319,3 +319,12 @@ jobs:
           cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
           cargo check --manifest-path fuzz/Cargo.toml --locked --features fuzz --all-targets
           cargo test --manifest-path fuzz/Cargo.toml --locked --test diff_json
+
+      - name: Build static musl mantis-bridge
+        shell: bash
+        working-directory: proxy
+        run: |
+          set -euo pipefail
+          unset RUSTUP_TOOLCHAIN
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked -p mantis-bridge --target x86_64-unknown-linux-musl

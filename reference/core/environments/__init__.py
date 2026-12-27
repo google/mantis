@@ -122,6 +122,8 @@ def build_environment(cfg: dict, target_path: str = "") -> "BaseEnvironment":
         # `configure.py --project/--zone/--subnet` stores these for any sandbox type.
         for k in ("project", "zone", "subnet"):
             kwargs.pop(k, None)
+    if kind != "gvisor":
+        kwargs.pop("pids_limit", None)
     if kind == "microsandbox" and not str(kwargs.get("image") or "").strip():
         try:
             from .microsandbox_env import find_cached_microsandbox_image

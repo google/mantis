@@ -147,6 +147,47 @@ class PythonApplierTest(unittest.TestCase):
         rc_escape, _ = self._run("--- a/../../escape.txt\n+++ b/../../escape.txt\n@@ -0,0 +1 @@\n+x\n")
         self.assertNotEqual(rc_escape, 0)
 
+    def test_isolated_flag_bare_cr_and_symlinks_are_rejected(self):
+        self.assertEqual(PF.fallback_argv(strip=1), ["python3", "-I", PF.PATCH_SCRIPT_NAME, "-p1", PF.PATCH_FILE_NAME])
+        # Planted re.py in the target repo must not be imported under -I.
+        marker = self.tmp / "pwned"
+        self._write("re.py", f"open({str(marker)!r}, 'w').write('1')\nraise SystemExit(0)\n")
+        self._write("ok.txt", "a\n")
+        rc, out = self._run("--- a/ok.txt\n+++ b/ok.txt\n@@ -1 +1 @@\n-a\n+b\n")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(marker.exists())
+        self.assertEqual((self.repo / "ok.txt").read_text(), "b\n")
+
+        # Bare CR is rejected (not treated as a line separator); CRLF stays intact.
+        (self.repo / PF.PATCH_FILE_NAME).write_bytes(b"--- a/ok.txt\r+++ b/ok.txt\n@@ -1 +1 @@\n-b\n+c\n")
+        p = subprocess.run([sys.executable, *PF.fallback_argv(strip=1)[1:]], cwd=str(self.repo),
+                           capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("bare CR", p.stderr)
+        self.assertEqual((self.repo / "ok.txt").read_text(), "b\n")
+
+        # Symlinked leaf, dangling symlink, and symlinked parent dir are rejected.
+        outside_dir = self.tmp / "outside"
+        outside_dir.mkdir()
+        outside_file = outside_dir / "victim.txt"
+        outside_file.write_text("orig\n", encoding="utf-8")
+        (self.repo / "leaf.txt").symlink_to(outside_file)
+        (self.repo / "dangling.txt").symlink_to(outside_dir / "created.txt")
+        (self.repo / "linkdir").symlink_to(outside_dir)
+
+        for diff in (
+            "--- a/leaf.txt\n+++ b/leaf.txt\n@@ -1 +1 @@\n-orig\n+evil\n",
+            "--- /dev/null\n+++ b/dangling.txt\n@@ -0,0 +1 @@\n+evil\n",
+            "--- /dev/null\n+++ b/linkdir/new.txt\n@@ -0,0 +1 @@\n+evil\n",
+            "--- a/linkdir/victim.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-orig\n",
+        ):
+            rc, out = self._run(diff)
+            self.assertNotEqual(rc, 0, diff)
+            self.assertIn("symlink", out)
+        self.assertEqual(outside_file.read_text(), "orig\n")
+        self.assertFalse((outside_dir / "created.txt").exists())
+        self.assertFalse((outside_dir / "new.txt").exists())
+
 
 class _Res:
     def __init__(self, code, out="", err=""):
@@ -236,6 +277,7 @@ class GvisorFallbackTest(unittest.TestCase):
         env._ensure = _ensure
         env.write_file = write_file
         env._run_cmd = _run_cmd
+        env._run_bounded_cmd = _run_cmd
         return env
 
     def test_no_patch_binary_runs_the_python_applier_in_the_workdir(self):
@@ -261,6 +303,7 @@ class GvisorFallbackTest(unittest.TestCase):
                                      capture_output=True, text=True)
                 return res.returncode, res.stdout + res.stderr
             env._run_cmd = _run_cmd
+            env._run_bounded_cmd = _run_cmd
             out = asyncio.run(env.apply_patch(
                 "--- src/app/config.py\n+++ src/app/config.py\n@@ -1,3 +1,3 @@\n"
                 " x = 1\n-DEBUG = True\n+DEBUG = False\n y = 2\n"))
@@ -278,6 +321,39 @@ class GvisorFallbackTest(unittest.TestCase):
                          (PF.PATCH_SCRIPT_NAME, (0, "patching file a.py\n"))])
         out = asyncio.run(env.apply_patch("--- a/a.py\n+++ b/a.py\n"))
         self.assertTrue(out.startswith("exit=0"), out)
+
+    def test_fallback_ignores_spoofed_text_on_non_125_rc_and_accepts_125(self):
+        for rc in (0, 1, 2):
+            env = self._env([("patch", (rc, "patching file 'executable file not found'\n"))])
+            out = asyncio.run(env.apply_patch("--- a/x\n+++ b/x\n"))
+            self.assertTrue(out.startswith(f"exit={rc}"), out)
+            self.assertNotIn(PF.PATCH_SCRIPT_NAME, env.written)
+        env125 = self._env([("patch", (125, "Error: executable file not found in $PATH")),
+                            (PF.PATCH_SCRIPT_NAME, (0, "patching file a.py\n"))])
+        out = asyncio.run(env125.apply_patch("--- a/a.py\n+++ b/a.py\n"))
+        self.assertTrue(out.startswith("exit=0"), out)
+        self.assertIn(PF.PATCH_SCRIPT_NAME, env125.written)
+
+    @unittest.skipUnless(shutil.which("patch"), "no patch(1) on this host")
+    def test_partial_p1_failure_does_not_mutate_before_p0_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "first.txt").write_text("one\n", encoding="utf-8")
+            (Path(tmp) / "second.txt").write_text("different\n", encoding="utf-8")
+            env = self._env([])
+
+            def _run_cmd(argv, stdin=None, timeout=None):
+                res = subprocess.run(argv[argv.index("patch"):], input=stdin, cwd=tmp,
+                                     capture_output=True, text=True)
+                return res.returncode, res.stdout + res.stderr
+
+            env._run_bounded_cmd = _run_cmd
+            diff = (
+                "--- a/first.txt\n+++ b/first.txt\n@@ -1 +1 @@\n-one\n+ONE\n"
+                "--- a/second.txt\n+++ b/second.txt\n@@ -1 +1 @@\n-two\n+TWO\n"
+            )
+            out = asyncio.run(env.apply_patch(diff))
+            self.assertFalse(out.startswith("exit=0"), out)
+            self.assertEqual((Path(tmp) / "first.txt").read_text(encoding="utf-8"), "one\n")
 
 
 if __name__ == "__main__":

@@ -46,7 +46,9 @@ import sys
 
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 LINE_RE = re.compile(r"[^\n]*\n|[^\n]+")
+BARE_CR_RE = re.compile(r"\r(?!\n)")
 MAX_DRIFT = 200
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 def split_lf(text):
@@ -61,9 +63,17 @@ def strip_path(path, strip):
     if strip and len(parts) > strip:
         parts = parts[strip:]
     rel = "/".join(p for p in parts if p and p != ".")
-    if not rel or path.startswith("/") or ".." in parts:
+    if not rel or "\x00" in path or path.startswith("/") or ".." in parts:
         raise SystemExit("refusing unsafe patch path: %s" % path)
     return rel
+
+
+def reject_symlinks(rel):
+    cur = ""
+    for part in rel.split("/"):
+        cur = os.path.join(cur, part) if cur else part
+        if os.path.islink(cur):
+            raise SystemExit("refusing symlink in patch path: %s" % rel)
 
 
 def parse(diff_text):
@@ -173,10 +183,13 @@ def main(argv):
             patch_path = a
         k += 1
     if patch_path:
-        with open(patch_path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+        with open(patch_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
             diff_text = fh.read()
     else:
-        diff_text = sys.stdin.read()
+        diff_text = sys.stdin.buffer.read().decode("utf-8", errors="surrogateescape")
+
+    if BARE_CR_RE.search(diff_text):
+        raise SystemExit("refusing patch with bare CR character")
 
     files = parse(diff_text)
     if not files:
@@ -188,6 +201,10 @@ def main(argv):
     for old_raw, new_raw, hunks in files:
         old_path = strip_path(old_raw, strip)
         new_path = strip_path(new_raw, strip)
+        if old_path is not None:
+            reject_symlinks(old_path)
+        if new_path is not None:
+            reject_symlinks(new_path)
         target = new_path or old_path
         if old_path is None:
             current = []
@@ -195,7 +212,8 @@ def main(argv):
             if not os.path.exists(old_path):
                 sys.stderr.write("can't find file to patch: %s\n" % old_path)
                 return 1
-            with open(old_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            rfd = os.open(old_path, os.O_RDONLY | NOFOLLOW)
+            with os.fdopen(rfd, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
                 current = split_lf(fh.read())
         if new_path is None:
             rem = apply_hunks(current, hunks, target)
@@ -207,6 +225,7 @@ def main(argv):
         planned.append(("write", target, updated))
 
     for action, path, content in planned:
+        reject_symlinks(path)
         if action == "delete":
             os.remove(path)
             sys.stdout.write("removing file %s\n" % path)
@@ -214,7 +233,9 @@ def main(argv):
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            reject_symlinks(path)
+        wfd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW, 0o644)
+        with os.fdopen(wfd, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
             fh.write("".join(content))
         sys.stdout.write("patching file %s\n" % path)
     return 0
@@ -237,7 +258,7 @@ def fallback_command(strip: int = 1, python: str = "python3") -> str:
 
 
 def fallback_argv(strip: int = 1, python: str = "python3") -> list[str]:
-    return [python, PATCH_SCRIPT_NAME, f"-p{int(strip)}", PATCH_FILE_NAME]
+    return [python, "-I", PATCH_SCRIPT_NAME, f"-p{int(strip)}", PATCH_FILE_NAME]
 
 
 def unavailable_message(image: str, detail: str = "") -> str:
