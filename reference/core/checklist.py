@@ -326,7 +326,7 @@ _FALLBACK_SINK_RES: Tuple[Tuple[str, int, re.Pattern[str]], ...] = (
         re.compile(
             r"\b(os\.system|os\.popen|subprocess\.(?:Popen|run|call|check_output|check_call)|"
             r"exec\.Command(?:Context)?|"
-            r"child_process\.(?:exec|execSync|spawn|execFile)|shell_exec|passthru|proc_open)\s*\("
+            r"child_process\.(?:exec|execFile|spawn)(?:Sync)?|shell_exec|passthru|proc_open)\s*\("
         ),
     ),
     (
