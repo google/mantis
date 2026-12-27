@@ -38,4 +38,10 @@ RUN python3 -m venv /opt/mantis/venv \
  && chmod 0644 /opt/mantis/requirements-antigravity.txt \
  && chmod -R a+rX /opt/mantis/venv
 
+COPY --chown=0:0 sandbox/antigravity/run-harness.sh /opt/mantis/run-harness
+COPY --chown=0:0 sandbox/antigravity/guest_runner.py /opt/mantis/guest_runner.py
+COPY --chown=0:0 sandbox/antigravity/record_finding.py /opt/mantis/record_finding.py
+RUN chown 0:0 /opt/mantis/run-harness /opt/mantis/guest_runner.py /opt/mantis/record_finding.py \
+ && chmod 0555 /opt/mantis/run-harness /opt/mantis/guest_runner.py /opt/mantis/record_finding.py
+
 WORKDIR /target

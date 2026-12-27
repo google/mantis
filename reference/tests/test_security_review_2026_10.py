@@ -22,10 +22,10 @@ arguments the model would send.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import os
-import re
 import shutil
 import sqlite3
 import stat
@@ -626,7 +626,50 @@ class ResumeTargetTest(unittest.TestCase):
         now comes from the command line only, and resume narrows the
         campaign list from the spend ledger instead."""
         src = Path(_REF_ROOT, "main.py").read_text(encoding="utf-8")
-        assignments = re.findall(r"^\s*target_path\s*(?:,\s*\w+\s*)?=\s*(.+)$", src, re.M)
+        tree = ast.parse(src, filename="main.py")
+        parents = {
+            child: parent
+            for parent in ast.walk(tree)
+            for child in ast.iter_child_nodes(parent)
+        }
+        assignments = []
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Name)
+                and node.id == "target_path"
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+            ):
+                owner = parents.get(node)
+                while owner is not None and not isinstance(
+                    owner, (ast.stmt, ast.NamedExpr, ast.comprehension)
+                ):
+                    owner = parents.get(owner)
+                if isinstance(owner, ast.Assign) and isinstance(node.ctx, ast.Store):
+                    assignments.append(ast.unparse(owner.value))
+                else:
+                    desc = ast.unparse(owner) if owner is not None else ast.unparse(node)
+                    assignments.append(f"{type(owner).__name__}@{node.lineno}: {desc}")
+            elif (
+                (isinstance(node, ast.ExceptHandler) and node.name == "target_path")
+                or (
+                    isinstance(node, (ast.MatchAs, ast.MatchStar))
+                    and node.name == "target_path"
+                )
+                or (isinstance(node, ast.MatchMapping) and node.rest == "target_path")
+                or (
+                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                    and node.name == "target_path"
+                )
+                or (
+                    isinstance(node, ast.alias)
+                    and (node.asname or node.name.split(".", 1)[0]) == "target_path"
+                )
+                or (
+                    isinstance(node, (ast.Global, ast.Nonlocal))
+                    and "target_path" in node.names
+                )
+            ):
+                assignments.append(f"{type(node).__name__}@{node.lineno}")
         self.assertEqual(assignments, ["validate_scan_target(scan_target)"])
         self.assertNotIn("target_path = cand", src)
 

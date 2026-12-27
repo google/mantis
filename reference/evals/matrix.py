@@ -176,6 +176,9 @@ _FORBIDDEN_EXTRA_LONG_FLAGS = (
     "--stage-model",
     "--sdk",
     "--stage-sdk",
+    "--harness-mode",
+    "--harness-image",
+    "--harness-verify",
     "--reasoning-effort",
     "--workflow",
     "--db",
@@ -376,10 +379,14 @@ def _parse_extra_args(val: Any, where: str) -> Tuple[str, ...]:
     for i, item in enumerate(val):
         if not isinstance(item, str):
             raise ValueError(f"{where}[{i}] must be a string, got {type(item).__name__}")
-        if (
-            item in _FORBIDDEN_EXTRA_LONG_FLAGS
-            or any(item.startswith(flag) for flag in _FORBIDDEN_EXTRA_SHORT_FLAGS)
-            or any(item.startswith(f"{flag}=") for flag in _FORBIDDEN_EXTRA_LONG_FLAGS)
+        opt_name = item.split("=", 1)[0]
+        is_forbidden_long = (
+            opt_name.startswith("--")
+            and len(opt_name) > 2
+            and any(flag.startswith(opt_name) for flag in _FORBIDDEN_EXTRA_LONG_FLAGS)
+        )
+        if is_forbidden_long or any(
+            item.startswith(flag) for flag in _FORBIDDEN_EXTRA_SHORT_FLAGS
         ):
             raise ValueError(
                 f"{where}[{i}]: flag {item!r} is managed by evals.matrix "
@@ -711,6 +718,7 @@ def compile_arm_workflow(
 ) -> Dict[str, Any]:
     """Compiles an arm's standalone ``workflow.json`` dict (no local overlay)."""
     from core.graph_loader import (
+        is_sandboxed_config,
         merge_config_dicts,
         validate_stage_overrides,
         validate_stage_sdk_overrides,
@@ -736,6 +744,8 @@ def compile_arm_workflow(
         compiled["config"] = cfg
     if not isinstance(cfg, dict):
         raise ValueError(f"arm '{arm.name}': workflow 'config' must be a JSON object")
+    if is_sandboxed_config(cfg):
+        raise ValueError("sandboxed harness mode is not yet supported in evals/matrix.py")
     nodes = compiled.get("nodes")
     if not isinstance(nodes, list):
         raise ValueError(f"arm '{arm.name}': workflow 'nodes' must be a list")
@@ -842,7 +852,11 @@ def validate_compiled_workflow(
     arm_name: str = "",
 ) -> Dict[str, Any]:
     """Validates a compiled workflow with ``load_workflow_from_json`` (no local overlay)."""
-    from core.graph_loader import load_workflow_from_json
+    from core.graph_loader import is_sandboxed_config, load_workflow_from_json
+
+    raw_cfg = workflow.get("config") if isinstance(workflow, Mapping) else None
+    if is_sandboxed_config(raw_cfg):
+        raise ValueError("sandboxed harness mode is not yet supported in evals/matrix.py")
 
     with tempfile.TemporaryDirectory(prefix="mantis-matrix-validate-") as tmp:
         wf_path = Path(tmp) / "workflow.json"
@@ -855,6 +869,8 @@ def validate_compiled_workflow(
             raise ValueError(
                 f"{prefix}compiled workflow failed validation: {type(exc).__name__}: {exc}"
             ) from exc
+    if is_sandboxed_config(cfg):
+        raise ValueError("sandboxed harness mode is not yet supported in evals/matrix.py")
     return cfg
 
 

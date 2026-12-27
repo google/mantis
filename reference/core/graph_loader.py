@@ -60,6 +60,24 @@ from core.config import (
     validate_llm_env_vars,
 )
 from core.config import context_editing_keeps as _context_editing_keeps
+from core.harness_config import (
+    DEFAULT_HARNESS_COMMAND,
+    ENABLED_HARNESS_PROTOCOLS_V1,  # noqa: F401
+    EXCLUDED_HARNESS_MODELS,  # noqa: F401
+    HarnessConfig,
+    SUPPORTED_HARNESS_MODES,  # noqa: F401
+    SUPPORTED_HARNESS_PROTOCOLS,  # noqa: F401
+    SUPPORTED_HARNESS_VERIFY,  # noqa: F401
+    _load_raw_workflow_with_overlay,
+    build_harness_fingerprint_entry as _build_harness_fingerprint_entry,
+    check_workflow_not_sandboxed,  # noqa: F401
+    is_sandboxed_config,  # noqa: F401
+    merge_config_dicts,
+    merge_harness_override as _merge_harness_override,
+    normalize_sandboxed_harness_config,
+    resolve_sandboxed_models,
+    validate_sandboxed_stage_overrides as _validate_sandboxed_stage_overrides,
+)
 
 LiteLlm = ResilientLiteLlm
 from core.environments import ENVIRONMENTS, get_shared_proxy_environment
@@ -229,6 +247,8 @@ class GlobalConfig(_Base):
     # When False, disable fork_from transcript inheritance for every node so
     # each stage starts from a fresh context and reads state from knowledge.db.
     enable_fork: bool = True
+    # Optional whole-harness sandboxed execution config (default None = pipeline).
+    harness: Optional[HarnessConfig] = None
 
     @field_validator("seed_prompt")
     @classmethod
@@ -1248,6 +1268,7 @@ def compute_harness_fingerprint(
     default_model: str = "",
     sandbox: str = "",
     enable_fork: bool = True,
+    harness: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Content-addressed identity of a resolved harness configuration.
 
@@ -1308,6 +1329,23 @@ def compute_harness_fingerprint(
     # byte-identical for prior coverage ledgers.
     if not enable_fork:
         payload_obj["enable_fork"] = False
+    # Omitted when None or mode == "pipeline" so existing pipeline-mode
+    # fingerprints stay byte-identical.
+    if harness is not None and harness.get("mode", "pipeline") != "pipeline":
+        include_skills = bool(harness.get("include_skills", False))
+        harness_entry: dict[str, Any] = {
+            "mode": str(harness.get("mode") or ""),
+            "command": [str(c) for c in (harness.get("command") or DEFAULT_HARNESS_COMMAND)],
+            "protocols": sorted(str(p) for p in (harness.get("protocols") or ["gemini"])),
+            "allowed_models": sorted(str(m) for m in (harness.get("allowed_models") or [])),
+            "include_skills": include_skills,
+            "verify": str(harness.get("verify") or "replay+judge"),
+            "image": str(harness.get("image") or ""),
+            "gatekeeper_sha256": str(harness.get("gatekeeper_sha256") or ""),
+        }
+        if include_skills:
+            harness_entry["skills_sha256"] = str(harness.get("skills_sha256") or "")
+        payload_obj["harness"] = harness_entry
     payload = json.dumps(payload_obj, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -4866,146 +4904,106 @@ def create_calibrator_node(
 
     return node(_calibrate, name=node_id)
 
-def merge_config_dicts(base: dict, overlay: dict) -> dict:
-    """Deeply merges overlay dictionary into base dictionary.
-    
-    Cleanly replaces sandbox configurations when switching sandbox mechanisms
-    or resetting options to avoid inheriting incompatible base options.
-    """
-    merged = dict(base)
-    for k, v in overlay.items():
-        if k == "sandbox" and isinstance(v, dict):
-            base_sb = merged.get("sandbox", {}) if isinstance(merged.get("sandbox"), dict) else {}
-            base_type = base_sb.get("type")
-            new_type = v.get("type", base_type)
-            if new_type in ("static-only", "static"):
-                merged["sandbox"] = {"type": new_type, "options": {}}
-                sb_proj = v.get("options", {}).get("project") if isinstance(v.get("options"), dict) else None
-                if sb_proj and not merged.get("project"):
-                    merged["project"] = sb_proj
-            elif new_type != base_type:
-                merged["sandbox"] = dict(v)
-                if "options" not in merged["sandbox"] or not isinstance(merged["sandbox"]["options"], dict):
-                    merged["sandbox"]["options"] = {}
-            else:
-                merged["sandbox"] = dict(base_sb)
-                for sb_k, sb_v in v.items():
-                    if sb_k != "options":
-                        merged["sandbox"][sb_k] = sb_v
-                merged["sandbox"]["type"] = new_type
-                merged["sandbox"]["options"] = merge_config_dicts(
-                    base_sb.get("options", {}) if isinstance(base_sb.get("options"), dict) else {},
-                    v.get("options", {}) if isinstance(v.get("options"), dict) else {},
-                )
-        elif k in merged and isinstance(merged[k], dict) and isinstance(v, dict):
-            merged[k] = merge_config_dicts(merged[k], v)
-        else:
-            merged[k] = v
-    return merged
 
-
-def load_raw_workflow_with_overlay(json_path: str, load_local: bool = True) -> tuple[dict, str]:
+def load_raw_workflow_with_overlay(
+    json_path: str,
+    load_local: bool = True,
+    *,
+    env: Optional[Mapping[str, str]] = None,
+) -> tuple[dict, str]:
     """Loads workflow JSON and merges local overlay (e.g. workflow.local.json) if present."""
-    if not os.path.exists(json_path):
-        raise FileNotFoundError(f"Workflow layout JSON not found at: {json_path}")
-
-    with open(json_path, 'r', encoding='utf-8') as f:
-        raw_json = json.load(f)
-
-    if not isinstance(raw_json, dict):
-        raise ValueError(f"Workflow layout JSON at {json_path} must be a dictionary.")
-
-    base_dir = os.path.dirname(os.path.abspath(json_path))
-    base_name = os.path.basename(json_path)
-    stem = base_name[:-5] if base_name.endswith(".json") else base_name
-    local_candidates = [
-        os.path.join(base_dir, f"{stem}.local.json"),
-        os.path.join(base_dir, f".{stem}.local.json"),
-    ]
-
-    abs_json = os.path.abspath(json_path)
-    base_cfg = raw_json.get("config") if isinstance(raw_json.get("config"), dict) else {}
-    overlay_meta: dict[str, Any] = {
-        "base_timeout_was_shipped_180": (
-            os.path.basename(abs_json) == "workflow.json" and base_cfg.get("timeout") == 180
-        ),
-        "local_timeout_set": False,
-        "local_reasoning_effort": None,
-    }
-    ignore_local = str(os.environ.get("MANTIS_IGNORE_LOCAL_CONFIG", "") or "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
+    return _load_raw_workflow_with_overlay(
+        json_path,
+        load_local=load_local,
+        env=env,
+        overlay_error_cls=ConfigValidationError,
     )
-    if load_local and not ignore_local:
-        for cand in local_candidates:
-            if os.path.exists(cand) and os.path.abspath(cand) != abs_json:
-                try:
-                    with open(cand, 'r', encoding='utf-8') as lf:
-                        local_data = json.load(lf)
-                except json.JSONDecodeError as je:
-                    raise ConfigValidationError(
-                        f"Malformed JSON in local configuration overlay '{cand}' "
-                        f"(line {je.lineno}, column {je.colno}: {je.msg}). "
-                        "Fix or remove the file, or set MANTIS_IGNORE_LOCAL_CONFIG=1."
-                    ) from je
-                except OSError as oe:
-                    raise ConfigValidationError(
-                        f"Could not read local configuration overlay '{cand}': {oe}"
-                    ) from oe
-                if not isinstance(local_data, dict):
-                    raise ConfigValidationError(
-                        f"Local configuration overlay '{cand}' must be a JSON object, "
-                        f"got {type(local_data).__name__}."
-                    )
-                local_cfg = local_data.get("config") if isinstance(local_data.get("config"), dict) else {}
-                if "timeout" in local_cfg or "timeout" in local_data:
-                    overlay_meta["local_timeout_set"] = True
-                if local_cfg.get("reasoning_effort") or local_data.get("reasoning_effort"):
-                    overlay_meta["local_reasoning_effort"] = (
-                        local_cfg.get("reasoning_effort") or local_data.get("reasoning_effort")
-                    )
-                if "config" in local_data and isinstance(local_data["config"], dict):
-                    raw_json["config"] = merge_config_dicts(
-                        raw_json.get("config", {}), local_data["config"]
-                    )
-                # Also check top-level config keys placed directly at root of overlay
-                for top_k in (
-                    "sandbox",
-                    "default_model",
-                    "fast_model",
-                    "sdk",
-                    "api_base",
-                    "timeout",
-                    "reasoning_effort",
-                    "context_editing_trigger_tokens",
-                    "compaction_token_threshold",
-                    "db_path",
-                    "seed_prompt",
-                    "enable_fork",
-                ):
-                    if top_k in local_data and (
-                        "config" not in local_data
-                        or top_k not in local_data.get("config", {})
-                    ):
-                        if top_k == "sandbox" and isinstance(local_data[top_k], dict):
-                            raw_json.setdefault("config", {})["sandbox"] = merge_config_dicts(
-                                {"sandbox": raw_json.get("config", {}).get("sandbox", {})},
-                                {"sandbox": local_data["sandbox"]},
-                            )["sandbox"]
-                        elif isinstance(local_data[top_k], dict) and isinstance(raw_json.get("config", {}).get(top_k), dict):
-                            raw_json.setdefault("config", {})[top_k] = merge_config_dicts(
-                                raw_json.get("config", {}).get(top_k, {}), local_data[top_k]
-                            )
-                        else:
-                            raw_json.setdefault("config", {})[top_k] = local_data[top_k]
-                for k in ("name", "nodes", "edges"):
-                    if k in local_data:
-                        raw_json[k] = local_data[k]
-                break
 
-    raw_json["_overlay_meta"] = overlay_meta
-    return raw_json, base_dir
+
+def resolve_effective_harness_from_file(
+    workflow_path: str,
+    *,
+    harness_override: Optional[Mapping[str, Any]] = None,
+    load_local: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    """Loads ``workflow_path`` with overlay semantics and merges ``harness_override``.
+
+    Returns ``(raw_workflow, effective_harness, is_sandboxed)``. Honors
+    ``MANTIS_IGNORE_LOCAL_CONFIG`` via ``load_raw_workflow_with_overlay`` and
+    propagates missing/malformed/unreadable errors instead of silently dropping
+    sandboxed mode.
+    """
+    if harness_override is not None and not isinstance(harness_override, Mapping):
+        raise ValueError("harness_override must be a mapping.")
+    raw_json, _ = load_raw_workflow_with_overlay(str(workflow_path), load_local=load_local)
+    raw_cfg = raw_json.get("config")
+    if raw_cfg is None:
+        raw_cfg = {}
+    elif not isinstance(raw_cfg, dict):
+        raise ValueError("Workflow 'config' must be a JSON object.")
+    non_none = (
+        {k: v for k, v in harness_override.items() if v is not None}
+        if harness_override is not None
+        else {}
+    )
+    effective = _merge_harness_override(raw_cfg.get("harness"), non_none)
+    return raw_json, effective, effective.get("mode") == "sandboxed"
+
+
+def _apply_sandboxed_workflow_spec(
+    *,
+    raw_json: dict[str, Any],
+    spec: WorkflowSpec,
+    harness_spec: HarnessConfig,
+    clean_sdk_override: Optional[str],
+    model_override: Optional[str],
+    stage_model_overrides: Optional[Mapping[str, Any]],
+    stage_sdk_overrides: Optional[Mapping[str, Any]],
+) -> tuple[dict[str, Any], list[str]]:
+    """Validates sandboxed SDK/stage gates, slices ``spec``, and resolves models."""
+    verify_mode = harness_spec.verify
+    _validate_sandboxed_stage_overrides(
+        verify_mode=verify_mode,
+        stage_model_overrides=stage_model_overrides,
+        stage_sdk_overrides=stage_sdk_overrides,
+        tail_stage_ids=TAIL_LLM_STAGE_IDS,
+    )
+    if spec.config.sdk != "adk":
+        raise ValueError(
+            f"Sandboxed harness mode requires config.sdk='adk' for host stages "
+            f"(got {spec.config.sdk!r})."
+        )
+    if clean_sdk_override is not None and clean_sdk_override != "adk":
+        raise ValueError(
+            f"Sandboxed harness mode requires sdk_override='adk' for host stages "
+            f"(got {clean_sdk_override!r})."
+        )
+    if verify_mode == "replay+judge":
+        sliced_raw = slice_tail_workflow(raw_json, include_reporter=False)
+        sliced_spec = WorkflowSpec.model_validate(sliced_raw)
+        spec.nodes = sliced_spec.nodes
+        spec.edges = sliced_spec.edges
+    else:
+        spec.nodes = []
+        spec.edges = []
+    for kept_node in spec.nodes:
+        if (
+            isinstance(kept_node, AgentNode)
+            and kept_node.sdk is not None
+            and kept_node.sdk != "adk"
+        ):
+            raise ValueError(
+                f"Sandboxed harness mode requires sdk='adk' on kept tail node "
+                f"'{kept_node.id}' (got {kept_node.sdk!r})."
+            )
+    _, _, resolved_harness_entries = resolve_sandboxed_models(
+        default_model=spec.config.default_model,
+        fast_model=spec.config.fast_model,
+        model_override=model_override,
+        explicit_allowed=harness_spec.allowed_models,
+    )
+    resolved_allowed = [raw for raw, _, _ in resolved_harness_entries]
+    return normalize_sandboxed_harness_config(harness_spec), resolved_allowed
 
 
 class _BarrierAgent(adk.Agent):
@@ -5399,10 +5397,23 @@ def load_workflow_from_json(
     enable_fork: Optional[bool] = None,
     sdk_override: Optional[str] = None,
     stage_sdk_overrides: Optional[dict[str, str]] = None,
+    harness_override: Optional[Mapping[str, Any]] = None,
 ) -> tuple[Workflow, dict]:
     raw_json, base_dir = load_raw_workflow_with_overlay(json_path, load_local=load_local)
     overlay_meta = raw_json.pop("_overlay_meta", {}) if isinstance(raw_json, dict) else {}
     validate_llm_env_vars()
+
+    if harness_override is not None:
+        if not isinstance(harness_override, Mapping):
+            raise ValueError("harness_override must be a mapping.")
+        non_none_harness = {k: v for k, v in harness_override.items() if v is not None}
+        if non_none_harness:
+            raw_cfg = raw_json.setdefault("config", {})
+            if not isinstance(raw_cfg, dict):
+                raise ValueError("Workflow 'config' must be a JSON object.")
+            raw_cfg["harness"] = _merge_harness_override(
+                raw_cfg.get("harness"), non_none_harness
+            )
 
     spec = WorkflowSpec.model_validate(raw_json)
 
@@ -5443,22 +5454,43 @@ def load_workflow_from_json(
     if enable_fork is not None:
         spec.config.enable_fork = bool(enable_fork)
     fork_enabled = bool(spec.config.enable_fork)
+    clean_sdk_override: Optional[str] = (
+        _validate_sdk_name(sdk_override, label="sdk_override")
+        if sdk_override is not None
+        else None
+    )
+    harness_spec = spec.config.harness
+    is_sandboxed = harness_spec is not None and harness_spec.mode == "sandboxed"
+    normalized_harness: Optional[dict[str, Any]] = None
+    resolved_harness_allowed: list[str] = []
+    if is_sandboxed and harness_spec is not None:
+        normalized_harness, resolved_harness_allowed = _apply_sandboxed_workflow_spec(
+            raw_json=raw_json,
+            spec=spec,
+            harness_spec=harness_spec,
+            clean_sdk_override=clean_sdk_override,
+            model_override=model_override,
+            stage_model_overrides=stage_model_overrides,
+            stage_sdk_overrides=stage_sdk_overrides,
+        )
     validated_stage_models = validate_stage_overrides(
         stage_model_overrides,
         spec.nodes,
         label="stage_model_overrides",
         value_name="model",
     )
-    clean_sdk_override: Optional[str] = (
-        _validate_sdk_name(sdk_override, label="sdk_override")
-        if sdk_override is not None
-        else None
-    )
     validated_stage_sdks = validate_stage_sdk_overrides(
         stage_sdk_overrides,
         spec.nodes,
         label="stage_sdk_overrides",
     )
+    if is_sandboxed:
+        for nid, n_sdk in validated_stage_sdks.items():
+            if n_sdk != "adk":
+                raise ValueError(
+                    f"Sandboxed harness mode requires sdk='adk' on kept tail node "
+                    f"'{nid}' (got {n_sdk!r})."
+                )
     base_config_sdk = spec.config.sdk
     if clean_sdk_override is not None:
         spec.config.sdk = clean_sdk_override  # type: ignore[assignment]
@@ -6481,9 +6513,17 @@ def load_workflow_from_json(
         cfg["_cli_reasoning_effort"] = reasoning_effort_override
     if overlay_meta.get("local_reasoning_effort"):
         cfg["_local_reasoning_effort"] = overlay_meta["local_reasoning_effort"]
+    if depth_reasoning_effort:
+        cfg["_depth_reasoning_effort"] = depth_reasoning_effort
+    # In sandboxed mode, spec.nodes holds only the sliced host judge tail, so a
+    # pinned reviewer must not become the run's or guest's effective stem effort.
     stem_pg_effort = (
-        prefix_group_reasoning_effort.get("audit_stem")
-        or next(iter(prefix_group_reasoning_effort.values()), None)
+        None
+        if is_sandboxed
+        else (
+            prefix_group_reasoning_effort.get("audit_stem")
+            or next(iter(prefix_group_reasoning_effort.values()), None)
+        )
     )
     cfg["_effective_stem_reasoning_effort"] = (
         global_effort_override
@@ -6501,12 +6541,32 @@ def load_workflow_from_json(
     # coverage-driven run may skip. Empty on any failure, which every consumer
     # reads as "unknown" -- rows are written without a fingerprint and no
     # mismatch is ever reported (INV-6); a broken hash must not cost the run.
+    fp_harness: Optional[dict[str, Any]] = None
+    if is_sandboxed and normalized_harness is not None:
+        cfg["harness"] = normalized_harness
+        cfg["_harness_nodes"] = list(harness_nodes)
+        tail_api_bases = {
+            n.id: n.api_base
+            for n in spec.nodes
+            if isinstance(n, AgentNode) and n.api_base
+        }
+        if tail_api_bases:
+            cfg["_harness_tail_api_bases"] = tail_api_bases
+        fp_harness = _build_harness_fingerprint_entry(
+            normalized_harness,
+            resolved_harness_allowed,
+            image=normalized_harness["image"],
+            gatekeeper_sha256="",
+        )
+    elif cfg.get("harness") is None:
+        cfg.pop("harness", None)
     try:
         cfg["harness_fingerprint"] = compute_harness_fingerprint(
             harness_nodes,
             default_model=resolve_model_id(None, spec.config.default_model, model_override),
             sandbox=spec.config.sandbox.type,
             enable_fork=fork_enabled,
+            harness=fp_harness,
         )
     except Exception as exc:
         print(f"[graph_loader] harness fingerprint unavailable: {exc}", file=sys.stderr)
