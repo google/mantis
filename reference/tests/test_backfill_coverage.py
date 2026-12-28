@@ -143,6 +143,22 @@ class BackfillTest(unittest.TestCase):
         again = backfill_coverage(self.db, self.repo, list(self.files.values()), at=self.commit)
         self.assertNotIn("a.py", {os.path.relpath(t, self.repo) for _r, t, _n, _s in again["backfilled"]})
 
+    def test_an_older_campaign_does_not_replace_newer_content(self):
+        from core.cost import record_coverage_files, scope_identities
+
+        newer = "44444444-5555-6666-7777-888888888888"
+        record_run(self.db, newer, "vertex_ai/gemini-3.8-flash")
+        original = Path(self.files["a"]).read_text()
+        self._edit("a")
+        record_spend(self.db, newer, self.files["a"], "file-by-file", tokens=10, metadata={"failed": False})
+        record_coverage_files(self.db, newer, self.files["a"], scope_identities([self.files["a"]]))
+        files = list(self.files.values())
+        summary = backfill_coverage(self.db, self.repo, files, at=self.commit)
+        self.assertEqual(changed_files(self.db, files)["files"], [], "the newer scan already covered the edit")
+        self.assertEqual({os.path.relpath(t, self.repo) for _r, t, _n, _s in summary["backfilled"]}, {"b.py", "pkg"})
+        self._edit("a", original)
+        self.assertEqual(changed_files(self.db, files)["files"], [self.files["a"]])
+
     def test_a_campaign_that_read_nothing_gets_no_content_rows(self):
         other = "33333333-4444-5555-6666-777777777777"
         record_run(self.db, other, "vertex_ai/gemini-3.8-flash")

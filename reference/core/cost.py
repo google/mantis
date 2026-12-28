@@ -2455,8 +2455,8 @@ def backfill_coverage(db_path: str, target_root: str, discovered_files: Iterable
         if not cols:
             return summary
         rows = conn.execute("SELECT run_id, target, metadata_json FROM campaign_spend ORDER BY id").fetchall()
-        have_content = {(str(r[0]), str(r[1])) for r in conn.execute(
-            "SELECT DISTINCT run_id, campaign_target FROM coverage_files").fetchall()}
+        content_rows = [(str(r[0]), str(r[1]), str(r[2])) for r in conn.execute(
+            "SELECT DISTINCT run_id, campaign_target, path FROM coverage_files").fetchall()]
     finally:
         conn.close()
 
@@ -2464,7 +2464,16 @@ def backfill_coverage(db_path: str, target_root: str, discovered_files: Iterable
     # failed first try that a retry finished is a finished campaign.
     latest: dict = {}
     for run_id, target, meta in rows:
+        latest.pop((str(run_id), str(target)), None)
         latest[(str(run_id), str(target))] = (run_id, target, meta)
+    have_content = {(r, t) for r, t, _p in content_rows}
+    # Readers take a path's last content row as current, so an older campaign
+    # must not add a row for a file that a later one already recorded.
+    order = {key: n for n, key in enumerate(latest)}
+    recorded_at: dict = {}
+    for r, t, p in content_rows:
+        p = os.path.realpath(p)
+        recorded_at[p] = max(recorded_at.get(p, -1), order.get((r, t), len(order)))
     for key, (run_id, target, meta) in latest.items():
         # Like the coverage readers: a campaign that failed, read nothing or only
         # deleted files never recorded content, so none is invented for it.
@@ -2483,6 +2492,10 @@ def backfill_coverage(db_path: str, target_root: str, discovered_files: Iterable
             scope = [f for f in under_root if f.startswith(prefix)]
         if not scope:
             summary["skipped"].append((run_id, target, "no source files under the target now"))
+            continue
+        scope = [f for f in scope if recorded_at.get(f, -1) < order[key]]
+        if not scope:
+            summary["skipped"].append((run_id, target, "already has content rows"))
             continue
         rels = [os.path.relpath(f, root) for f in scope]
         commit = str(at or "").strip() or snapshots.get(str(run_id), "")
