@@ -398,6 +398,16 @@ class TestGateVerdicts(unittest.TestCase):
         out = mcp_server.check_change(self.state, diff=DIFF_IN_HELPER)
         self.assertEqual(out["verdict"], "REVIEW")
 
+    def test_get_findings_does_not_drop_a_refused_path_filter(self):
+        self._write_finding("HIGH")
+        for refused in ("../other/app.py", "/etc/passwd", " app.py"):
+            with self.subTest(path=refused):
+                out = mcp_server.get_findings(self.state, filepath=refused)
+                self.assertEqual(out["findings"], [])
+                self.assertIn("not a path inside", out["error"])
+        for kept in ("", "app.py"):
+            self.assertEqual(mcp_server.get_findings(self.state, filepath=kept)["total"], 1)
+
     def test_closed_findings_do_not_gate(self):
         self._write_finding("CRITICAL", status="false_positive")
         self._write_finding("HIGH", status="patch_verified")
