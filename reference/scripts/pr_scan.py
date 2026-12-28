@@ -1803,7 +1803,10 @@ def _esc_prop(s: Any) -> str:
 def annotation(level: str, message: str, file: str = "", line: Any = None,
                title: str = "") -> str:
     """One workflow command. Properties and data are escaped per GitHub's
-    rules so a finding title cannot smuggle in a second command."""
+    rules so a finding title cannot smuggle in a second command, and the
+    message is scrubbed: it goes to the job log and the diff."""
+    from core.llm_gateway import SecretScrubber
+
     props = []
     if file:
         props.append(f"file={_esc_prop(file)}")
@@ -1812,7 +1815,7 @@ def annotation(level: str, message: str, file: str = "", line: Any = None,
     if title:
         props.append(f"title={_esc_prop(title)}")
     head = f"::{level}" + (" " + ",".join(props) if props else "")
-    return f"{head}::{_esc_data(message)}"
+    return f"{head}::{_esc_data(SecretScrubber.scrub(message))}"
 
 
 def _severity(f: Dict[str, Any]) -> str:

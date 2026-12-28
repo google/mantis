@@ -548,6 +548,14 @@ class TestAnnotations(unittest.TestCase):
         # One physical line: a title or message cannot start a second command.
         self.assertEqual(line.count("\n"), 0)
 
+    def test_a_credential_in_a_finding_title_is_redacted(self):
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        [line] = pr_scan.render_annotations(self._report([
+            {"title": f"Hardcoded key {key} in config", "severity": "HIGH", "status": "reported",
+             "filepath": "a.py", "line_numbers": [4], "relationship": "direct"}]))
+        self.assertNotIn(key, line)
+        self.assertIn("Hardcoded key [REDACTED_AWS_KEY_ID] in config", line)
+
     def _report(self, findings, fail_on="none"):
         return {"verdict": "REVIEW", "findings": findings, "fail_on": fail_on,
                 "scan": {"results": [], "skipped": []}}
