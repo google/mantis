@@ -855,6 +855,10 @@ async def _run_sandbox_internal(command: str, *, note_evidence: bool = True) -> 
             return SecretScrubber.scrub(res), False
         return SecretScrubber.scrub(str(res)), False
     except Exception as e:
+        from core.environments.gvisor_launch import GvisorLaunchError
+
+        if isinstance(e, GvisorLaunchError):
+            raise
         return f"ERROR: Sandbox execution failed: {SecretScrubber.scrub(str(e))}", False
 
 
@@ -1069,6 +1073,8 @@ async def run_sandbox_with_evidence(
         "inconclusive": inconclusive_flag,
         "finding_id": finding_id,
         "scaffold_files_kept": scaffold,
+        "timed_out": bool(timed_out),
+        "truncated": bool(is_truncation_marker_present(output)),
     }
 
 
@@ -1129,4 +1135,8 @@ async def apply_patch(diff_content: str) -> str:
         mark_patch_applied(ctx, out_str.startswith("exit=0"))
         return SecretScrubber.scrub(out_str)
     except Exception as e:
+        from core.environments.gvisor_launch import GvisorLaunchError
+
+        if isinstance(e, GvisorLaunchError):
+            raise
         return f"ERROR: Patch application failed: {SecretScrubber.scrub(str(e))}"

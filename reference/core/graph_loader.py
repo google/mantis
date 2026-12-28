@@ -2358,9 +2358,38 @@ async def _write_handoff(
             _HANDOFF_PLAIN_TEXT_TURN.reset(handoff_tok)
         return "".join(text_parts).strip(), usage
     except Exception as exc:
+        from core.budget import BudgetExceededError
+        if isinstance(exc, BudgetExceededError):
+            _latch_active_budget_paused(getattr(exc, "trigger", ""))
+            raise
         print(f"[CONTEXT CEILING] {node_id}: handoff call failed ({type(exc).__name__}: {str(exc)[:160]}).",
               file=sys.stderr)
         return "", None
+
+
+def _latch_budget_paused(controller: Any, trigger: Any) -> None:
+    """Marks only ``controller`` paused (preserving prior ``pause_trigger`` and
+    ``CampaignBudgetScope`` isolation from its parent)."""
+    if controller is None:
+        return
+    try:
+        controller.is_paused = True
+        clean = str(trigger or "").strip()
+        if clean:
+            prior = getattr(controller, "pause_trigger", "")
+            if not (isinstance(prior, str) and prior.strip()):
+                controller.pause_trigger = clean
+    except Exception:
+        pass
+
+
+def _latch_active_budget_paused(trigger: Any) -> None:
+    try:
+        from core.context import current_run_context
+        bc = getattr(current_run_context.get(), "budget_controller", None)
+    except Exception:
+        return
+    _latch_budget_paused(bc, trigger)
 
 
 CLEARED_TOOL_RESULT_TEXT = "[cleared by context editing]"
@@ -3171,6 +3200,7 @@ def _make_node_context_ceiling_before_model_callback(
             handoff, usage = await _write_handoff(node_id, _llm(), llm_request, limit_tokens=limit)
             used = int(getattr(usage, "total_token_count", 0) or 0)
             if used:
+                bc = None
                 try:
                     from core.context import current_run_context
                     bc = getattr(current_run_context.get(), "budget_controller", None)
@@ -3181,8 +3211,13 @@ def _make_node_context_ceiling_before_model_callback(
                             prompt_count=int(getattr(usage, "prompt_token_count", 0) or 0),
                             output_count=int(getattr(usage, "candidates_token_count", 0) or 0),
                             reasoning_count=int(getattr(usage, "thoughts_token_count", 0) or 0))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    from core.budget import BudgetExceededError
+                    if isinstance(exc, BudgetExceededError):
+                        _latch_budget_paused(bc, getattr(exc, "trigger", ""))
+                        if handoff:
+                            _store_handoff(node_id, handoff, continuations + 1)
+                        raise
             number = continuations + 1
             slot["continuations"] = number
             slot["handoff"] = handoff
@@ -5013,7 +5048,7 @@ def validate_workflow_topology(
 
     nodes_by_id = {n.id: n for n in spec.nodes}
     adj: dict[str, set[str]] = {"START": set(), **{nid: set() for nid in nodes_by_id}}
-    seen_pairs: set[tuple[str, str]] = set()
+    seen_pairs: set[tuple[str, str, bool]] = set()
     classifier_out_routes: dict[str, set[str]] = {
         n.id: set() for n in spec.nodes if isinstance(n, ClassifierNode)
     }
@@ -5028,9 +5063,10 @@ def validate_workflow_topology(
         if t_id not in nodes_by_id:
             errors.append(f"Edge references unknown to_node: '{t_id}'")
             continue
-        if (f_id, t_id) in seen_pairs:
+        pair_key = (f_id, t_id, f_id in classifier_out_routes and route == DEFAULT_ROUTE)
+        if pair_key in seen_pairs:
             errors.append(f"Duplicate edge from '{f_id}' to '{t_id}'.")
-        seen_pairs.add((f_id, t_id))
+        seen_pairs.add(pair_key)
         adj.setdefault(f_id, set()).add(t_id)
 
         if isinstance(route, list) and DEFAULT_ROUTE in route:
@@ -5119,6 +5155,88 @@ def validate_workflow_topology(
     if strict_synthesis and errors:
         raise ValueError("Graph topology validation failed:\n" + "\n".join(errors))
     return errors, warnings
+
+
+TAIL_NODE_IDS: tuple[str, ...] = (
+    "reviewer",
+    "reviewer_classifier",
+    "critic",
+    "critic_classifier",
+    "calibrator",
+)
+TAIL_LLM_STAGE_IDS: frozenset[str] = frozenset({"reviewer", "critic", "calibrator"})
+
+
+def slice_tail_workflow(
+    raw_workflow: Mapping[str, Any],
+    *,
+    include_reporter: bool = False,
+) -> dict[str, Any]:
+    """Returns a deep-copied workflow containing only the sliced host tail.
+
+    Raises ValueError if any required node in TAIL_NODE_IDS (or 'reporter' when
+    include_reporter=True) is missing. Clears fork_from=None on every kept agent
+    node (and removes any stray fork_from on classifier nodes, whose schema
+    forbids extra keys), keeping prefix_group intact. Sets edges to:
+      START -> reviewer,
+      reviewer -> reviewer_classifier,
+      reviewer_classifier -> critic (on='confirmed'),
+      reviewer_classifier -> calibrator (on='__DEFAULT__'),
+      critic -> critic_classifier,
+      critic_classifier -> calibrator (on='viable'),
+      critic_classifier -> calibrator (on='__DEFAULT__'),
+      plus calibrator -> reporter when include_reporter=True (skipping reflector).
+    """
+    import copy
+
+    if not isinstance(raw_workflow, Mapping):
+        raise ValueError("raw_workflow must be a mapping.")
+    sliced = copy.deepcopy(dict(raw_workflow))
+    raw_nodes = sliced.get("nodes")
+    if not isinstance(raw_nodes, list):
+        raise ValueError("Workflow 'nodes' must be a list.")
+
+    required_ids: tuple[str, ...] = (
+        (*TAIL_NODE_IDS, "reporter") if include_reporter else TAIL_NODE_IDS
+    )
+    nodes_by_id: dict[str, dict[str, Any]] = {}
+    for item in raw_nodes:
+        if not isinstance(item, Mapping):
+            continue
+        nid = item.get("id")
+        if isinstance(nid, str) and nid in required_ids:
+            if nid in nodes_by_id:
+                raise ValueError(f"Duplicate tail node id '{nid}' in workflow.")
+            nodes_by_id[nid] = dict(item)
+
+    missing = [nid for nid in required_ids if nid not in nodes_by_id]
+    if missing:
+        raise ValueError(f"Workflow is missing required tail node(s): {missing}")
+
+    kept_nodes: list[dict[str, Any]] = []
+    for nid in required_ids:
+        node_copy = nodes_by_id[nid]
+        if node_copy.get("type") == "agent":
+            node_copy["fork_from"] = None
+        else:
+            node_copy.pop("fork_from", None)
+        kept_nodes.append(node_copy)
+
+    edges: list[dict[str, Any]] = [
+        {"from": "START", "to": "reviewer"},
+        {"from": "reviewer", "to": "reviewer_classifier"},
+        {"from": "reviewer_classifier", "to": "critic", "on": "confirmed"},
+        {"from": "reviewer_classifier", "to": "calibrator", "on": DEFAULT_ROUTE},
+        {"from": "critic", "to": "critic_classifier"},
+        {"from": "critic_classifier", "to": "calibrator", "on": "viable"},
+        {"from": "critic_classifier", "to": "calibrator", "on": DEFAULT_ROUTE},
+    ]
+    if include_reporter:
+        edges.append({"from": "calibrator", "to": "reporter"})
+
+    sliced["nodes"] = kept_nodes
+    sliced["edges"] = edges
+    return sliced
 
 
 # Low-effort mechanical stages that route to `config.fast_model` when the
@@ -6274,7 +6392,15 @@ def load_workflow_from_json(
                         f"Edge from agent '{from_str}' to '{to_str}' must not specify a route condition ('on': '{route}'). Agents do not emit routes."
                     )
 
-        key = (from_str, to_str)
+        key = (
+            from_str,
+            to_str,
+            bool(
+                from_str != "START"
+                and node_specs.get(from_str, {}).get("type") == "classifier"
+                and route == DEFAULT_ROUTE
+            ),
+        )
         if key in edge_map:
             errors.append(f"Duplicate edge from '{from_str}' to '{to_str}'. Use a list in 'on' to specify multiple routes.")
         else:
@@ -6300,7 +6426,7 @@ def load_workflow_from_json(
 
     # Terminal sink validation
     if nodes:
-        terminal_nodes = set(nodes.keys()) - {f for (f, _) in edge_map if f != "START"}
+        terminal_nodes = set(nodes.keys()) - {f for (f, _, _) in edge_map if f != "START"}
         if len(terminal_nodes) == 0:
             errors.append(
                 "Workflow must have at least one terminal sink node, but found none (cycle without sink)."

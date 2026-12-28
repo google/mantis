@@ -522,7 +522,8 @@ class BudgetController:
                       cache_discount: Optional[float] = None,
                       prompt_count: int = 0, output_count: int = 0,
                       reasoning_count: int = 0,
-                      llm_calls: int = 1) -> None:
+                      llm_calls: int = 1,
+                      charged_tokens: Optional[int] = None) -> None:
         """Records token consumption from an LLM call or stage. Cached input
         tokens are weighted by `cache_discount` (the config's when omitted:
         0.1 by default, a 90% discount, matching a provider's cache-hit price).
@@ -542,19 +543,21 @@ class BudgetController:
         self.prompt_tokens += max(0, int(prompt_count or 0))
         self.output_tokens += max(0, int(output_count or 0))
         self.reasoning_tokens += max(0, int(reasoning_count or 0))
-        if count <= 0:
+        charged = max(0, int(charged_tokens or 0))
+        if count <= 0 and charged <= 0:
             return
         if cache_discount is None:
             cache_discount = self.config.cache_discount
         if cached_count > 0:
             uncached = max(0, count - cached_count)
-            effective = int(uncached + cached_count * cache_discount)
+            effective = max(int(uncached + cached_count * cache_discount), charged)
             self.cached_tokens += cached_count
             self.fresh_tokens += uncached
             self.accumulated_tokens += effective
         else:
-            self.fresh_tokens += count
-            self.accumulated_tokens += count
+            raw = max(0, count)
+            self.fresh_tokens += raw
+            self.accumulated_tokens += max(raw, charged)
         self.check_budget()
 
     def record_tool_call(
@@ -670,6 +673,7 @@ class BudgetController:
         target: str = "",
         workflow: str = "",
         resume_flags: "dict | None" = None,
+        max_time_cap_seconds: Optional[int] = None,
     ) -> str:
         """Formats a clear, human-readable terminal pause banner with resume instructions."""
         token_limit = f"{self.config.max_tokens:,} limit" if self.config.max_tokens > 0 else "unlimited"
@@ -742,7 +746,20 @@ class BudgetController:
         # Raised from this run's own ceilings: a fixed figure can be lower than
         # the one that just paused it. 0 means the ceiling is disabled.
         seconds, tokens = self.config.max_wall_clock_seconds, self.config.max_tokens
-        max_time = f"{max(24, math.ceil(seconds / 1800))}h" if seconds > 0 else "unlimited"
+        if max_time_cap_seconds is None or max_time_cap_seconds <= 0:
+            max_time = f"{max(24, math.ceil(seconds / 1800))}h" if seconds > 0 else "unlimited"
+        else:
+            cap_seconds = int(max_time_cap_seconds)
+            if seconds > 0:
+                suggested_seconds = min(cap_seconds, max(24, math.ceil(seconds / 1800)) * 3600)
+            else:
+                suggested_seconds = cap_seconds
+            if suggested_seconds % 3600 == 0:
+                max_time = f"{suggested_seconds // 3600}h"
+            elif suggested_seconds % 60 == 0:
+                max_time = f"{suggested_seconds // 60}m"
+            else:
+                max_time = f"{suggested_seconds}s"
         budget = tokens * 2
         if budget <= 0:
             token_budget = "unlimited"
@@ -849,7 +866,8 @@ class CampaignBudgetScope(BudgetController):
                       cache_discount: Optional[float] = None,
                       prompt_count: int = 0, output_count: int = 0,
                       reasoning_count: int = 0,
-                      llm_calls: int = 1) -> None:
+                      llm_calls: int = 1,
+                      charged_tokens: Optional[int] = None) -> None:
         """Records tokens against this campaign AND the shared run ledger.
 
         Deliberately does not call parent.record_tokens(): that would also
@@ -870,12 +888,13 @@ class CampaignBudgetScope(BudgetController):
         self._parent.prompt_tokens += prompt_count
         self._parent.output_tokens += output_count
         self._parent.reasoning_tokens += reasoning_count
+        charged = max(0, int(charged_tokens or 0))
         if cache_discount is None:
             cache_discount = self.config.cache_discount
-        if count > 0:
+        if count > 0 or charged > 0:
             if cached_count > 0:
                 uncached = max(0, count - cached_count)
-                effective = int(uncached + cached_count * cache_discount)
+                effective = max(int(uncached + cached_count * cache_discount), charged)
                 self.cached_tokens += cached_count
                 self.fresh_tokens += uncached
                 self.accumulated_tokens += effective
@@ -883,10 +902,12 @@ class CampaignBudgetScope(BudgetController):
                 self._parent.fresh_tokens += uncached
                 self._parent.accumulated_tokens += effective
             else:
-                self.fresh_tokens += count
-                self.accumulated_tokens += count
-                self._parent.fresh_tokens += count
-                self._parent.accumulated_tokens += count
+                raw = max(0, count)
+                effective = max(raw, charged)
+                self.fresh_tokens += raw
+                self.accumulated_tokens += effective
+                self._parent.fresh_tokens += raw
+                self._parent.accumulated_tokens += effective
         self.check_budget()
 
     def record_step(self, node_name: str = "") -> None:
