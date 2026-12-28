@@ -173,10 +173,13 @@ def main(argv):
             patch_path = a
         k += 1
     if patch_path:
-        with open(patch_path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+        with open(patch_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
             diff_text = fh.read()
     else:
         diff_text = sys.stdin.read()
+    # CRs on the header lines too: the diff itself was converted, not the file.
+    if re.search(r"^--- [^\n]*\r\n\+\+\+ ", diff_text, re.M):
+        diff_text = diff_text.replace("\r\n", "\n")
 
     files = parse(diff_text)
     if not files:
@@ -185,6 +188,7 @@ def main(argv):
 
     # Two passes: every hunk must apply before any file is written.
     planned = []
+    pending = {}  # path -> lines after the earlier sections, None once deleted
     for old_raw, new_raw, hunks in files:
         old_path = strip_path(old_raw, strip)
         new_path = strip_path(new_raw, strip)
@@ -192,19 +196,24 @@ def main(argv):
         if old_path is None:
             current = []
         else:
-            if not os.path.exists(old_path):
+            if pending.get(old_path, ()) is None or (old_path not in pending and not os.path.exists(old_path)):
                 sys.stderr.write("can't find file to patch: %s\n" % old_path)
                 return 1
-            with open(old_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
-                current = split_lf(fh.read())
+            if old_path in pending:
+                current = pending[old_path]
+            else:
+                with open(old_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                    current = split_lf(fh.read())
         if new_path is None:
             rem = apply_hunks(current, hunks, target)
             if rem:
                 raise SystemExit("Not deleting file %s as content differs from patch." % old_path)
             planned.append(("delete", old_path, None))
+            pending[old_path] = None
             continue
         updated = apply_hunks(current, hunks, target)
         planned.append(("write", target, updated))
+        pending[target] = updated
 
     for action, path, content in planned:
         if action == "delete":

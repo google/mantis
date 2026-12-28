@@ -117,6 +117,26 @@ class PythonApplierTest(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertEqual((self.repo / "x.txt").read_text(), "x1\nx2\n", "the first file is not written when the second fails")
 
+    def test_two_sections_for_one_file_both_apply(self):
+        self._write("t.txt", "a\nb\nc\n")
+        diff = ("--- a/t.txt\n+++ b/t.txt\n@@ -1 +1 @@\n-a\n+A\n"
+                "--- a/t.txt\n+++ b/t.txt\n@@ -3 +3 @@\n-c\n+C\n")
+        rc, out = self._run(diff)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.repo / "t.txt").read_text(), "A\nb\nC\n")
+
+    def test_line_endings_of_a_crlf_file_are_kept(self):
+        target = self.repo / "w.txt"
+        target.write_bytes(b"a\r\nb\r\n")
+        rc, out = self._run("--- a/w.txt\n+++ b/w.txt\n@@ -1,2 +1,2 @@\n a\r\n-b\r\n+B\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(target.read_bytes(), b"a\r\nB\r\n")
+        # A diff converted to CRLF as a whole still applies to an LF file.
+        target.write_bytes(b"a\nb\n")
+        rc, out = self._run("--- a/w.txt\r\n+++ b/w.txt\r\n@@ -1,2 +1,2 @@\r\n a\r\n-b\r\n+B\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(target.read_bytes(), b"a\nB\n")
+
     def test_strip_zero_and_missing_file(self):
         self._write("z.txt", "a\n")
         rc, out = self._run("--- z.txt\n+++ z.txt\n@@ -1 +1 @@\n-a\n+b\n", strip=0)
