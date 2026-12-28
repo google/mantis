@@ -242,7 +242,11 @@ async def execute_sub_task(
             # flagged resumed is not flagged by the restart.
             if hasattr(_ctx_for_context, "node_context"):
                 _ctx_for_context.node_context.clear()
-        restart_handoff = _prepare_overflow_restart_handoff(db_path, run_id, filepath)
+        restart_handoff = _prepare_overflow_restart_handoff(
+            db_path, run_id, filepath,
+            pass_resource=str(getattr(_ctx_for_context, "artifact_resource", "") or ""),
+            pass_index=getattr(_ctx_for_context, "pass_index", None),
+        )
         if _ctx_for_context is not None and restart_handoff:
             _ctx_for_context.campaign_context = "".join(
                 part
@@ -636,29 +640,34 @@ def _build_operator_steering_blocks(focus: str, seed_report: str) -> tuple[str, 
     return focus_block, seed_block
 
 
-def _prepare_overflow_restart_handoff(db_path: str, run_id: str, filepath: str) -> str:
+def _prepare_overflow_restart_handoff(
+    db_path: str, run_id: str, filepath: str, pass_resource: str = "", pass_index: Optional[int] = None,
+) -> str:
     """Clears exhausted continuation handoffs and renders a bounded, CP-4-fenced
     summary of artifacts already saved for `(run_id, filepath)` before the
-    resumed invocation overflowed."""
+    resumed invocation overflowed. `pass_resource` and `pass_index` keep it to
+    the restarted pass under --passes > 1."""
     if not db_path or not run_id or not os.path.exists(db_path):
         return ""
     try:
         from core.database import read_artifact, read_findings, reset_campaign_handoffs
         from core.llm_gateway import wrap_untrusted_content
 
-        reset_campaign_handoffs(db_path, run_id, resource=filepath or "")
+        resource = pass_resource or filepath or ""
+        reset_campaign_handoffs(db_path, run_id, resource=resource)
         sections: list[str] = []
         for label, kind in (
             ("Saved Architecture Summary", "summary"),
             ("Saved Threat Model", "threat_model"),
             ("Saved Review Plan", "plan"),
         ):
-            raw = read_artifact(db_path, artifact_type=kind, run_id=run_id, resource=filepath or None)
+            raw = read_artifact(db_path, artifact_type=kind, run_id=run_id, resource=resource or None)
             if raw and str(raw).strip():
                 snippet = str(raw).strip()[:1200]
                 sections.append(f"### {label}\n{snippet}")
         saved_findings = read_findings(
-            db_path, run_id=run_id, scope_path=filepath or None, campaign=filepath or None
+            db_path, run_id=run_id, scope_path=filepath or None, campaign=filepath or None,
+            pass_index=pass_index,
         )
         if saved_findings:
             lines = [

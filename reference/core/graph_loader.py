@@ -2214,6 +2214,12 @@ def _handoff_artifact_path(node_id: str) -> str:
     return f"{HANDOFF_ARTIFACT_PREFIX}{node_id}.md"
 
 
+def _handoff_resource(ctx: Any) -> str:
+    """The campaign a handoff belongs to. Each pass of --passes N is its own:
+    a later pass must not continue from what an earlier one ruled out."""
+    return str(getattr(ctx, "artifact_resource", "") or getattr(ctx, "target_file", "") or "")
+
+
 def _store_handoff(node_id: str, handoff: str, number: int) -> None:
     """Persists the handoff with this campaign's artifacts, so a --resume in a
     new process continues from it too. Never raises: a handoff that cannot be
@@ -2226,7 +2232,7 @@ def _store_handoff(node_id: str, handoff: str, number: int) -> None:
             return
         record_artifact(
             ctx.db_path, ctx.run_id, "handoff", _handoff_artifact_path(node_id), handoff,
-            metadata={"resource": getattr(ctx, "target_file", "") or "", "continuation": number, "node": node_id},
+            metadata={"resource": _handoff_resource(ctx), "continuation": number, "node": node_id},
         )
     except Exception as exc:
         print(f"[CONTEXT CEILING] {node_id}: handoff not stored ({exc}).", file=sys.stderr)
@@ -2243,7 +2249,7 @@ def _stored_handoff(node_id: str) -> tuple[str, int]:
             return "", 0
         rec = read_artifact_record(
             ctx.db_path, _handoff_artifact_path(node_id), run_id=ctx.run_id,
-            resource=getattr(ctx, "target_file", "") or "",
+            resource=_handoff_resource(ctx),
         )
         if not rec:
             return "", 0
