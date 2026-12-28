@@ -273,6 +273,32 @@ class TestStageModelInheritanceAndPreflight(unittest.TestCase):
             )
         self.assertEqual(cfg.get("resolved_node_models"), ["openai/gpt-4o"])
 
+    def test_local_overlay_budget_wins_over_the_shipped_one(self):
+        """workflow.json always carries a budget, so an operator's limit in
+        workflow.local.json was read by nobody. Both loaders must apply it."""
+        from core.graph_loader import load_workflow_from_json
+        from scripts.configure import load_workflow_dict
+
+        wf_copy = Path(self.tmp) / "workflow.json"
+        shutil.copyfile(_REF_ROOT / "workflow.json", wf_copy)
+        shipped = json.loads(wf_copy.read_text(encoding="utf-8"))["budget"]
+        local = Path(self.tmp) / "workflow.local.json"
+        model = {"default_model": "openai/gpt-4o"}
+        for overlay, expected in (
+            ({"config": model}, {}),
+            ({"config": model, "budget": {"max_tokens": 1000}}, {"max_tokens": 1000}),
+            ({"config": {**model, "budget": {"max_tokens": 1000}}}, {"max_tokens": 1000}),
+            ({"config": {**model, "budget": {"max_tokens": 1}}, "budget": {"max_tokens": 2, "max_llm_calls": 3}},
+             {"max_tokens": 1, "max_llm_calls": 3}),
+            ({"config": model, "budget": {"token_budget": "2M", "max_llm_calls": None}}, {"max_tokens": "2M"}),
+        ):
+            local.write_text(json.dumps(overlay), encoding="utf-8")
+            with self.subTest(overlay=overlay), mock.patch.dict(os.environ, self._clean_provider_env(), clear=True):
+                _, cfg = load_workflow_from_json(str(wf_copy), load_local=True)
+                self.assertEqual(cfg["budget"], {**shipped, **expected})
+                self.assertEqual(load_workflow_dict(str(wf_copy))["budget"], {**shipped, **expected})
+                self.assertEqual(load_workflow_dict(str(wf_copy), load_local=False)["budget"], shipped)
+
     def test_fast_model_routes_fast_tier_stages_and_preflight_catches_missing_secondary_creds(self):
         from core.graph_loader import load_workflow_from_json
         from scripts.configure import run_preflight_checks

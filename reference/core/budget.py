@@ -181,6 +181,32 @@ class BudgetConfig:
         )
 
 
+_BUDGET_ALIASES = {
+    "max_time": "max_wall_clock_seconds",
+    "token_budget": "max_tokens",
+    "max_steps": "max_graph_steps",
+    "max_tool_calls": "max_node_tool_calls",
+}
+
+
+def apply_budget_overlay(workflow: Dict[str, Any], overlay: Dict[str, Any]) -> None:
+    """Merges the `budget` of a workflow.local.json (top level or under
+    `config`, which wins) over the workflow's own, key by key. The result goes
+    to the top level, where every reader looks first."""
+    merged: Dict[str, Any] = {}
+    local_config = overlay.get("config")
+    for raw in (overlay.get("budget"), local_config.get("budget") if isinstance(local_config, dict) else None):
+        if isinstance(raw, dict):
+            merged.update({_BUDGET_ALIASES.get(k, k): v for k, v in raw.items() if v is not None})
+    if not merged:
+        return
+    config = workflow.get("config")
+    base = workflow.get("budget") or (config.get("budget") if isinstance(config, dict) else None) or {}
+    if not isinstance(base, dict):
+        return  # malformed: left for the workflow's own validation to report
+    workflow["budget"] = {**{_BUDGET_ALIASES.get(k, k): v for k, v in base.items()}, **merged}
+
+
 def clamp_cache_discount(val: Any) -> float:
     """A cache discount is a weight in [0, 1]; anything else is a configuration error."""
     try:
