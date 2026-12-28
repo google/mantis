@@ -1060,6 +1060,21 @@ class TestGroupsPayload(_PlannerGateBase):
         self.assertEqual(gated["counts"]["trimmed_by_group"], 1)
         self.assertEqual(gated["targets"], files[:5])
 
+    def test_a_path_trimmed_from_one_group_can_be_used_by_a_later_one(self):
+        files = []
+        for i in range(6):
+            f = self.root / f"g{i}.py"
+            f.write_text(f"g = {i}\n", encoding="utf-8")
+            files.append(str(f))
+        plan = _make_plan(
+            [
+                {"kind": "coverage", "mode": "cross-functional", "target_paths": files, "hypothesis": "sweep"},
+                {"kind": "hypothesis", "mode": "cross-functional", "target_paths": files[4:], "hypothesis": "seam"},
+            ]
+        )
+        gated = planner._gate_proposals(plan, str(self.root), 0, "", "cross-functional")
+        self.assertEqual([g["targets"] for g in gated["groups"]], [files[:5], files[5:]])
+
     def test_chain_hypothesis_is_carried_into_the_group_as_plain_dict(self):
         """Fail direction pinned: a chain that survives sanitization but is not
         carried into the group never reaches the campaign that was supposed to
