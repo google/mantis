@@ -1135,11 +1135,14 @@ def update_workflow_config(
             if os.path.exists(save_path):
                 try:
                     with open(save_path, "r", encoding="utf-8") as f:
-                        loaded = json.load(f)
-                    if isinstance(loaded, dict):
-                        local_payload = loaded
-                except Exception:
-                    local_payload = {}
+                        text = f.read()
+                    loaded = json.loads(text) if text.strip() else {}
+                    if not isinstance(loaded, dict):
+                        raise ValueError("not a JSON object")
+                except (OSError, ValueError) as exc:
+                    # Writing now would drop every setting the operator kept there.
+                    raise SystemExit(f"error: cannot read {save_path} ({exc}); fix or remove it. Nothing was saved.") from exc
+                local_payload = loaded
             local_cfg = local_payload.setdefault("config", {})
             if not isinstance(local_cfg, dict):
                 local_cfg = {}

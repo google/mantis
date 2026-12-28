@@ -986,6 +986,21 @@ class TestDynamicSandboxesAndOperatorConfig(IsolatedAsyncioTestCase):
         self.assertEqual(loaded["type"], "gce")
         self.assertEqual(loaded["options"]["project"], "new-proj")
 
+    async def test_a_local_file_that_does_not_parse_is_not_overwritten(self) -> None:
+        wf_path = os.path.join(self.tmp, "workflow.json")
+        local = Path(self.tmp, "workflow.local.json")
+        Path(wf_path).write_text(json.dumps({"config": {}, "nodes": [], "edges": []}), encoding="utf-8")
+        for broken in ('{"config": {"api_base": "http://localhost:8000/v1",}}', "[]"):
+            with self.subTest(broken=broken):
+                local.write_text(broken, encoding="utf-8")
+                with self.assertRaises(SystemExit) as caught:
+                    configure_mod.update_workflow_config(wf_path, {"timeout": 60}, save=True)
+                self.assertIn("workflow.local.json", str(caught.exception))
+                self.assertEqual(local.read_text(encoding="utf-8"), broken)
+        local.write_text("", encoding="utf-8")
+        configure_mod.update_workflow_config(wf_path, {"timeout": 60}, save=True)
+        self.assertEqual(json.loads(local.read_text(encoding="utf-8")), {"config": {"timeout": 60}})
+
     async def test_update_workflow_config_delta_only_and_skip_local_writes_on_no_auto_or_cli_sandbox(self) -> None:
         wf_path = os.path.join(self.tmp, "workflow.json")
         local_path = os.path.join(self.tmp, "workflow.local.json")
