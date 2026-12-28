@@ -280,6 +280,15 @@ class SurfaceTest(unittest.TestCase):
 
 
 class AdapterTest(unittest.TestCase):
+    def test_targets_with_the_same_directory_name_are_separate_tasks(self):
+        args = unittest.mock.Mock(eval_seeds=None, out="out", domain="d",
+                                  target=["repo_a/src", "repo_b/src", "repo_a/src", "lib"])
+        with unittest.mock.patch.object(ev_run, "MantisRepoAdapter") as adapter, \
+                unittest.mock.patch.object(ev_run, "RunSettings"):
+            ev_run._make_adapter(args)
+        targets = adapter.call_args.kwargs["targets"]
+        self.assertEqual(list(targets.values()), [Path("repo_a/src"), Path("repo_b/src"), Path("lib")])
+
     def test_stdout_parses_into_events_and_renders_with_truncation(self):
         events = ad.parse_stdout_to_events(
             "-- wf@1/researcher@1\nthinking...\n[TOOL CALL: read_file] args={'filepath': 'a.py'}\n"
