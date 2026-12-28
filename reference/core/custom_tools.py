@@ -333,7 +333,15 @@ def _build_executable(name: str, cfg: Dict[str, Any]) -> Callable[..., Any]:
         raw = str(
             getattr(result, "stdout", "") or getattr(result, "output", "") or result
         )
-        return wrap_untrusted_content(
+        # Like run_sandbox: a failed or timed-out tool must not read as a clean result.
+        stderr = str(getattr(result, "stderr", "") or "")
+        if stderr and stderr not in raw:
+            raw = f"{raw.rstrip()}\n{stderr}"
+        code = getattr(result, "exit_code", None)
+        status = "" if code is None else f"exit={code}\n"
+        if getattr(result, "timed_out", False):
+            status = f"{name} timed out.\n{status}"
+        return status + wrap_untrusted_content(
             SecretScrubber.scrub(raw), filename=f"{name}_output"
         )
 
