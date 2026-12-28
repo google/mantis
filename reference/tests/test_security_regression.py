@@ -769,6 +769,29 @@ class TestUntrustedContentFramingAndScrubbing(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[ESCAPED_UNTRUSTED_DATA_START]", inner)
         self.assertIn("[ESCAPED_UNTRUSTED_DATA_END]", inner)
 
+    def test_a_private_key_cut_before_its_end_line_is_redacted(self):
+        """A line range or a truncated output can hold BEGIN and no END."""
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        body = ["QUJD" * 16] * 3
+        for text in (
+            "\n".join([begin, *body]),
+            "\r\n".join([begin, *body, ""]),
+            "\n".join([begin, *body, "QUJDQ"]),
+            "\n".join([begin, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,00", "", *body]),
+            "\n".join(f"{n}: {line}" for n, line in enumerate([begin, *body], start=1)),
+            "\\n".join([begin, *body]),
+        ):
+            with self.subTest(text=text[:60]):
+                out = SecretScrubber.scrub("before\n" + text)
+                self.assertNotIn("QUJD", out)
+                self.assertIn("before\n", out)
+                self.assertIn("[REDACTED_PRIVATE_KEY]", out)
+        # What follows the key stays, and a bare BEGIN line is not a key.
+        out = SecretScrubber.scrub("\n".join([begin, *body, "def load(path):", "    return path"]))
+        self.assertEqual(out, "[REDACTED_PRIVATE_KEY]\ndef load(path):\n    return path")
+        for text in (f'if line == "{begin}":\n    return parse(line)\n', f"{begin}\nreturn\nx = 1\n"):
+            self.assertEqual(SecretScrubber.scrub(text), text)
+
     def test_secret_scrubber_remains_linear_on_adversarial_near_misses(self):
         import time
 
@@ -790,6 +813,9 @@ class TestUntrustedContentFramingAndScrubbing(unittest.IsolatedAsyncioTestCase):
         )
         t0 = time.monotonic()
         out = SecretScrubber.scrub(adversarial)
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        SecretScrubber.scrub(begin + "\nQUJD" * 60000 + "\n-")
+        SecretScrubber.scrub(begin + ("\n" + "QUJD" * 16) * 10000)
         elapsed = time.monotonic() - t0
         self.assertEqual(out, adversarial)
         self.assertLess(elapsed, 0.5, f"SecretScrubber took {elapsed:.3f}s on adversarial input")
