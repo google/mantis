@@ -21,6 +21,10 @@
 #![forbid(unsafe_code)]
 
 pub mod framing;
+pub mod gate;
+pub mod gemini;
+pub mod json;
 pub mod ledger;
+pub mod response_sanitizer;
 pub mod specs;
 pub mod witnesses;

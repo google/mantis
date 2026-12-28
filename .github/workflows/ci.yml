@@ -305,3 +305,17 @@ jobs:
           cargo build --release --locked --workspace
           cargo test --locked --workspace
           cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run fuzz differential JSON test
+        shell: bash
+        working-directory: proxy
+        run: |
+          set -euo pipefail
+          unset RUSTUP_TOOLCHAIN
+          if [[ -L fuzz/Cargo.lock || ! -f fuzz/Cargo.lock || ! -r fuzz/Cargo.lock ]]; then
+            echo "ERROR: proxy/fuzz/Cargo.lock is missing, unreadable, or a symlink." >&2
+            exit 1
+          fi
+          cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
+          cargo check --manifest-path fuzz/Cargo.toml --locked --features fuzz --all-targets
+          cargo test --manifest-path fuzz/Cargo.toml --locked --test diff_json

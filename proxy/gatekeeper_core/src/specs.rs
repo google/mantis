@@ -70,6 +70,10 @@
 //!   `spec_has_slot`, `spec_has_unreserved_slot`, `spec_has_lease`,
 //!   `spec_lease_info`), and the
 //!   `requires`/`ensures` contracts on `BudgetLedger`'s `pub fn` methods.
+//! - PR 1b additions (`specs.rs` JSON/Gemini policy predicates, `json.rs`,
+//!   `gemini.rs`, `response_sanitizer.rs`, and `gate.rs`, plus `pub ghost`
+//!   types and `pub fn` contracts): see the `// ---- PR 1b TCB inventory ----`
+//!   block below in this file.
 //!
 //! `witnesses.rs` provides concrete positive/negative non-vacuity examples (not
 //! arbitrary-history proofs); multi-step monotonicity and `req_id` non-reuse
@@ -1097,6 +1101,1984 @@ pub fn sanitize_key_path(raw: &[u8]) -> (res: Vec<u8>)
         assert(out@ =~= INVALID_KEY_PATH_BYTES@);
     }
     out
+}
+
+// ---- PR 1b TCB inventory ----
+//
+// Extends the top-of-file trusted specification TCB inventory for the PR 1b
+// codec slice (kept append-only here so the PR 1a header stays untouched).
+// Together with the `pub fn` `requires`/`ensures` contracts in each module,
+// these are all `pub ghost` types (21) and `pub spec fn`s (230: 197 open,
+// 33 closed) introduced by PR 1b:
+//
+// - `specs.rs` (PR 1b section below; 1 `pub ghost` type, 86 `pub open spec fn`,
+//   plus PR 1b depth/literal `pub const`s):
+//   `SpecJson`; JSON/UTF-8/number/parser predicates (`spec_is_json_ws`,
+//   `spec_skip_ws`, `spec_is_utf8_cont`, `spec_utf8_char_len`,
+//   `spec_valid_utf8_from`, `spec_valid_utf8`, `spec_is_unicode_scalar`,
+//   `spec_encode_utf8`, `spec_hex_val`, `spec_hex4`, `spec_parse_string_step`,
+//   `spec_parse_string_body`, `spec_scan_digits`, `spec_parse_number_end`,
+//   `spec_is_valid_number`, `spec_is_canon_uint`, `spec_parse_u64_lexeme`,
+//   `spec_parse_i64_lexeme`, `spec_format_nat`, `spec_format_u64`,
+//   `spec_format_i64`, `spec_unique_keys`, `spec_obj_lookup`,
+//   `spec_parse_value`, `spec_parse_array_items`, `spec_parse_object_entries`,
+//   `spec_parse`, `spec_json_wf`, `spec_json_tokens`,
+//   `spec_array_items_tokens`, `spec_object_entries_tokens`); Gemini policy,
+//   schema, and estimator predicates (`spec_is_base64_byte`, `spec_is_base64`,
+//   `spec_is_valid_thought_signature`, `spec_is_allowed_inline_mime`,
+//   `spec_is_mime_char`, `spec_sanitize_mime`, `spec_is_pinned_schema_uri`,
+//   `spec_schema_entry_key_ok`, `spec_schema_safe`, `spec_service_tier_bytes`,
+//   `spec_harm_category_bytes`, `spec_harm_threshold_bytes`,
+//   `spec_safety_setting_json`, `spec_safety_settings_json`, `spec_is_str`,
+//   `spec_is_nonempty_str`, `spec_is_object`, `spec_is_number`, `spec_is_bool`,
+//   `spec_inline_data_entry_ok`, `spec_inline_data_ok`,
+//   `spec_fn_call_entry_ok`, `spec_fn_call_ok`, `spec_fn_resp_part_ok`,
+//   `spec_fn_resp_entry_ok`, `spec_fn_resp_ok`, `spec_part_entry_ok`,
+//   `spec_part_ok`, `spec_content_entry_ok`, `spec_content_ok`,
+//   `spec_system_instruction_ok`, `spec_fn_decl_entry_ok`, `spec_fn_decl_ok`,
+//   `spec_tool_ok`, `spec_fn_calling_config_entry_ok`,
+//   `spec_fn_calling_config_ok`, `spec_tool_config_ok`,
+//   `spec_thinking_config_entry_ok`, `spec_thinking_config_ok`,
+//   `spec_gen_cfg_entry_ok`, `spec_generation_config_ok`,
+//   `spec_count_part_images`, `spec_count_parts_images`,
+//   `spec_count_content_images`, `spec_count_contents_images`,
+//   `spec_count_request_images`, `spec_top_entry_ok`,
+//   `spec_allowed_gemini_for_route_policy`, `spec_allowed_gemini_for_route`,
+//   `spec_gemini_max_output_tokens`, `spec_has_route_id`, `allowed_for_route`,
+//   `allowed`, `spec_clamp_thinking_budget`, `spec_est_input_tokens`).
+// - `json.rs` (14 `pub open spec fn`, plus `parse_json`, `emit_json`,
+//   `parse_u64_lexeme`, `parse_i64_lexeme` contracts; on the request side, the
+//   `spec_emit_*`/`spec_escape_*` helpers are proof-internal strengthening
+//   conjuncts because `gate::spec_approved_ok` checks policy directly on
+//   `spec_parse(body)`): `spec_json_view_fuel`,
+//   `spec_json_seq_view`, `spec_json_entries_view`, `spec_json_view`,
+//   `spec_exec_unique_keys_prefix`, `spec_exec_json_wf`, `spec_no_raw_ctrl`,
+//   `spec_hex_digit`, `spec_escape_byte`, `spec_escape_str_from`,
+//   `spec_emit_string`, `spec_emit_json`, `spec_emit_array_items`,
+//   `spec_emit_object_entries`.
+// - `gemini.rs` (19 `pub ghost` types, 42 `pub open spec fn`, proof-internal
+//   for the request-policy guarantee: `gate::spec_approved_ok` keeps the
+//   `exists ast` conjunct for strengthening, while asserting
+//   `allowed_for_route`, `allowed` (implied by `allowed_for_route`), and
+//   `spec_gemini_max_output_tokens` directly on `spec_parse(body)` without
+//   relying on `spec_to_json` or `spec_emit_gemini`): ghost types (`SpecRole`, `SpecInlineMime`,
+//   `SpecInlineData`, `SpecFnCall`, `SpecFnResp`, `SpecPartData`, `SpecPart`,
+//   `SpecContent`, `SpecSchemaKind`, `SpecFnDecl`, `SpecTool`,
+//   `SpecFnCallingMode`, `SpecFnCallingConfig`, `SpecToolConfig`,
+//   `SpecThinkingLevel`, `SpecThinkingConfig`, `SpecRespMime`, `SpecGenConfig`,
+//   `SpecGeminiRequest`); spec fns (`spec_push_opt`, `spec_opt_str`,
+//   `spec_opt_num`, `spec_role_bytes`, `spec_inline_mime_bytes`,
+//   `spec_mode_bytes`, `spec_thinking_level_bytes`, `spec_resp_mime_bytes`,
+//   `spec_inline_data_to_json`, `spec_fn_call_to_json`,
+//   `spec_fn_resp_parts_seq`, `spec_fn_resp_parts_to_json`,
+//   `spec_fn_resp_to_json`, `spec_part_to_json`, `spec_parts_to_json`,
+//   `spec_content_to_json`, `spec_contents_to_json`, `spec_fn_decl_to_json`,
+//   `spec_fn_decls_to_json`, `spec_tool_to_json`, `spec_tools_to_json`,
+//   `spec_str_seq_items`, `spec_str_seq_to_json`,
+//   `spec_fn_calling_to_json`, `spec_tool_config_to_json`,
+//   `spec_thinking_to_json`, `spec_gen_cfg_to_json`, `spec_to_json`,
+//   `spec_emit_gemini`, `spec_ast_inline_wf`, `spec_ast_part_wf`,
+//   `spec_ast_content_wf`, `spec_ast_schema_wf`, `spec_ast_fn_decl_wf`,
+//   `spec_ast_tool_wf`, `spec_ast_tool_config_wf`, `spec_ast_part_images`,
+//   `spec_ast_parts_images`, `spec_ast_contents_images`,
+//   `spec_ast_total_images`, `spec_gemini_prepared_wf`, `spec_gemini_wf`).
+// - `gate.rs` (3 `pub open spec fn`, 11 `pub closed spec fn`, plus
+//   `prepare_request`, `finalize_request`, `gate`, and accessor contracts):
+//   `spec_approved_ok`, `spec_est_input_bound`; `PreparedRequest` closed
+//   (`spec_route_id`, `spec_est_input`, `spec_req_out`, `spec_kept_images`,
+//   `spec_stripped_inline_data`, `wf`); `ApprovedRequest` open (`wf`) and
+//   closed (`spec_route_id`, `spec_protocol`, `spec_op`, `spec_eff_out`,
+//   `spec_body`).
+// - `response_sanitizer.rs` (1 `pub ghost` type, 52 `pub open spec fn`,
+//   22 `pub closed spec fn`, plus static-response `pub const`s, formatter
+//   contracts, and `ResponseSanitizer`'s `pub fn` contracts): `SpecSseEvent`;
+//   free open spec fns (`spec_expected_ct_kind`, `spec_starts_with_http`,
+//   `spec_is_sse_stream_bytes`
+//   [opaque], `spec_is_sse_head_plus_stream`, `spec_retry_after_429`,
+//   `spec_retry_after_503`, `spec_is_static_error_http`,
+//   `spec_is_static_error_emit`, `spec_ends_with_sse_err`,
+//   `spec_chunk_emit_ok`, `spec_hwm_tuple_wf`, `spec_hwm_tuple_ge`,
+//   `spec_hwm_merge`, `spec_usage_from_hwm`, `spec_is_refusal_finish_reason`,
+//   `spec_settle_outcome`, `spec_is_json_safe_ascii`,
+//   `spec_parse_usage_field`, `spec_usage_entry`, `spec_parse_usage_metadata`,
+//   `spec_resp_has_error`, `spec_resp_usage`, `spec_resp_prompt_blocked`,
+//   `spec_resp_finish_reason`, `spec_resp_is_terminal`, `spec_resp_is_refusal`,
+//   `spec_valid_resp_json`, `spec_valid_sse_val`, `spec_is_valid_json_200`,
+//   `spec_find_lf`, `spec_sse_line_matches_field`, `spec_sse_event_line_ok`,
+//   `spec_extract_sse_data_from`, `spec_extract_sse_data`,
+//   `spec_sse_feed_byte`, `spec_sse_feed_bytes`, `spec_sse_event_value`,
+//   `spec_sse_events_values`, `spec_sse_frame_of`, `spec_sse_frames_of`,
+//   `spec_all_valid_sse_vals`, `spec_is_valid_sse_frames`,
+//   `spec_is_valid_sse_frames_plus_err`, `spec_sse_emit_for_vals`,
+//   `spec_fold_resp_hwm`, `spec_any_resp_metered`, `spec_any_resp_terminal`,
+//   `spec_fold_terminal_usage`, `spec_any_resp_refusal`, `spec_sse_chunk_ok`);
+//   `ResponseSanitizer` open (`spec_observed_total`, `spec_outcome`) and closed
+//   (`spec_op`, `spec_retryable_401`,
+//   `spec_is_retry`, `spec_headers_committed`, `spec_http_status`,
+//   `spec_saw_error`, `spec_refusal`, `spec_tool_calls`, `spec_hwm`,
+//   `spec_free`, `spec_pre_200`, `spec_is_await_head`, `spec_is_streaming_sse`,
+//   `spec_is_buffering_json`, `spec_is_done`, `spec_saw_usage`,
+//   `spec_saw_terminal_usage`, `spec_saw_terminal`, `spec_clean_end`,
+//   `spec_buf`, `spec_sse_state`, `wf`).
+// - `witnesses.rs`: adds no `pub ghost` types or `pub spec fn`s (only
+//   positive/negative non-vacuity `pub proof fn` witnesses).
+
+// ---- PR 1b TCB: Fixed ASCII literals for Gemini policy & JSON schema ----
+
+/// Remaining JSON container depth for `tools[].functionDeclarations[].parameters*`
+/// (`MAX_JSON_DEPTH - 5`).
+pub const SCHEMA_TOOL_REM_DEPTH: usize = 59;
+/// Remaining JSON container depth for `generationConfig.response*Schema`
+/// (`MAX_JSON_DEPTH - 2`).
+pub const SCHEMA_RESP_REM_DEPTH: usize = 62;
+/// Remaining JSON container depth for `contents[].parts[]` (`MAX_JSON_DEPTH - 4`).
+pub const PART_CONTENTS_REM_DEPTH: usize = 60;
+/// Remaining JSON container depth for `systemInstruction.parts[]` (`MAX_JSON_DEPTH - 3`).
+pub const PART_SYS_REM_DEPTH: usize = 61;
+
+// "contents"
+#[verifier::opaque]
+pub const K_CONTENTS: [u8; 8] = [b'c', b'o', b'n', b't', b'e', b'n', b't', b's'];
+// "systemInstruction"
+#[verifier::opaque]
+pub const K_SYSTEM_INSTRUCTION: [u8; 17] = [
+    b's', b'y', b's', b't', b'e', b'm', b'I', b'n', b's', b't', b'r', b'u', b'c', b't', b'i', b'o',
+    b'n',
+];
+// "tools"
+#[verifier::opaque]
+pub const K_TOOLS: [u8; 5] = [b't', b'o', b'o', b'l', b's'];
+// "toolConfig"
+#[verifier::opaque]
+pub const K_TOOL_CONFIG: [u8; 10] = [b't', b'o', b'o', b'l', b'C', b'o', b'n', b'f', b'i', b'g'];
+// "generationConfig"
+#[verifier::opaque]
+pub const K_GENERATION_CONFIG: [u8; 16] = [
+    b'g', b'e', b'n', b'e', b'r', b'a', b't', b'i', b'o', b'n', b'C', b'o', b'n', b'f', b'i', b'g',
+];
+// "safetySettings"
+#[verifier::opaque]
+pub const K_SAFETY_SETTINGS: [u8; 14] = [
+    b's', b'a', b'f', b'e', b't', b'y', b'S', b'e', b't', b't', b'i', b'n', b'g', b's',
+];
+// "serviceTier"
+#[verifier::opaque]
+pub const K_SERVICE_TIER: [u8; 11] = [
+    b's', b'e', b'r', b'v', b'i', b'c', b'e', b'T', b'i', b'e', b'r',
+];
+// "role"
+#[verifier::opaque]
+pub const K_ROLE: [u8; 4] = [b'r', b'o', b'l', b'e'];
+// "parts"
+#[verifier::opaque]
+pub const K_PARTS: [u8; 5] = [b'p', b'a', b'r', b't', b's'];
+// "text"
+#[verifier::opaque]
+pub const K_TEXT: [u8; 4] = [b't', b'e', b'x', b't'];
+// "thought"
+#[verifier::opaque]
+pub const K_THOUGHT: [u8; 7] = [b't', b'h', b'o', b'u', b'g', b'h', b't'];
+// "thoughtSignature"
+#[verifier::opaque]
+pub const K_THOUGHT_SIGNATURE: [u8; 16] = [
+    b't', b'h', b'o', b'u', b'g', b'h', b't', b'S', b'i', b'g', b'n', b'a', b't', b'u', b'r', b'e',
+];
+// "functionCall"
+#[verifier::opaque]
+pub const K_FUNCTION_CALL: [u8; 12] = [
+    b'f', b'u', b'n', b'c', b't', b'i', b'o', b'n', b'C', b'a', b'l', b'l',
+];
+// "functionResponse"
+#[verifier::opaque]
+pub const K_FUNCTION_RESPONSE: [u8; 16] = [
+    b'f', b'u', b'n', b'c', b't', b'i', b'o', b'n', b'R', b'e', b's', b'p', b'o', b'n', b's', b'e',
+];
+// "inlineData"
+#[verifier::opaque]
+pub const K_INLINE_DATA: [u8; 10] = [b'i', b'n', b'l', b'i', b'n', b'e', b'D', b'a', b't', b'a'];
+// "id"
+#[verifier::opaque]
+pub const K_ID: [u8; 2] = [b'i', b'd'];
+// "name"
+#[verifier::opaque]
+pub const K_NAME: [u8; 4] = [b'n', b'a', b'm', b'e'];
+// "args"
+#[verifier::opaque]
+pub const K_ARGS: [u8; 4] = [b'a', b'r', b'g', b's'];
+// "response"
+#[verifier::opaque]
+pub const K_RESPONSE: [u8; 8] = [b'r', b'e', b's', b'p', b'o', b'n', b's', b'e'];
+// "mimeType"
+#[verifier::opaque]
+pub const K_MIME_TYPE: [u8; 8] = [b'm', b'i', b'm', b'e', b'T', b'y', b'p', b'e'];
+// "data"
+#[verifier::opaque]
+pub const K_DATA: [u8; 4] = [b'd', b'a', b't', b'a'];
+// "functionDeclarations"
+#[verifier::opaque]
+pub const K_FUNCTION_DECLARATIONS: [u8; 20] = [
+    b'f', b'u', b'n', b'c', b't', b'i', b'o', b'n', b'D', b'e', b'c', b'l', b'a', b'r', b'a', b't',
+    b'i', b'o', b'n', b's',
+];
+// "description"
+#[verifier::opaque]
+pub const K_DESCRIPTION: [u8; 11] = [
+    b'd', b'e', b's', b'c', b'r', b'i', b'p', b't', b'i', b'o', b'n',
+];
+// "parameters"
+#[verifier::opaque]
+pub const K_PARAMETERS: [u8; 10] = [b'p', b'a', b'r', b'a', b'm', b'e', b't', b'e', b'r', b's'];
+// "parametersJsonSchema"
+#[verifier::opaque]
+pub const K_PARAMETERS_JSON_SCHEMA: [u8; 20] = [
+    b'p', b'a', b'r', b'a', b'm', b'e', b't', b'e', b'r', b's', b'J', b's', b'o', b'n', b'S', b'c',
+    b'h', b'e', b'm', b'a',
+];
+// "functionCallingConfig"
+#[verifier::opaque]
+pub const K_FUNCTION_CALLING_CONFIG: [u8; 21] = [
+    b'f', b'u', b'n', b'c', b't', b'i', b'o', b'n', b'C', b'a', b'l', b'l', b'i', b'n', b'g', b'C',
+    b'o', b'n', b'f', b'i', b'g',
+];
+// "mode"
+#[verifier::opaque]
+pub const K_MODE: [u8; 4] = [b'm', b'o', b'd', b'e'];
+// "allowedFunctionNames"
+#[verifier::opaque]
+pub const K_ALLOWED_FUNCTION_NAMES: [u8; 20] = [
+    b'a', b'l', b'l', b'o', b'w', b'e', b'd', b'F', b'u', b'n', b'c', b't', b'i', b'o', b'n', b'N',
+    b'a', b'm', b'e', b's',
+];
+// "temperature"
+#[verifier::opaque]
+pub const K_TEMPERATURE: [u8; 11] = [
+    b't', b'e', b'm', b'p', b'e', b'r', b'a', b't', b'u', b'r', b'e',
+];
+// "topP"
+#[verifier::opaque]
+pub const K_TOP_P: [u8; 4] = [b't', b'o', b'p', b'P'];
+// "topK"
+#[verifier::opaque]
+pub const K_TOP_K: [u8; 4] = [b't', b'o', b'p', b'K'];
+// "presencePenalty"
+#[verifier::opaque]
+pub const K_PRESENCE_PENALTY: [u8; 15] = [
+    b'p', b'r', b'e', b's', b'e', b'n', b'c', b'e', b'P', b'e', b'n', b'a', b'l', b't', b'y',
+];
+// "frequencyPenalty"
+#[verifier::opaque]
+pub const K_FREQUENCY_PENALTY: [u8; 16] = [
+    b'f', b'r', b'e', b'q', b'u', b'e', b'n', b'c', b'y', b'P', b'e', b'n', b'a', b'l', b't', b'y',
+];
+// "candidateCount"
+#[verifier::opaque]
+pub const K_CANDIDATE_COUNT: [u8; 14] = [
+    b'c', b'a', b'n', b'd', b'i', b'd', b'a', b't', b'e', b'C', b'o', b'u', b'n', b't',
+];
+// "maxOutputTokens"
+#[verifier::opaque]
+pub const K_MAX_OUTPUT_TOKENS: [u8; 15] = [
+    b'm', b'a', b'x', b'O', b'u', b't', b'p', b'u', b't', b'T', b'o', b'k', b'e', b'n', b's',
+];
+// "stopSequences"
+#[verifier::opaque]
+pub const K_STOP_SEQUENCES: [u8; 13] = [
+    b's', b't', b'o', b'p', b'S', b'e', b'q', b'u', b'e', b'n', b'c', b'e', b's',
+];
+// "seed"
+#[verifier::opaque]
+pub const K_SEED: [u8; 4] = [b's', b'e', b'e', b'd'];
+// "responseMimeType"
+#[verifier::opaque]
+pub const K_RESPONSE_MIME_TYPE: [u8; 16] = [
+    b'r', b'e', b's', b'p', b'o', b'n', b's', b'e', b'M', b'i', b'm', b'e', b'T', b'y', b'p', b'e',
+];
+// "responseModalities"
+#[verifier::opaque]
+pub const K_RESPONSE_MODALITIES: [u8; 18] = [
+    b'r', b'e', b's', b'p', b'o', b'n', b's', b'e', b'M', b'o', b'd', b'a', b'l', b'i', b't', b'i',
+    b'e', b's',
+];
+// "responseSchema"
+#[verifier::opaque]
+pub const K_RESPONSE_SCHEMA: [u8; 14] = [
+    b'r', b'e', b's', b'p', b'o', b'n', b's', b'e', b'S', b'c', b'h', b'e', b'm', b'a',
+];
+// "responseJsonSchema"
+#[verifier::opaque]
+pub const K_RESPONSE_JSON_SCHEMA: [u8; 18] = [
+    b'r', b'e', b's', b'p', b'o', b'n', b's', b'e', b'J', b's', b'o', b'n', b'S', b'c', b'h', b'e',
+    b'm', b'a',
+];
+// "thinkingConfig"
+#[verifier::opaque]
+pub const K_THINKING_CONFIG: [u8; 14] = [
+    b't', b'h', b'i', b'n', b'k', b'i', b'n', b'g', b'C', b'o', b'n', b'f', b'i', b'g',
+];
+// "includeThoughts"
+#[verifier::opaque]
+pub const K_INCLUDE_THOUGHTS: [u8; 15] = [
+    b'i', b'n', b'c', b'l', b'u', b'd', b'e', b'T', b'h', b'o', b'u', b'g', b'h', b't', b's',
+];
+// "thinkingBudget"
+#[verifier::opaque]
+pub const K_THINKING_BUDGET: [u8; 14] = [
+    b't', b'h', b'i', b'n', b'k', b'i', b'n', b'g', b'B', b'u', b'd', b'g', b'e', b't',
+];
+// "thinkingLevel"
+#[verifier::opaque]
+pub const K_THINKING_LEVEL: [u8; 13] = [
+    b't', b'h', b'i', b'n', b'k', b'i', b'n', b'g', b'L', b'e', b'v', b'e', b'l',
+];
+// "category"
+#[verifier::opaque]
+pub const K_CATEGORY: [u8; 8] = [b'c', b'a', b't', b'e', b'g', b'o', b'r', b'y'];
+// "threshold"
+#[verifier::opaque]
+pub const K_THRESHOLD: [u8; 9] = [b't', b'h', b'r', b'e', b's', b'h', b'o', b'l', b'd'];
+// "$ref"
+#[verifier::opaque]
+pub const K_SCHEMA_REF: [u8; 4] = [b'$', b'r', b'e', b'f'];
+// "$dynamicRef"
+#[verifier::opaque]
+pub const K_SCHEMA_DYNAMIC_REF: [u8; 11] = [
+    b'$', b'd', b'y', b'n', b'a', b'm', b'i', b'c', b'R', b'e', b'f',
+];
+// "$recursiveRef"
+#[verifier::opaque]
+pub const K_SCHEMA_RECURSIVE_REF: [u8; 13] = [
+    b'$', b'r', b'e', b'c', b'u', b'r', b's', b'i', b'v', b'e', b'R', b'e', b'f',
+];
+// "$vocabulary"
+#[verifier::opaque]
+pub const K_SCHEMA_VOCABULARY: [u8; 11] = [
+    b'$', b'v', b'o', b'c', b'a', b'b', b'u', b'l', b'a', b'r', b'y',
+];
+// "$id"
+#[verifier::opaque]
+pub const K_SCHEMA_ID: [u8; 3] = [b'$', b'i', b'd'];
+// "$schema"
+#[verifier::opaque]
+pub const K_SCHEMA_META: [u8; 7] = [b'$', b's', b'c', b'h', b'e', b'm', b'a'];
+// "https://json-schema.org/draft/2020-12/schema"
+#[verifier::opaque]
+pub const SCHEMA_2020_12: [u8; 44] = [
+    b'h', b't', b't', b'p', b's', b':', b'/', b'/', b'j', b's', b'o', b'n', b'-', b's', b'c', b'h',
+    b'e', b'm', b'a', b'.', b'o', b'r', b'g', b'/', b'd', b'r', b'a', b'f', b't', b'/', b'2', b'0',
+    b'2', b'0', b'-', b'1', b'2', b'/', b's', b'c', b'h', b'e', b'm', b'a',
+];
+// "https://json-schema.org/draft/2019-09/schema"
+#[verifier::opaque]
+pub const SCHEMA_2019_09: [u8; 44] = [
+    b'h', b't', b't', b'p', b's', b':', b'/', b'/', b'j', b's', b'o', b'n', b'-', b's', b'c', b'h',
+    b'e', b'm', b'a', b'.', b'o', b'r', b'g', b'/', b'd', b'r', b'a', b'f', b't', b'/', b'2', b'0',
+    b'1', b'9', b'-', b'0', b'9', b'/', b's', b'c', b'h', b'e', b'm', b'a',
+];
+// "http://json-schema.org/draft-07/schema#"
+#[verifier::opaque]
+pub const SCHEMA_DRAFT_07_HTTP: [u8; 39] = [
+    b'h', b't', b't', b'p', b':', b'/', b'/', b'j', b's', b'o', b'n', b'-', b's', b'c', b'h', b'e',
+    b'm', b'a', b'.', b'o', b'r', b'g', b'/', b'd', b'r', b'a', b'f', b't', b'-', b'0', b'7', b'/',
+    b's', b'c', b'h', b'e', b'm', b'a', b'#',
+];
+// "https://json-schema.org/draft-07/schema#"
+#[verifier::opaque]
+pub const SCHEMA_DRAFT_07_HTTPS: [u8; 40] = [
+    b'h', b't', b't', b'p', b's', b':', b'/', b'/', b'j', b's', b'o', b'n', b'-', b's', b'c', b'h',
+    b'e', b'm', b'a', b'.', b'o', b'r', b'g', b'/', b'd', b'r', b'a', b'f', b't', b'-', b'0', b'7',
+    b'/', b's', b'c', b'h', b'e', b'm', b'a', b'#',
+];
+// "http://json-schema.org/draft-04/schema#"
+#[verifier::opaque]
+pub const SCHEMA_DRAFT_04_HTTP: [u8; 39] = [
+    b'h', b't', b't', b'p', b':', b'/', b'/', b'j', b's', b'o', b'n', b'-', b's', b'c', b'h', b'e',
+    b'm', b'a', b'.', b'o', b'r', b'g', b'/', b'd', b'r', b'a', b'f', b't', b'-', b'0', b'4', b'/',
+    b's', b'c', b'h', b'e', b'm', b'a', b'#',
+];
+// "https://json-schema.org/draft-04/schema#"
+#[verifier::opaque]
+pub const SCHEMA_DRAFT_04_HTTPS: [u8; 40] = [
+    b'h', b't', b't', b'p', b's', b':', b'/', b'/', b'j', b's', b'o', b'n', b'-', b's', b'c', b'h',
+    b'e', b'm', b'a', b'.', b'o', b'r', b'g', b'/', b'd', b'r', b'a', b'f', b't', b'-', b'0', b'4',
+    b'/', b's', b'c', b'h', b'e', b'm', b'a', b'#',
+];
+// "user"
+#[verifier::opaque]
+pub const V_USER: [u8; 4] = [b'u', b's', b'e', b'r'];
+// "model"
+#[verifier::opaque]
+pub const V_MODEL: [u8; 5] = [b'm', b'o', b'd', b'e', b'l'];
+// "system"
+#[verifier::opaque]
+pub const V_SYSTEM: [u8; 6] = [b's', b'y', b's', b't', b'e', b'm'];
+// "AUTO"
+#[verifier::opaque]
+pub const V_MODE_AUTO: [u8; 4] = [b'A', b'U', b'T', b'O'];
+// "ANY"
+#[verifier::opaque]
+pub const V_MODE_ANY: [u8; 3] = [b'A', b'N', b'Y'];
+// "NONE"
+#[verifier::opaque]
+pub const V_MODE_NONE: [u8; 4] = [b'N', b'O', b'N', b'E'];
+// "VALIDATED"
+#[verifier::opaque]
+pub const V_MODE_VALIDATED: [u8; 9] = [b'V', b'A', b'L', b'I', b'D', b'A', b'T', b'E', b'D'];
+// "minimal"
+#[verifier::opaque]
+pub const V_MINIMAL: [u8; 7] = [b'm', b'i', b'n', b'i', b'm', b'a', b'l'];
+// "low"
+#[verifier::opaque]
+pub const V_LOW: [u8; 3] = [b'l', b'o', b'w'];
+// "medium"
+#[verifier::opaque]
+pub const V_MEDIUM: [u8; 6] = [b'm', b'e', b'd', b'i', b'u', b'm'];
+// "high"
+#[verifier::opaque]
+pub const V_HIGH: [u8; 4] = [b'h', b'i', b'g', b'h'];
+// "xhigh"
+#[verifier::opaque]
+pub const V_XHIGH: [u8; 5] = [b'x', b'h', b'i', b'g', b'h'];
+// "TEXT"
+#[verifier::opaque]
+pub const V_TEXT: [u8; 4] = [b'T', b'E', b'X', b'T'];
+// "image/png"
+#[verifier::opaque]
+pub const MIME_IMAGE_PNG: [u8; 9] = [b'i', b'm', b'a', b'g', b'e', b'/', b'p', b'n', b'g'];
+// "image/jpeg"
+#[verifier::opaque]
+pub const MIME_IMAGE_JPEG: [u8; 10] = [b'i', b'm', b'a', b'g', b'e', b'/', b'j', b'p', b'e', b'g'];
+// "image/webp"
+#[verifier::opaque]
+pub const MIME_IMAGE_WEBP: [u8; 10] = [b'i', b'm', b'a', b'g', b'e', b'/', b'w', b'e', b'b', b'p'];
+// "text/plain"
+#[verifier::opaque]
+pub const MIME_TEXT_PLAIN: [u8; 10] = [b't', b'e', b'x', b't', b'/', b'p', b'l', b'a', b'i', b'n'];
+// "application/json"
+#[verifier::opaque]
+pub const MIME_APP_JSON: [u8; 16] = [
+    b'a', b'p', b'p', b'l', b'i', b'c', b'a', b't', b'i', b'o', b'n', b'/', b'j', b's', b'o', b'n',
+];
+// "unsupported"
+#[verifier::opaque]
+pub const V_UNSUPPORTED: [u8; 11] = [
+    b'u', b'n', b's', b'u', b'p', b'p', b'o', b'r', b't', b'e', b'd',
+];
+// "skip_thought_signature_validator"
+#[verifier::opaque]
+pub const V_SKIP_THOUGHT_SIG: [u8; 32] = [
+    b's', b'k', b'i', b'p', b'_', b't', b'h', b'o', b'u', b'g', b'h', b't', b'_', b's', b'i', b'g',
+    b'n', b'a', b't', b'u', b'r', b'e', b'_', b'v', b'a', b'l', b'i', b'd', b'a', b't', b'o', b'r',
+];
+// "flex"
+#[verifier::opaque]
+pub const V_TIER_FLEX: [u8; 4] = [b'f', b'l', b'e', b'x'];
+// "priority"
+#[verifier::opaque]
+pub const V_TIER_PRIORITY: [u8; 8] = [b'p', b'r', b'i', b'o', b'r', b'i', b't', b'y'];
+// "standard"
+#[verifier::opaque]
+pub const V_TIER_STANDARD: [u8; 8] = [b's', b't', b'a', b'n', b'd', b'a', b'r', b'd'];
+// "HARM_CATEGORY_DANGEROUS_CONTENT"
+#[verifier::opaque]
+pub const V_HARM_DANGEROUS: [u8; 31] = [
+    b'H', b'A', b'R', b'M', b'_', b'C', b'A', b'T', b'E', b'G', b'O', b'R', b'Y', b'_', b'D', b'A',
+    b'N', b'G', b'E', b'R', b'O', b'U', b'S', b'_', b'C', b'O', b'N', b'T', b'E', b'N', b'T',
+];
+// "HARM_CATEGORY_HATE_SPEECH"
+#[verifier::opaque]
+pub const V_HARM_HATE: [u8; 25] = [
+    b'H', b'A', b'R', b'M', b'_', b'C', b'A', b'T', b'E', b'G', b'O', b'R', b'Y', b'_', b'H', b'A',
+    b'T', b'E', b'_', b'S', b'P', b'E', b'E', b'C', b'H',
+];
+// "HARM_CATEGORY_HARASSMENT"
+#[verifier::opaque]
+pub const V_HARM_HARASSMENT: [u8; 24] = [
+    b'H', b'A', b'R', b'M', b'_', b'C', b'A', b'T', b'E', b'G', b'O', b'R', b'Y', b'_', b'H', b'A',
+    b'R', b'A', b'S', b'S', b'M', b'E', b'N', b'T',
+];
+// "HARM_CATEGORY_SEXUALLY_EXPLICIT"
+#[verifier::opaque]
+pub const V_HARM_SEXUALLY_EXPLICIT: [u8; 31] = [
+    b'H', b'A', b'R', b'M', b'_', b'C', b'A', b'T', b'E', b'G', b'O', b'R', b'Y', b'_', b'S', b'E',
+    b'X', b'U', b'A', b'L', b'L', b'Y', b'_', b'E', b'X', b'P', b'L', b'I', b'C', b'I', b'T',
+];
+// "HARM_CATEGORY_CIVIC_INTEGRITY"
+#[verifier::opaque]
+pub const V_HARM_CIVIC: [u8; 29] = [
+    b'H', b'A', b'R', b'M', b'_', b'C', b'A', b'T', b'E', b'G', b'O', b'R', b'Y', b'_', b'C', b'I',
+    b'V', b'I', b'C', b'_', b'I', b'N', b'T', b'E', b'G', b'R', b'I', b'T', b'Y',
+];
+// "BLOCK_NONE"
+#[verifier::opaque]
+pub const V_THRESH_BLOCK_NONE: [u8; 10] = [
+    b'B', b'L', b'O', b'C', b'K', b'_', b'N', b'O', b'N', b'E',
+];
+// "BLOCK_ONLY_HIGH"
+#[verifier::opaque]
+pub const V_THRESH_BLOCK_ONLY_HIGH: [u8; 15] = [
+    b'B', b'L', b'O', b'C', b'K', b'_', b'O', b'N', b'L', b'Y', b'_', b'H', b'I', b'G', b'H',
+];
+// "BLOCK_MEDIUM_AND_ABOVE"
+#[verifier::opaque]
+pub const V_THRESH_BLOCK_MEDIUM: [u8; 22] = [
+    b'B', b'L', b'O', b'C', b'K', b'_', b'M', b'E', b'D', b'I', b'U', b'M', b'_', b'A', b'N', b'D',
+    b'_', b'A', b'B', b'O', b'V', b'E',
+];
+// "BLOCK_LOW_AND_ABOVE"
+#[verifier::opaque]
+pub const V_THRESH_BLOCK_LOW: [u8; 19] = [
+    b'B', b'L', b'O', b'C', b'K', b'_', b'L', b'O', b'W', b'_', b'A', b'N', b'D', b'_', b'A', b'B',
+    b'O', b'V', b'E',
+];
+// "OFF"
+#[verifier::opaque]
+pub const V_THRESH_OFF: [u8; 3] = [b'O', b'F', b'F'];
+
+// ---- PR 1b TCB: Ghost JSON model, UTF-8, and strict RFC 8259 `spec_parse` ----
+
+/// Pure ghost representation of a parsed JSON value.
+/// Kept free of `impl` blocks so ghost erasure leaves no dangling `impl`.
+pub ghost enum SpecJson {
+    Null,
+    Bool(bool),
+    Number(Seq<u8>),
+    Str(Seq<u8>),
+    Array(Seq<SpecJson>),
+    Object(Seq<(Seq<u8>, SpecJson)>),
+}
+
+pub open spec fn spec_is_json_ws(b: u8) -> bool {
+    b == 0x20 || b == 0x09 || b == 0x0a || b == 0x0d
+}
+
+pub open spec fn spec_skip_ws(s: Seq<u8>, pos: int) -> int
+    decreases s.len() - pos,
+{
+    if 0 <= pos && pos < s.len() && spec_is_json_ws(s[pos]) {
+        spec_skip_ws(s, pos + 1)
+    } else {
+        pos
+    }
+}
+
+pub open spec fn spec_is_utf8_cont(b: u8) -> bool {
+    0x80 <= b && b <= 0xbf
+}
+
+/// Exact RFC 3629 UTF-8 scalar byte length (1..=4) at `s[pos]`, or 0 if invalid.
+/// Rejects overlong encodings, UTF-16 surrogates (U+D800..U+DFFF), and > U+10FFFF.
+pub open spec fn spec_utf8_char_len(s: Seq<u8>, pos: int) -> int {
+    if pos < 0 || pos >= s.len() {
+        0
+    } else {
+        let b0 = s[pos];
+        if b0 <= 0x7f {
+            1
+        } else if 0xc2 <= b0 && b0 <= 0xdf {
+            if pos + 1 < s.len() && spec_is_utf8_cont(s[pos + 1]) { 2 } else { 0 }
+        } else if b0 == 0xe0 {
+            if pos + 2 < s.len()
+                && 0xa0 <= s[pos + 1] && s[pos + 1] <= 0xbf
+                && spec_is_utf8_cont(s[pos + 2])
+            { 3 } else { 0 }
+        } else if (0xe1 <= b0 && b0 <= 0xec) || (0xee <= b0 && b0 <= 0xef) {
+            if pos + 2 < s.len()
+                && spec_is_utf8_cont(s[pos + 1])
+                && spec_is_utf8_cont(s[pos + 2])
+            { 3 } else { 0 }
+        } else if b0 == 0xed {
+            if pos + 2 < s.len()
+                && 0x80 <= s[pos + 1] && s[pos + 1] <= 0x9f
+                && spec_is_utf8_cont(s[pos + 2])
+            { 3 } else { 0 }
+        } else if b0 == 0xf0 {
+            if pos + 3 < s.len()
+                && 0x90 <= s[pos + 1] && s[pos + 1] <= 0xbf
+                && spec_is_utf8_cont(s[pos + 2])
+                && spec_is_utf8_cont(s[pos + 3])
+            { 4 } else { 0 }
+        } else if 0xf1 <= b0 && b0 <= 0xf3 {
+            if pos + 3 < s.len()
+                && spec_is_utf8_cont(s[pos + 1])
+                && spec_is_utf8_cont(s[pos + 2])
+                && spec_is_utf8_cont(s[pos + 3])
+            { 4 } else { 0 }
+        } else if b0 == 0xf4 {
+            if pos + 3 < s.len()
+                && 0x80 <= s[pos + 1] && s[pos + 1] <= 0x8f
+                && spec_is_utf8_cont(s[pos + 2])
+                && spec_is_utf8_cont(s[pos + 3])
+            { 4 } else { 0 }
+        } else {
+            0
+        }
+    }
+}
+
+pub open spec fn spec_valid_utf8_from(s: Seq<u8>, pos: int) -> bool
+    decreases s.len() - pos,
+{
+    if pos == s.len() {
+        true
+    } else if pos < 0 || pos > s.len() {
+        false
+    } else {
+        let n = spec_utf8_char_len(s, pos);
+        n >= 1 && spec_valid_utf8_from(s, pos + n)
+    }
+}
+
+pub open spec fn spec_valid_utf8(s: Seq<u8>) -> bool {
+    spec_valid_utf8_from(s, 0)
+}
+
+pub open spec fn spec_is_unicode_scalar(cp: u32) -> bool {
+    cp <= 0x10ffff && !(0xd800 <= cp && cp <= 0xdfff)
+}
+
+pub open spec fn spec_encode_utf8(cp: u32) -> Seq<u8> {
+    if cp <= 0x7f {
+        seq![cp as u8]
+    } else if cp <= 0x7ff {
+        seq![(0xc0 + cp / 64) as u8, (0x80 + cp % 64) as u8]
+    } else if cp <= 0xffff {
+        seq![
+            (0xe0 + cp / 4096) as u8,
+            (0x80 + (cp / 64) % 64) as u8,
+            (0x80 + cp % 64) as u8,
+        ]
+    } else {
+        seq![
+            (0xf0 + cp / 262144) as u8,
+            (0x80 + (cp / 4096) % 64) as u8,
+            (0x80 + (cp / 64) % 64) as u8,
+            (0x80 + cp % 64) as u8,
+        ]
+    }
+}
+
+pub open spec fn spec_hex_val(b: u8) -> Option<u32> {
+    if b'0' <= b && b <= b'9' {
+        Some((b - b'0') as u32)
+    } else if b'a' <= b && b <= b'f' {
+        Some((b - b'a' + 10) as u32)
+    } else if b'A' <= b && b <= b'F' {
+        Some((b - b'A' + 10) as u32)
+    } else {
+        None
+    }
+}
+
+pub open spec fn spec_hex4(s: Seq<u8>, pos: int) -> Option<u32> {
+    if pos < 0 || pos + 4 > s.len() {
+        None
+    } else {
+        match (
+            spec_hex_val(s[pos]),
+            spec_hex_val(s[pos + 1]),
+            spec_hex_val(s[pos + 2]),
+            spec_hex_val(s[pos + 3]),
+        ) {
+            (Some(d0), Some(d1), Some(d2), Some(d3)) =>
+                Some((d0 * 4096 + d1 * 256 + d2 * 16 + d3) as u32),
+            _ => None,
+        }
+    }
+}
+
+/// Parses one non-closing JSON string character or escape sequence at `s[pos]`.
+pub open spec fn spec_parse_string_step(s: Seq<u8>, pos: int) -> Option<(Seq<u8>, int)> {
+    if pos < 0 || pos >= s.len() {
+        None
+    } else {
+        let b = s[pos];
+        if b < 0x20 || b == b'"' {
+            None
+        } else if b == b'\\' {
+            if pos + 1 >= s.len() {
+                None
+            } else {
+                let e = s[pos + 1];
+                if e == b'"' {
+                    Some((seq![b'"'], pos + 2))
+                } else if e == b'\\' {
+                    Some((seq![b'\\'], pos + 2))
+                } else if e == b'/' {
+                    Some((seq![b'/'], pos + 2))
+                } else if e == b'b' {
+                    Some((seq![0x08u8], pos + 2))
+                } else if e == b'f' {
+                    Some((seq![0x0cu8], pos + 2))
+                } else if e == b'n' {
+                    Some((seq![0x0au8], pos + 2))
+                } else if e == b'r' {
+                    Some((seq![0x0du8], pos + 2))
+                } else if e == b't' {
+                    Some((seq![0x09u8], pos + 2))
+                } else if e == b'u' {
+                    match spec_hex4(s, pos + 2) {
+                        None => None,
+                        Some(u1) => {
+                            if 0xd800 <= u1 && u1 <= 0xdbff {
+                                if pos + 8 <= s.len()
+                                    && s[pos + 6] == b'\\'
+                                    && s[pos + 7] == b'u'
+                                {
+                                    match spec_hex4(s, pos + 8) {
+                                        Some(u2) => {
+                                            if 0xdc00 <= u2 && u2 <= 0xdfff {
+                                                let cp = (0x10000
+                                                    + (u1 - 0xd800) * 1024
+                                                    + (u2 - 0xdc00)) as u32;
+                                                Some((spec_encode_utf8(cp), pos + 12))
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                        None => None,
+                                    }
+                                } else {
+                                    None
+                                }
+                            } else if 0xdc00 <= u1 && u1 <= 0xdfff {
+                                None
+                            } else {
+                                Some((spec_encode_utf8(u1), pos + 6))
+                            }
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
+        } else {
+            let n = spec_utf8_char_len(s, pos);
+            if n >= 1 {
+                Some((s.subrange(pos, pos + n), pos + n))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Parses a JSON string body after the opening `"` through its closing `"`.
+pub open spec fn spec_parse_string_body(s: Seq<u8>, pos: int) -> Option<(Seq<u8>, int)>
+    decreases s.len() - pos,
+{
+    if pos < 0 || pos >= s.len() {
+        None
+    } else if s[pos] == b'"' {
+        Some((Seq::empty(), pos + 1))
+    } else {
+        match spec_parse_string_step(s, pos) {
+            Some((chunk, next)) => {
+                if next > pos && next <= s.len() {
+                    match spec_parse_string_body(s, next) {
+                        Some((rest, end)) => Some((chunk + rest, end)),
+                        None => None,
+                    }
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    }
+}
+
+pub open spec fn spec_scan_digits(s: Seq<u8>, pos: int) -> int
+    decreases s.len() - pos,
+{
+    if 0 <= pos && pos < s.len() && spec_is_ascii_digit(s[pos]) {
+        spec_scan_digits(s, pos + 1)
+    } else {
+        pos
+    }
+}
+
+/// Parses an RFC 8259 section 6 number starting at `s[pos]`, returning its end index.
+pub open spec fn spec_parse_number_end(s: Seq<u8>, pos: int) -> Option<int> {
+    if pos < 0 || pos >= s.len() {
+        None
+    } else {
+        let p0 = if s[pos] == b'-' { pos + 1 } else { pos };
+        if p0 >= s.len() {
+            None
+        } else {
+            let p1_opt = if s[p0] == b'0' {
+                Some(p0 + 1)
+            } else if b'1' <= s[p0] && s[p0] <= b'9' {
+                Some(spec_scan_digits(s, p0 + 1))
+            } else {
+                None
+            };
+            match p1_opt {
+                None => None,
+                Some(p1) => {
+                    let p2_opt = if p1 < s.len() && s[p1] == b'.' {
+                        let q = spec_scan_digits(s, p1 + 1);
+                        if q <= p1 + 1 { None } else { Some(q) }
+                    } else {
+                        Some(p1)
+                    };
+                    match p2_opt {
+                        None => None,
+                        Some(p2) => {
+                            if p2 < s.len() && (s[p2] == b'e' || s[p2] == b'E') {
+                                let r = if p2 + 1 < s.len()
+                                    && (s[p2 + 1] == b'+' || s[p2 + 1] == b'-')
+                                {
+                                    p2 + 2
+                                } else {
+                                    p2 + 1
+                                };
+                                let q = spec_scan_digits(s, r);
+                                if q <= r { None } else { Some(q) }
+                            } else {
+                                Some(p2)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub open spec fn spec_is_valid_number(lex: Seq<u8>) -> bool {
+    lex.len() >= 1 && spec_parse_number_end(lex, 0) == Some(lex.len() as int)
+}
+
+pub open spec fn spec_is_canon_uint(s: Seq<u8>) -> bool {
+    s.len() >= 1
+        && (s.len() == 1 || s[0] != b'0')
+        && forall|i: int| 0 <= i < s.len() ==> spec_is_ascii_digit(s[i])
+}
+
+pub open spec fn spec_parse_u64_lexeme(lex: Seq<u8>) -> Option<u64> {
+    if spec_is_canon_uint(lex) && spec_decimal_value(lex) <= u64::MAX as nat {
+        Some(spec_decimal_value(lex) as u64)
+    } else {
+        None
+    }
+}
+
+pub open spec fn spec_parse_i64_lexeme(lex: Seq<u8>) -> Option<i64> {
+    if lex.len() >= 1 && lex[0] == b'-' {
+        let rest = lex.subrange(1, lex.len() as int);
+        if spec_is_canon_uint(rest) && spec_decimal_value(rest) <= 9_223_372_036_854_775_808nat {
+            Some((-(spec_decimal_value(rest) as int)) as i64)
+        } else {
+            None
+        }
+    } else if spec_is_canon_uint(lex) && spec_decimal_value(lex) <= 9_223_372_036_854_775_807nat {
+        Some(spec_decimal_value(lex) as i64)
+    } else {
+        None
+    }
+}
+
+pub open spec fn spec_format_nat(n: nat) -> Seq<u8>
+    decreases n,
+{
+    if n < 10 {
+        seq![(b'0' + n) as u8]
+    } else {
+        spec_format_nat(n / 10).push((b'0' + (n % 10)) as u8)
+    }
+}
+
+pub open spec fn spec_format_u64(v: u64) -> Seq<u8> {
+    spec_format_nat(v as nat)
+}
+
+pub open spec fn spec_format_i64(v: i64) -> Seq<u8> {
+    if v < 0 {
+        seq![b'-'] + spec_format_nat((-(v as int)) as nat)
+    } else {
+        spec_format_nat(v as nat)
+    }
+}
+
+pub open spec fn spec_unique_keys(entries: Seq<(Seq<u8>, SpecJson)>) -> bool {
+    forall|i: int, j: int|
+        0 <= i < j < entries.len() ==> (#[trigger] entries[i]).0 != (#[trigger] entries[j]).0
+}
+
+pub open spec fn spec_obj_lookup(
+    entries: Seq<(Seq<u8>, SpecJson)>,
+    key: Seq<u8>,
+) -> Option<SpecJson>
+    decreases entries.len(),
+{
+    if entries.len() == 0 {
+        None
+    } else if entries[entries.len() - 1].0 == key {
+        Some(entries[entries.len() - 1].1)
+    } else {
+        spec_obj_lookup(entries.subrange(0, entries.len() - 1), key)
+    }
+}
+
+pub open spec fn spec_parse_value(
+    s: Seq<u8>,
+    pos: int,
+    depth: nat,
+    tokens: nat,
+) -> Option<(SpecJson, int, nat)>
+    decreases s.len() - pos, 0nat,
+{
+    let p = spec_skip_ws(s, pos);
+    if pos < 0 || p < pos || p >= s.len() {
+        None
+    } else if s[p] == b'n' {
+        if p + 4 <= s.len() && s[p + 1] == b'u' && s[p + 2] == b'l' && s[p + 3] == b'l' {
+            Some((SpecJson::Null, p + 4, tokens))
+        } else {
+            None
+        }
+    } else if s[p] == b't' {
+        if p + 4 <= s.len() && s[p + 1] == b'r' && s[p + 2] == b'u' && s[p + 3] == b'e' {
+            Some((SpecJson::Bool(true), p + 4, tokens))
+        } else {
+            None
+        }
+    } else if s[p] == b'f' {
+        if p + 5 <= s.len()
+            && s[p + 1] == b'a'
+            && s[p + 2] == b'l'
+            && s[p + 3] == b's'
+            && s[p + 4] == b'e'
+        {
+            Some((SpecJson::Bool(false), p + 5, tokens))
+        } else {
+            None
+        }
+    } else if s[p] == b'"' {
+        match spec_parse_string_body(s, p + 1) {
+            Some((bytes, end)) => Some((SpecJson::Str(bytes), end, tokens)),
+            None => None,
+        }
+    } else if s[p] == b'[' {
+        if depth >= MAX_JSON_DEPTH || tokens >= MAX_JSON_TOKENS {
+            None
+        } else {
+            let t1 = tokens + 1;
+            let p1 = spec_skip_ws(s, p + 1);
+            if p1 < p + 1 || p1 >= s.len() {
+                None
+            } else if s[p1] == b']' {
+                if t1 >= MAX_JSON_TOKENS {
+                    None
+                } else {
+                    Some((SpecJson::Array(Seq::empty()), p1 + 1, t1 + 1))
+                }
+            } else {
+                match spec_parse_array_items(s, p1, depth + 1, t1) {
+                    Some((elems, end, t_end)) => Some((SpecJson::Array(elems), end, t_end)),
+                    None => None,
+                }
+            }
+        }
+    } else if s[p] == b'{' {
+        if depth >= MAX_JSON_DEPTH || tokens >= MAX_JSON_TOKENS {
+            None
+        } else {
+            let t1 = tokens + 1;
+            let p1 = spec_skip_ws(s, p + 1);
+            if p1 < p + 1 || p1 >= s.len() {
+                None
+            } else if s[p1] == b'}' {
+                if t1 >= MAX_JSON_TOKENS {
+                    None
+                } else {
+                    Some((SpecJson::Object(Seq::empty()), p1 + 1, t1 + 1))
+                }
+            } else {
+                match spec_parse_object_entries(s, p1, depth + 1, t1) {
+                    Some((entries, end, t_end)) => {
+                        if entries.len() <= MAX_OBJECT_KEYS && spec_unique_keys(entries) {
+                            Some((SpecJson::Object(entries), end, t_end))
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                }
+            }
+        }
+    } else {
+        match spec_parse_number_end(s, p) {
+            Some(end) => {
+                if end > p && end <= s.len() {
+                    Some((SpecJson::Number(s.subrange(p, end)), end, tokens))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    }
+}
+
+pub open spec fn spec_parse_array_items(
+    s: Seq<u8>,
+    pos: int,
+    depth: nat,
+    tokens: nat,
+) -> Option<(Seq<SpecJson>, int, nat)>
+    decreases s.len() - pos, 1nat,
+{
+    if pos < 0 || pos >= s.len() {
+        None
+    } else {
+        match spec_parse_value(s, pos, depth, tokens) {
+            Some((elem, p1, t1)) => {
+                if p1 <= pos || p1 > s.len() {
+                    None
+                } else {
+                    let p2 = spec_skip_ws(s, p1);
+                    if p2 < p1 || p2 >= s.len() || t1 >= MAX_JSON_TOKENS {
+                        None
+                    } else if s[p2] == b']' {
+                        Some((seq![elem], p2 + 1, t1 + 1))
+                    } else if s[p2] == b',' {
+                        if p2 + 1 >= s.len() {
+                            None
+                        } else {
+                            match spec_parse_array_items(s, p2 + 1, depth, t1 + 1) {
+                                Some((rest, end, t_end)) => Some((seq![elem] + rest, end, t_end)),
+                                None => None,
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                }
+            }
+            None => None,
+        }
+    }
+}
+
+pub open spec fn spec_parse_object_entries(
+    s: Seq<u8>,
+    pos: int,
+    depth: nat,
+    tokens: nat,
+) -> Option<(Seq<(Seq<u8>, SpecJson)>, int, nat)>
+    decreases s.len() - pos, 1nat,
+{
+    let pk = spec_skip_ws(s, pos);
+    if pos < 0 || pk < pos || pk >= s.len() || s[pk] != b'"' {
+        None
+    } else {
+        match spec_parse_string_body(s, pk + 1) {
+            Some((key, p1)) => {
+                if p1 <= pk + 1 || p1 > s.len() || key.len() > MAX_KEY_BYTES {
+                    None
+                } else {
+                    let pc = spec_skip_ws(s, p1);
+                    if pc < p1 || pc >= s.len() || s[pc] != b':' || tokens >= MAX_JSON_TOKENS {
+                        None
+                    } else if pc + 1 >= s.len() {
+                        None
+                    } else {
+                        match spec_parse_value(s, pc + 1, depth, tokens + 1) {
+                            Some((val, p2, t2)) => {
+                                if p2 <= pc + 1 || p2 > s.len() {
+                                    None
+                                } else {
+                                    let p3 = spec_skip_ws(s, p2);
+                                    if p3 < p2 || p3 >= s.len() || t2 >= MAX_JSON_TOKENS {
+                                        None
+                                    } else if s[p3] == b'}' {
+                                        Some((seq![(key, val)], p3 + 1, t2 + 1))
+                                    } else if s[p3] == b',' {
+                                        if p3 + 1 >= s.len() {
+                                            None
+                                        } else {
+                                            match spec_parse_object_entries(
+                                                s, p3 + 1, depth, t2 + 1,
+                                            ) {
+                                                Some((rest, end, t_end)) =>
+                                                    Some((seq![(key, val)] + rest, end, t_end)),
+                                                None => None,
+                                            }
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                }
+                            }
+                            None => None,
+                        }
+                    }
+                }
+            }
+            None => None,
+        }
+    }
+}
+
+/// Strict, bounded RFC 8259 JSON parser specification (no trailing bytes,
+/// unique keys after unescaping, valid UTF-8, no lone surrogates/raw controls).
+pub open spec fn spec_parse(s: Seq<u8>) -> Option<SpecJson> {
+    match spec_parse_value(s, 0, 0, 0) {
+        Some((v, end, _tokens)) => {
+            if spec_skip_ws(s, end) == s.len() {
+                Some(v)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
+pub open spec fn spec_json_wf(v: SpecJson, rem_depth: nat) -> bool
+    decreases rem_depth,
+{
+    match v {
+        SpecJson::Null => true,
+        SpecJson::Bool(_) => true,
+        SpecJson::Number(lex) => spec_is_valid_number(lex),
+        SpecJson::Str(s) => spec_valid_utf8(s),
+        SpecJson::Array(elems) => rem_depth >= 1 && forall|i: int|
+            0 <= i < elems.len() ==> spec_json_wf(#[trigger] elems[i], (rem_depth - 1) as nat),
+        SpecJson::Object(entries) => rem_depth >= 1
+            && entries.len() <= MAX_OBJECT_KEYS
+            && spec_unique_keys(entries)
+            && forall|i: int|
+                0 <= i < entries.len() ==> (#[trigger] entries[i]).0.len() <= MAX_KEY_BYTES
+                    && spec_valid_utf8(entries[i].0)
+                    && spec_json_wf(entries[i].1, (rem_depth - 1) as nat),
+    }
+}
+
+pub open spec fn spec_json_tokens(v: SpecJson, rem_depth: nat) -> nat
+    decreases rem_depth, 0nat, 0int,
+{
+    match v {
+        SpecJson::Array(elems) => {
+            if rem_depth == 0 {
+                0
+            } else if elems.len() == 0 {
+                2
+            } else {
+                1 + spec_array_items_tokens(elems, 0, (rem_depth - 1) as nat)
+            }
+        }
+        SpecJson::Object(entries) => {
+            if rem_depth == 0 {
+                0
+            } else if entries.len() == 0 {
+                2
+            } else {
+                1 + spec_object_entries_tokens(entries, 0, (rem_depth - 1) as nat)
+            }
+        }
+        _ => 0,
+    }
+}
+
+pub open spec fn spec_array_items_tokens(
+    elems: Seq<SpecJson>,
+    i: int,
+    rem_depth: nat,
+) -> nat
+    decreases rem_depth, 1nat, elems.len() - i,
+{
+    if 0 <= i && i < elems.len() {
+        spec_json_tokens(elems[i], rem_depth)
+            + 1
+            + if i + 1 < elems.len() {
+                spec_array_items_tokens(elems, i + 1, rem_depth)
+            } else {
+                0
+            }
+    } else {
+        0
+    }
+}
+
+pub open spec fn spec_object_entries_tokens(
+    entries: Seq<(Seq<u8>, SpecJson)>,
+    i: int,
+    rem_depth: nat,
+) -> nat
+    decreases rem_depth, 1nat, entries.len() - i,
+{
+    if 0 <= i && i < entries.len() {
+        1
+            + spec_json_tokens(entries[i].1, rem_depth)
+            + 1
+            + if i + 1 < entries.len() {
+                spec_object_entries_tokens(entries, i + 1, rem_depth)
+            } else {
+                0
+            }
+    } else {
+        0
+    }
+}
+
+// ---- PR 1b TCB: Gemini request policy (`allowed` and `allowed_for_route`) ----
+
+pub open spec fn spec_is_base64_byte(b: u8) -> bool {
+    spec_is_ascii_alnum(b) || b == b'+' || b == b'/' || b == b'='
+}
+
+pub open spec fn spec_is_base64(s: Seq<u8>) -> bool {
+    forall|i: int| 0 <= i < s.len() ==> spec_is_base64_byte(s[i])
+}
+
+pub open spec fn spec_is_valid_thought_signature(s: Seq<u8>) -> bool {
+    s.len() <= MAX_THOUGHT_SIGNATURE_BYTES
+        && (s == V_SKIP_THOUGHT_SIG@ || spec_is_base64(s))
+}
+
+pub open spec fn spec_is_allowed_inline_mime(s: Seq<u8>) -> bool {
+    s == MIME_IMAGE_PNG@ || s == MIME_IMAGE_JPEG@ || s == MIME_IMAGE_WEBP@
+}
+
+pub open spec fn spec_is_mime_char(b: u8) -> bool {
+    (b'a' <= b && b <= b'z')
+        || spec_is_ascii_digit(b)
+        || b == b'.' || b == b'+' || b == b'/' || b == b'-'
+}
+
+pub open spec fn spec_sanitize_mime(raw: Seq<u8>) -> Seq<u8> {
+    if 1 <= raw.len()
+        && raw.len() <= 64
+        && (forall|i: int| 0 <= i < raw.len() ==> spec_is_mime_char(raw[i]))
+    {
+        raw
+    } else {
+        V_UNSUPPORTED@
+    }
+}
+
+pub open spec fn spec_is_pinned_schema_uri(s: Seq<u8>) -> bool {
+    s == SCHEMA_2020_12@
+        || s == SCHEMA_2019_09@
+        || s == SCHEMA_DRAFT_07_HTTP@
+        || s == SCHEMA_DRAFT_07_HTTPS@
+        || s == SCHEMA_DRAFT_04_HTTP@
+        || s == SCHEMA_DRAFT_04_HTTPS@
+}
+
+pub open spec fn spec_schema_entry_key_ok(k: Seq<u8>, v: SpecJson) -> bool {
+    if k == K_SCHEMA_REF@ {
+        match v {
+            SpecJson::Str(s) => s.len() >= 2 && s[0] == b'#' && s[1] == b'/',
+            _ => false,
+        }
+    } else if k == K_SCHEMA_DYNAMIC_REF@
+        || k == K_SCHEMA_RECURSIVE_REF@
+        || k == K_SCHEMA_VOCABULARY@
+    {
+        false
+    } else if k == K_SCHEMA_ID@ {
+        match v {
+            SpecJson::Str(s) => s.len() >= 1 && s[0] == b'#',
+            _ => false,
+        }
+    } else if k == K_SCHEMA_META@ {
+        match v {
+            SpecJson::Str(s) => spec_is_pinned_schema_uri(s),
+            _ => false,
+        }
+    } else {
+        true
+    }
+}
+
+/// Fail-closed recursive JSON Schema check across every nested object and array.
+pub open spec fn spec_schema_safe(v: SpecJson, rem_depth: nat) -> bool
+    decreases rem_depth,
+{
+    match v {
+        SpecJson::Array(elems) => rem_depth >= 1 && forall|i: int|
+            0 <= i < elems.len() ==> spec_schema_safe(#[trigger] elems[i], (rem_depth - 1) as nat),
+        SpecJson::Object(entries) => rem_depth >= 1 && forall|i: int|
+            0 <= i < entries.len() ==> spec_schema_entry_key_ok(
+                (#[trigger] entries[i]).0,
+                entries[i].1,
+            ) && spec_schema_safe(entries[i].1, (rem_depth - 1) as nat),
+        _ => true,
+    }
+}
+
+pub open spec fn spec_service_tier_bytes(t: ServiceTier) -> Seq<u8> {
+    match t {
+        ServiceTier::Flex => V_TIER_FLEX@,
+        ServiceTier::Priority => V_TIER_PRIORITY@,
+        ServiceTier::Standard => V_TIER_STANDARD@,
+    }
+}
+
+pub open spec fn spec_harm_category_bytes(c: HarmCategory) -> Seq<u8> {
+    match c {
+        HarmCategory::DangerousContent => V_HARM_DANGEROUS@,
+        HarmCategory::HateSpeech => V_HARM_HATE@,
+        HarmCategory::Harassment => V_HARM_HARASSMENT@,
+        HarmCategory::SexuallyExplicit => V_HARM_SEXUALLY_EXPLICIT@,
+        HarmCategory::CivicIntegrity => V_HARM_CIVIC@,
+    }
+}
+
+pub open spec fn spec_harm_threshold_bytes(t: HarmThreshold) -> Seq<u8> {
+    match t {
+        HarmThreshold::BlockNone => V_THRESH_BLOCK_NONE@,
+        HarmThreshold::BlockOnlyHigh => V_THRESH_BLOCK_ONLY_HIGH@,
+        HarmThreshold::BlockMediumAndAbove => V_THRESH_BLOCK_MEDIUM@,
+        HarmThreshold::BlockLowAndAbove => V_THRESH_BLOCK_LOW@,
+        HarmThreshold::Off => V_THRESH_OFF@,
+    }
+}
+
+pub open spec fn spec_safety_setting_json(s: SafetySetting) -> SpecJson {
+    SpecJson::Object(seq![
+        (K_CATEGORY@, SpecJson::Str(spec_harm_category_bytes(s.category))),
+        (K_THRESHOLD@, SpecJson::Str(spec_harm_threshold_bytes(s.threshold))),
+    ])
+}
+
+pub open spec fn spec_safety_settings_json(ss: Seq<SafetySetting>) -> SpecJson {
+    SpecJson::Array(Seq::new(ss.len(), |i: int| spec_safety_setting_json(ss[i])))
+}
+
+pub open spec fn spec_is_str(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Str(_) => true,
+        _ => false,
+    }
+}
+
+pub open spec fn spec_is_nonempty_str(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Str(s) => s.len() >= 1,
+        _ => false,
+    }
+}
+
+pub open spec fn spec_is_object(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(_) => true,
+        _ => false,
+    }
+}
+
+pub open spec fn spec_is_number(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Number(_) => true,
+        _ => false,
+    }
+}
+
+pub open spec fn spec_is_bool(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Bool(_) => true,
+        _ => false,
+    }
+}
+
+pub open spec fn spec_inline_data_entry_ok(k: Seq<u8>, v: SpecJson) -> bool {
+    if k == K_MIME_TYPE@ {
+        match v {
+            SpecJson::Str(m) => spec_is_allowed_inline_mime(m),
+            _ => false,
+        }
+    } else if k == K_DATA@ {
+        match v {
+            SpecJson::Str(d) => d.len() <= MAX_INLINE_DATA_B64_BYTES && spec_is_base64(d),
+            _ => false,
+        }
+    } else {
+        false
+    }
+}
+
+pub open spec fn spec_inline_data_ok(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(entries) =>
+            (forall|i: int| 0 <= i < entries.len() ==> spec_inline_data_entry_ok(
+                (#[trigger] entries[i]).0, entries[i].1,
+            ))
+                && spec_obj_lookup(entries, K_MIME_TYPE@).is_some()
+                && spec_obj_lookup(entries, K_DATA@).is_some(),
+        _ => false,
+    }
+}
+
+pub open spec fn spec_fn_call_entry_ok(k: Seq<u8>, v: SpecJson) -> bool {
+    if k == K_ID@ {
+        spec_is_str(v)
+    } else if k == K_NAME@ {
+        spec_is_nonempty_str(v)
+    } else if k == K_ARGS@ {
+        spec_is_object(v)
+    } else {
+        false
+    }
+}
+
+pub open spec fn spec_fn_call_ok(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(entries) =>
+            (forall|i: int| 0 <= i < entries.len() ==> spec_fn_call_entry_ok(
+                (#[trigger] entries[i]).0, entries[i].1,
+            ))
+                && spec_obj_lookup(entries, K_NAME@).is_some(),
+        _ => false,
+    }
+}
+
+pub open spec fn spec_fn_resp_part_ok(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(entries) =>
+            entries.len() == 1
+                && entries[0].0 == K_INLINE_DATA@
+                && spec_inline_data_ok(entries[0].1),
+        _ => false,
+    }
+}
+
+pub open spec fn spec_fn_resp_entry_ok(k: Seq<u8>, v: SpecJson) -> bool {
+    if k == K_ID@ {
+        spec_is_str(v)
+    } else if k == K_NAME@ {
+        spec_is_nonempty_str(v)
+    } else if k == K_RESPONSE@ {
+        spec_is_object(v)
+    } else if k == K_PARTS@ {
+        match v {
+            SpecJson::Array(ps) => ps.len() >= 1 && forall|j: int|
+                0 <= j < ps.len() ==> spec_fn_resp_part_ok(#[trigger] ps[j]),
+            _ => false,
+        }
+    } else {
+        false
+    }
+}
+
+pub open spec fn spec_fn_resp_ok(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(entries) =>
+            (forall|i: int| 0 <= i < entries.len() ==> spec_fn_resp_entry_ok(
+                (#[trigger] entries[i]).0, entries[i].1,
+            ))
+                && spec_obj_lookup(entries, K_NAME@).is_some()
+                && spec_obj_lookup(entries, K_RESPONSE@).is_some(),
+        _ => false,
+    }
+}
+
+pub open spec fn spec_part_entry_ok(k: Seq<u8>, v: SpecJson) -> bool {
+    if k == K_TEXT@ {
+        spec_is_str(v)
+    } else if k == K_THOUGHT@ {
+        spec_is_bool(v)
+    } else if k == K_THOUGHT_SIGNATURE@ {
+        match v {
+            SpecJson::Str(s) => spec_is_valid_thought_signature(s),
+            _ => false,
+        }
+    } else if k == K_FUNCTION_CALL@ {
+        spec_fn_call_ok(v)
+    } else if k == K_FUNCTION_RESPONSE@ {
+        spec_fn_resp_ok(v)
+    } else if k == K_INLINE_DATA@ {
+        spec_inline_data_ok(v)
+    } else {
+        false
+    }
+}
+
+pub open spec fn spec_part_ok(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(entries) => {
+            let n_data =
+                (if spec_obj_lookup(entries, K_TEXT@).is_some() { 1int } else { 0int })
+                + (if spec_obj_lookup(entries, K_FUNCTION_CALL@).is_some() { 1int } else { 0int })
+                + (if spec_obj_lookup(entries, K_FUNCTION_RESPONSE@).is_some() { 1int } else { 0int })
+                + (if spec_obj_lookup(entries, K_INLINE_DATA@).is_some() { 1int } else { 0int });
+            (forall|i: int| 0 <= i < entries.len() ==> spec_part_entry_ok(
+                (#[trigger] entries[i]).0, entries[i].1,
+            ))
+                && n_data <= 1
+                && (n_data == 1 || spec_obj_lookup(entries, K_THOUGHT_SIGNATURE@).is_some())
+        }
+        _ => false,
+    }
+}
+
+pub open spec fn spec_content_entry_ok(k: Seq<u8>, v: SpecJson, allow_system: bool) -> bool {
+    if k == K_ROLE@ {
+        match v {
+            SpecJson::Str(r) =>
+                r == V_USER@ || r == V_MODEL@ || (allow_system && r == V_SYSTEM@),
+            _ => false,
+        }
+    } else if k == K_PARTS@ {
+        match v {
+            SpecJson::Array(ps) => forall|j: int|
+                0 <= j < ps.len() ==> spec_part_ok(#[trigger] ps[j]),
+            _ => false,
+        }
+    } else {
+        false
+    }
+}
+
+pub open spec fn spec_content_ok(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(entries) =>
+            (forall|i: int| 0 <= i < entries.len() ==> spec_content_entry_ok(
+                (#[trigger] entries[i]).0, entries[i].1, false,
+            ))
+                && spec_obj_lookup(entries, K_ROLE@).is_some()
+                && spec_obj_lookup(entries, K_PARTS@).is_some(),
+        _ => false,
+    }
+}
+
+pub open spec fn spec_system_instruction_ok(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(entries) =>
+            (forall|i: int| 0 <= i < entries.len() ==> spec_content_entry_ok(
+                (#[trigger] entries[i]).0, entries[i].1, true,
+            ))
+                && spec_obj_lookup(entries, K_PARTS@).is_some(),
+        _ => false,
+    }
+}
+
+pub open spec fn spec_fn_decl_entry_ok(k: Seq<u8>, v: SpecJson) -> bool {
+    if k == K_NAME@ {
+        spec_is_nonempty_str(v)
+    } else if k == K_DESCRIPTION@ {
+        spec_is_str(v)
+    } else if k == K_PARAMETERS@ || k == K_PARAMETERS_JSON_SCHEMA@ {
+        spec_is_object(v) && spec_schema_safe(v, SCHEMA_TOOL_REM_DEPTH as nat)
+    } else {
+        false
+    }
+}
+
+pub open spec fn spec_fn_decl_ok(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(entries) =>
+            (forall|i: int| 0 <= i < entries.len() ==> spec_fn_decl_entry_ok(
+                (#[trigger] entries[i]).0, entries[i].1,
+            ))
+                && spec_obj_lookup(entries, K_NAME@).is_some()
+                && !(spec_obj_lookup(entries, K_PARAMETERS@).is_some()
+                    && spec_obj_lookup(entries, K_PARAMETERS_JSON_SCHEMA@).is_some()),
+        _ => false,
+    }
+}
+
+pub open spec fn spec_tool_ok(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(entries) =>
+            entries.len() == 1
+                && entries[0].0 == K_FUNCTION_DECLARATIONS@
+                && match entries[0].1 {
+                    SpecJson::Array(ds) => forall|j: int|
+                        0 <= j < ds.len() ==> spec_fn_decl_ok(#[trigger] ds[j]),
+                    _ => false,
+                },
+        _ => false,
+    }
+}
+
+pub open spec fn spec_fn_calling_config_entry_ok(k: Seq<u8>, v: SpecJson) -> bool {
+    if k == K_MODE@ {
+        match v {
+            SpecJson::Str(m) =>
+                m == V_MODE_AUTO@
+                    || m == V_MODE_ANY@
+                    || m == V_MODE_NONE@
+                    || m == V_MODE_VALIDATED@,
+            _ => false,
+        }
+    } else if k == K_ALLOWED_FUNCTION_NAMES@ {
+        match v {
+            SpecJson::Array(ns) => forall|j: int|
+                0 <= j < ns.len() ==> spec_is_nonempty_str(#[trigger] ns[j]),
+            _ => false,
+        }
+    } else {
+        false
+    }
+}
+
+pub open spec fn spec_fn_calling_config_ok(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(entries) => forall|i: int|
+            0 <= i < entries.len() ==> spec_fn_calling_config_entry_ok(
+                (#[trigger] entries[i]).0, entries[i].1,
+            ),
+        _ => false,
+    }
+}
+
+pub open spec fn spec_tool_config_ok(v: SpecJson) -> bool {
+    match v {
+        SpecJson::Object(entries) => forall|i: int|
+            0 <= i < entries.len() ==> (#[trigger] entries[i]).0 == K_FUNCTION_CALLING_CONFIG@
+                && spec_fn_calling_config_ok(entries[i].1),
+        _ => false,
+    }
+}
+
+pub open spec fn spec_thinking_config_entry_ok(
+    k: Seq<u8>,
+    v: SpecJson,
+    max_out: u64,
+    supports_xhigh: bool,
+) -> bool {
+    if k == K_INCLUDE_THOUGHTS@ {
+        spec_is_bool(v)
+    } else if k == K_THINKING_BUDGET@ {
+        match v {
+            SpecJson::Number(lex) => match spec_parse_i64_lexeme(lex) {
+                Some(tb) => tb == -1 || (0 <= tb && (tb as int) < (max_out as int)),
+                None => false,
+            },
+            _ => false,
+        }
+    } else if k == K_THINKING_LEVEL@ {
+        match v {
+            SpecJson::Str(s) =>
+                s == V_MINIMAL@
+                    || s == V_LOW@
+                    || s == V_MEDIUM@
+                    || s == V_HIGH@
+                    || (supports_xhigh && s == V_XHIGH@),
+            _ => false,
+        }
+    } else {
+        false
+    }
+}
+
+pub open spec fn spec_thinking_config_ok(
+    v: SpecJson,
+    max_out: u64,
+    supports_xhigh: bool,
+) -> bool {
+    match v {
+        SpecJson::Object(entries) => forall|i: int|
+            0 <= i < entries.len() ==> spec_thinking_config_entry_ok(
+                (#[trigger] entries[i]).0, entries[i].1, max_out, supports_xhigh,
+            ),
+        _ => false,
+    }
+}
+
+pub open spec fn spec_gen_cfg_entry_ok(
+    k: Seq<u8>,
+    v: SpecJson,
+    max_out: u64,
+    supports_xhigh: bool,
+) -> bool {
+    if k == K_TEMPERATURE@
+        || k == K_TOP_P@
+        || k == K_TOP_K@
+        || k == K_PRESENCE_PENALTY@
+        || k == K_FREQUENCY_PENALTY@
+    {
+        spec_is_number(v)
+    } else if k == K_CANDIDATE_COUNT@ {
+        match v {
+            SpecJson::Number(lex) => spec_parse_u64_lexeme(lex) == Some(1u64),
+            _ => false,
+        }
+    } else if k == K_MAX_OUTPUT_TOKENS@ {
+        match v {
+            SpecJson::Number(lex) => spec_parse_u64_lexeme(lex) == Some(max_out),
+            _ => false,
+        }
+    } else if k == K_STOP_SEQUENCES@ {
+        match v {
+            SpecJson::Array(ss) => forall|j: int|
+                0 <= j < ss.len() ==> spec_is_str(#[trigger] ss[j]),
+            _ => false,
+        }
+    } else if k == K_SEED@ {
+        match v {
+            SpecJson::Number(lex) => spec_parse_i64_lexeme(lex).is_some(),
+            _ => false,
+        }
+    } else if k == K_RESPONSE_MIME_TYPE@ {
+        match v {
+            SpecJson::Str(s) => s == MIME_TEXT_PLAIN@ || s == MIME_APP_JSON@,
+            _ => false,
+        }
+    } else if k == K_RESPONSE_MODALITIES@ {
+        match v {
+            SpecJson::Array(ms) => ms.len() == 1 && ms[0] == SpecJson::Str(V_TEXT@),
+            _ => false,
+        }
+    } else if k == K_RESPONSE_SCHEMA@ || k == K_RESPONSE_JSON_SCHEMA@ {
+        spec_is_object(v) && spec_schema_safe(v, SCHEMA_RESP_REM_DEPTH as nat)
+    } else if k == K_THINKING_CONFIG@ {
+        spec_thinking_config_ok(v, max_out, supports_xhigh)
+    } else {
+        false
+    }
+}
+
+pub open spec fn spec_generation_config_ok(v: SpecJson, supports_xhigh: bool) -> bool {
+    match v {
+        SpecJson::Object(entries) =>
+            !(spec_obj_lookup(entries, K_RESPONSE_SCHEMA@).is_some()
+                && spec_obj_lookup(entries, K_RESPONSE_JSON_SCHEMA@).is_some())
+                && match spec_obj_lookup(entries, K_MAX_OUTPUT_TOKENS@) {
+                    Some(SpecJson::Number(lex)) => match spec_parse_u64_lexeme(lex) {
+                        Some(max_out) =>
+                            1 <= max_out
+                                && max_out <= MAX_OUTPUT_TOKENS
+                                && forall|i: int|
+                                    0 <= i < entries.len() ==> spec_gen_cfg_entry_ok(
+                                        (#[trigger] entries[i]).0,
+                                        entries[i].1,
+                                        max_out,
+                                        supports_xhigh,
+                                    ),
+                        None => false,
+                    },
+                    _ => false,
+                },
+        _ => false,
+    }
+}
+
+pub open spec fn spec_count_part_images(v: SpecJson) -> nat {
+    match v {
+        SpecJson::Object(entries) => {
+            let direct: nat = if spec_obj_lookup(entries, K_INLINE_DATA@).is_some() { 1 } else { 0 };
+            let nested: nat = match spec_obj_lookup(entries, K_FUNCTION_RESPONSE@) {
+                Some(SpecJson::Object(fe)) => match spec_obj_lookup(fe, K_PARTS@) {
+                    Some(SpecJson::Array(ps)) => ps.len(),
+                    _ => 0,
+                },
+                _ => 0,
+            };
+            direct + nested
+        }
+        _ => 0,
+    }
+}
+
+pub open spec fn spec_count_parts_images(parts: Seq<SpecJson>) -> nat
+    decreases parts.len(),
+{
+    if parts.len() == 0 {
+        0
+    } else {
+        spec_count_parts_images(parts.subrange(0, parts.len() - 1))
+            + spec_count_part_images(parts[parts.len() - 1])
+    }
+}
+
+pub open spec fn spec_count_content_images(v: SpecJson) -> nat {
+    match v {
+        SpecJson::Object(entries) => match spec_obj_lookup(entries, K_PARTS@) {
+            Some(SpecJson::Array(ps)) => spec_count_parts_images(ps),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+pub open spec fn spec_count_contents_images(contents: Seq<SpecJson>) -> nat
+    decreases contents.len(),
+{
+    if contents.len() == 0 {
+        0
+    } else {
+        spec_count_contents_images(contents.subrange(0, contents.len() - 1))
+            + spec_count_content_images(contents[contents.len() - 1])
+    }
+}
+
+pub open spec fn spec_count_request_images(entries: Seq<(Seq<u8>, SpecJson)>) -> nat {
+    let c_imgs: nat = match spec_obj_lookup(entries, K_CONTENTS@) {
+        Some(SpecJson::Array(cs)) => spec_count_contents_images(cs),
+        _ => 0,
+    };
+    let s_imgs: nat = match spec_obj_lookup(entries, K_SYSTEM_INSTRUCTION@) {
+        Some(si) => spec_count_content_images(si),
+        _ => 0,
+    };
+    c_imgs + s_imgs
+}
+
+pub open spec fn spec_top_entry_ok(
+    k: Seq<u8>,
+    v: SpecJson,
+    supports_xhigh: bool,
+    service_tier: Option<ServiceTier>,
+    safety_settings: Seq<SafetySetting>,
+) -> bool {
+    if k == K_CONTENTS@ {
+        match v {
+            SpecJson::Array(cs) => forall|j: int|
+                0 <= j < cs.len() ==> spec_content_ok(#[trigger] cs[j]),
+            _ => false,
+        }
+    } else if k == K_SYSTEM_INSTRUCTION@ {
+        spec_system_instruction_ok(v)
+    } else if k == K_TOOLS@ {
+        match v {
+            SpecJson::Array(ts) => forall|j: int|
+                0 <= j < ts.len() ==> spec_tool_ok(#[trigger] ts[j]),
+            _ => false,
+        }
+    } else if k == K_TOOL_CONFIG@ {
+        spec_tool_config_ok(v)
+    } else if k == K_GENERATION_CONFIG@ {
+        spec_generation_config_ok(v, supports_xhigh)
+    } else if k == K_SAFETY_SETTINGS@ {
+        safety_settings.len() > 0 && v == spec_safety_settings_json(safety_settings)
+    } else if k == K_SERVICE_TIER@ {
+        match service_tier {
+            Some(t) => v == SpecJson::Str(spec_service_tier_bytes(t)),
+            None => false,
+        }
+    } else {
+        false
+    }
+}
+
+pub open spec fn spec_allowed_gemini_for_route_policy(
+    supports_xhigh: bool,
+    service_tier: Option<ServiceTier>,
+    safety_settings: Seq<SafetySetting>,
+    v: SpecJson,
+) -> bool {
+    safety_settings.len() <= 8
+        && spec_json_wf(v, MAX_JSON_DEPTH as nat)
+        && match v {
+            SpecJson::Object(entries) =>
+                (forall|i: int| 0 <= i < entries.len() ==> spec_top_entry_ok(
+                    (#[trigger] entries[i]).0,
+                    entries[i].1,
+                    supports_xhigh,
+                    service_tier,
+                    safety_settings,
+                ))
+                    && spec_obj_lookup(entries, K_CONTENTS@).is_some()
+                    && spec_obj_lookup(entries, K_GENERATION_CONFIG@).is_some()
+                    && spec_obj_lookup(entries, K_SERVICE_TIER@) == match service_tier {
+                        Some(t) => Some(SpecJson::Str(spec_service_tier_bytes(t))),
+                        None => None,
+                    }
+                    && spec_obj_lookup(entries, K_SAFETY_SETTINGS@) == if safety_settings.len() == 0 {
+                        None
+                    } else {
+                        Some(spec_safety_settings_json(safety_settings))
+                    }
+                    && spec_count_request_images(entries) <= MAX_INLINE_IMAGES,
+            _ => false,
+        }
+}
+
+pub open spec fn spec_allowed_gemini_for_route(route: RouteSpec, v: SpecJson) -> bool {
+    route.protocol == Protocol::Gemini
+        && spec_allowed_gemini_for_route_policy(
+            route.supports_xhigh,
+            route.service_tier,
+            route.safety_settings@,
+            v,
+        )
+}
+
+/// Extracts `generationConfig.maxOutputTokens` directly from a parsed JSON
+/// request body, without depending on `gemini::spec_to_json`.
+pub open spec fn spec_gemini_max_output_tokens(v: SpecJson) -> Option<u64> {
+    match v {
+        SpecJson::Object(entries) => match spec_obj_lookup(entries, K_GENERATION_CONFIG@) {
+            Some(SpecJson::Object(ge)) => match spec_obj_lookup(ge, K_MAX_OUTPUT_TOKENS@) {
+                Some(SpecJson::Number(lex)) => spec_parse_u64_lexeme(lex),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub open spec fn spec_has_route_id(
+    routes: Seq<RouteSpec>,
+    route_id: u16,
+    protocol: Protocol,
+    op: RouteOp,
+) -> bool {
+    exists|i: int|
+        0 <= i < routes.len()
+            && (#[trigger] routes[i]).route_id == route_id
+            && routes[i].protocol == protocol
+            && routes[i].op == op
+}
+
+pub open spec fn allowed_for_route(
+    protocol: Protocol,
+    cfg: GateConfig,
+    route_id: u16,
+    v: SpecJson,
+) -> bool {
+    exists|i: int|
+        0 <= i < cfg.spec_routes().len()
+            && (#[trigger] cfg.spec_routes()[i]).route_id == route_id
+            && cfg.spec_routes()[i].protocol == protocol
+            && spec_allowed_gemini_for_route(cfg.spec_routes()[i], v)
+}
+
+pub open spec fn allowed(protocol: Protocol, cfg: GateConfig, v: SpecJson) -> bool {
+    exists|i: int|
+        0 <= i < cfg.spec_routes().len()
+            && (#[trigger] cfg.spec_routes()[i]).protocol == protocol
+            && spec_allowed_gemini_for_route(cfg.spec_routes()[i], v)
+}
+
+pub open spec fn spec_clamp_thinking_budget(tb: Option<i64>, eff_out: u64) -> Option<i64> {
+    match tb {
+        None => None,
+        Some(v) => {
+            if v < 0 {
+                Some(v)
+            } else if (v as u64) >= eff_out {
+                if eff_out <= 1 {
+                    None
+                } else {
+                    Some((eff_out - 1) as i64)
+                }
+            } else {
+                Some(v)
+            }
+        }
+    }
+}
+
+pub open spec fn spec_est_input_tokens(
+    body_len: nat,
+    sum_inline_b64: nat,
+    sum_placeholders: nat,
+    kept_images: nat,
+) -> nat {
+    let base: nat = if body_len >= sum_inline_b64 {
+        (body_len - sum_inline_b64) as nat
+    } else {
+        0
+    };
+    let non_image = base + sum_placeholders;
+    (non_image + 2) / 3 + kept_images * (IMAGE_EST_TOKENS as nat)
 }
 
 } // verus!

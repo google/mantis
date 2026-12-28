@@ -1,0 +1,63 @@
+# Standalone fuzzing and differential-test package, excluded from the parent
+# `proxy/Cargo.toml` workspace so `libfuzzer-sys`, `serde`, and `serde_json`
+# stay out of `gatekeeper_core`'s audited dependency closure.
+#
+# Run the differential JSON test from `proxy/` so `proxy/rust-toolchain.toml`
+# is picked up (no libFuzzer build):
+#   (cd proxy && cargo test --manifest-path fuzz/Cargo.toml --locked --test diff_json)
+# Run a libFuzzer target from `proxy/` with nightly cargo-fuzz:
+#   (cd proxy && cargo +nightly fuzz run --features fuzz fuzz_json)
+
+[package]
+name = "gatekeeper-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[features]
+default = []
+fuzz = ["dep:libfuzzer-sys"]
+
+[dependencies]
+gatekeeper_core = { path = "../gatekeeper_core" }
+libfuzzer-sys = { version = "0.4", optional = true }
+serde = { version = "1", default-features = false }
+serde_json = { version = "1.0", features = ["arbitrary_precision"] }
+
+[[bin]]
+name = "fuzz_json"
+path = "fuzz_targets/fuzz_json.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzz"]
+
+[[bin]]
+name = "fuzz_framing"
+path = "fuzz_targets/fuzz_framing.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzz"]
+
+[[bin]]
+name = "fuzz_gemini"
+path = "fuzz_targets/fuzz_gemini.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzz"]
+
+[[bin]]
+name = "fuzz_sse"
+path = "fuzz_targets/fuzz_sse.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzz"]

@@ -31,3 +31,5 @@ reference/mantis-env.sh
 # Rust proxy build artifacts
 proxy/target/
 proxy/fuzz/target/
+proxy/fuzz/corpus/
+proxy/fuzz/artifacts/
