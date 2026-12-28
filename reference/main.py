@@ -2369,7 +2369,7 @@ def resolve_scan_targets(
             astm = precomputed_astm
             if astm is None:
                 try:
-                    astm = survey(target_path)
+                    astm = survey(target_path, exclude=tuple(config.get("exclude") or ()))
                 except Exception as exc:
                     print(
                         f"[SURVEYOR WARNING] Depth batch survey failed ({exc}); "
