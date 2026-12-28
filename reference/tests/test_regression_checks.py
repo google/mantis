@@ -936,12 +936,21 @@ class ChangedModeSettlementFixesTest(_Base):
         old = self.seed_old()
         a_id = int(old["SQLi in a"]["id"])
         b_id = int(old["traversal in b"]["id"])
+        c_id = int(old["ssrf in c"]["id"])
+        r_id = int(old["route bug"]["id"])
         record_regression_check(self.db, NEW, a_id, "inconclusive", reason="PoC import failed", node="harness")
         record_regression_check(self.db, NEW, a_id, "fixed", reason="guard added", node="reviewer")
         record_regression_check(self.db, NEW, a_id, "still_present", reason="re-reported by this run", node="harness")
-        # Settlement refused to close b: it stays open and must stay listed as inconclusive.
+        # Settlement refused to close b: it stays open, so it is inconclusive and not fixed.
         record_regression_check(self.db, NEW, b_id, "fixed", reason="path is contained", node="reviewer")
         record_regression_check(self.db, NEW, b_id, "inconclusive", reason="needs corroboration", node="harness")
+        # c is closed as mitigated, so an inconclusive check after its fixed one refused nothing.
+        record_regression_check(self.db, NEW, c_id, "fixed", reason="host is checked", node="reviewer")
+        record_regression_check(self.db, NEW, c_id, "inconclusive", reason="could not tell", node="critic")
+        self.assertTrue(mitigate_finding(self.db, c_id, "host is checked", by_run_id=NEW))
+        # The inconclusive check of r came before the fixed one, so it did not refuse it.
+        record_regression_check(self.db, NEW, r_id, "inconclusive", reason="PoC import failed", node="harness")
+        record_regression_check(self.db, NEW, r_id, "fixed", reason="route is gone", node="reviewer")
 
         shown = {}
         for outcome in ("all", "still_present", "fixed", "inconclusive"):
@@ -951,11 +960,14 @@ class ChangedModeSettlementFixesTest(_Base):
             self.assertEqual(rc, 0)
             shown[outcome] = [ln.split("/")[0].strip() for ln in buf.getvalue().splitlines() if ln.startswith("  - #")]
 
-        a_open, b_fixed, b_held = f"- #{a_id} [still_present", f"- #{b_id} [fixed", f"- #{b_id} [inconclusive"
-        self.assertEqual(
-            shown,
-            {"all": [a_open, b_fixed], "still_present": [a_open], "fixed": [b_fixed], "inconclusive": [b_held]},
-        )
+        a_open, b_held = f"- #{a_id} [still_present", f"- #{b_id} [inconclusive"
+        c_fixed, r_fixed = f"- #{c_id} [fixed", f"- #{r_id} [fixed"
+        self.assertEqual(shown, {
+            "all": [a_open, b_held, c_fixed, r_fixed],
+            "still_present": [a_open],
+            "fixed": [c_fixed, r_fixed],
+            "inconclusive": [b_held, f"- #{c_id} [inconclusive", f"- #{r_id} [inconclusive"],
+        })
 
     async def test_list_prior_findings_enforces_cross_target_isolation(self):
         from core.database import record_run
