@@ -751,6 +751,8 @@ class BudgetController:
             parts.append(f"--max-llm-calls {self.config.max_llm_calls * 2}")
         if self.config.max_node_tool_calls > 0:
             parts.append(f"--max-node-tool-calls {self.config.max_node_tool_calls * 2}")
+        # Per-campaign guards, restated as they were: a resumed campaign counts from zero.
+        parts.append(f"--max-steps {self.config.max_graph_steps} --max-node-visits {self.config.max_node_visits}")
         given_discount = (resume_flags or {}).get("--cache-discount")
         if self.config.cache_discount != BudgetConfig.cache_discount and (
             given_discount is None or given_discount is False

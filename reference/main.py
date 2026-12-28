@@ -4387,6 +4387,8 @@ async def pipeline(
         banner_resume_flags["--reasoning-effort"] = reasoning_effort_override
     if max_input_tokens is not None and max_input_tokens > 0:
         banner_resume_flags["--max-input-tokens"] = max_input_tokens
+    if max_campaign_tokens > 0:
+        banner_resume_flags["--max-campaign-tokens"] = max_campaign_tokens
     total_passes = max(1, int(passes or 1))
     if total_passes > 1 or passes_explicit:
         banner_resume_flags["--passes"] = total_passes
