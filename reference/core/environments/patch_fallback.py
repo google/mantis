@@ -34,6 +34,8 @@ what ``patch`` would do; it never writes a half-applied file.
 
 from __future__ import annotations
 
+import re
+
 PATCH_FILE_NAME = ".mantis.patch"
 PATCH_SCRIPT_NAME = ".mantis_patch.py"
 
@@ -229,6 +231,13 @@ if __name__ == "__main__":
             sys.exit(1)
         raise
 '''
+
+
+def has_git_prefixes(diff: "str | bytes") -> bool:
+    """True for a/ and b/ headers: -p0 would then name paths that do not exist,
+    and create a new file under b/ while reporting success."""
+    text = diff if isinstance(diff, str) else diff.decode("utf-8", errors="replace")
+    return re.search(r"^--- (?:a/|/dev/null).*\n\+\+\+ (?:b/|/dev/null)", text, re.M) is not None
 
 
 def fallback_command(strip: int = 1, python: str = "python3") -> str:

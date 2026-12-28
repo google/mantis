@@ -187,6 +187,14 @@ class MicrosandboxFallbackTest(unittest.TestCase):
         out = asyncio.run(env.apply_patch("--- a/b.py\n+++ a/b.py\n"))
         self.assertTrue(out.startswith("exit=0"), out)
 
+    def test_a_failed_retry_reports_the_first_error(self):
+        env = self._env([("patch -p1", _Res(1, "", "Hunk #1 FAILED at 3.")), ("patch -p0", _Res(1, "", "can't find file"))])
+        for diff in ("--- a/a.py\n+++ b/a.py\n", "--- a.py\n+++ a.py\n"):
+            out = asyncio.run(env.apply_patch(diff))
+            self.assertTrue(out.startswith("exit=1"), out)
+            self.assertIn("Hunk #1 FAILED", out)
+        self.assertEqual([c for c in env.commands if "-p0" in c][1:], [], "a git diff is not retried with -p0")
+
     def test_no_patch_binary_runs_the_python_applier(self):
         env = self._env([("patch -p1", _Res(127, "", "sh: patch: not found")),
                          ("python3 " + PF.PATCH_SCRIPT_NAME, _Res(0, "patching file a.py\n"))])
@@ -267,6 +275,26 @@ class GvisorFallbackTest(unittest.TestCase):
             self.assertTrue(out.startswith("exit=0"), out)
             self.assertIn("False", (Path(tmp) / "src/app/config.py").read_text(encoding="utf-8"))
             self.assertEqual((Path(tmp) / "config.py").read_text(encoding="utf-8"), src)
+
+    @unittest.skipUnless(shutil.which("patch"), "no patch(1) on this host")
+    def test_a_failed_git_diff_keeps_its_error_and_leaves_no_b_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "a.py").write_text("other\n", encoding="utf-8")
+            env = self._env([])
+
+            def _run_cmd(argv, stdin=None, timeout=None):
+                res = subprocess.run(argv[argv.index("patch"):], input=stdin, cwd=tmp,
+                                     capture_output=True, text=True)
+                return res.returncode, res.stdout + res.stderr
+            env._run_cmd = _run_cmd
+            hunk = "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+            out = asyncio.run(env.apply_patch(hunk))
+            self.assertTrue(out.startswith("exit=1"), out)
+            self.assertIn("1 out of 1 hunk", out)
+            new_file = "--- /dev/null\n+++ b/a.py\n@@ -0,0 +1 @@\n+x = 2\n"
+            out = asyncio.run(env.apply_patch(new_file))
+            self.assertFalse(out.startswith("exit=0"), out)
+            self.assertFalse((Path(tmp) / "b").exists())
 
     def test_neither_available(self):
         env = self._env([("patch", (127, "")), (PF.PATCH_SCRIPT_NAME, (127, "python3: not found"))])

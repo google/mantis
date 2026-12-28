@@ -948,7 +948,9 @@ class RemoteTargetEnvironment(BaseEnvironment):
             return res.returncode, combined
 
         rc, out = await asyncio.to_thread(_run_patch_cmd, patch_script, diff_bytes)
-        if rc not in (0, 127):
+        from core.environments.patch_fallback import has_git_prefixes
+
+        if rc not in (0, 127) and not has_git_prefixes(diff):
             rc_p0, out_p0 = await asyncio.to_thread(
                 _run_patch_cmd,
                 "if command -v patch >/dev/null 2>&1; then patch --batch --force -p0; else exit 127; fi",

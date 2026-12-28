@@ -400,7 +400,8 @@ class MicrosandboxEnvironment(BaseEnvironment):
 
     async def apply_patch(self, diff: str) -> str:
         from core.environments.patch_fallback import (
-            PATCH_FILE_NAME, PATCH_SCRIPT_NAME, PYTHON_PATCH_SCRIPT, fallback_command, unavailable_message,
+            PATCH_FILE_NAME, PATCH_SCRIPT_NAME, PYTHON_PATCH_SCRIPT, fallback_command, has_git_prefixes,
+            unavailable_message,
         )
         try:
             data = diff.encode("utf-8") if isinstance(diff, str) else diff
@@ -420,14 +421,12 @@ class MicrosandboxEnvironment(BaseEnvironment):
                     if fb0.exit_code == 0:
                         return f"exit=0\n{fb0.stdout}{fb0.stderr}"
                 return fb_out
-            if res.exit_code != 0:
+            if res.exit_code != 0 and not has_git_prefixes(diff):
                 # -p0, not no -p at all: without it patch(1) looks for the basename
                 # and can change a file of the same name in another directory.
                 res_no_p1 = await self.execute(f"patch -p0 -i {PATCH_FILE_NAME} < /dev/null")
-                output_no_p1 = f"exit={res_no_p1.exit_code}\n{res_no_p1.stdout}{res_no_p1.stderr}"
-                if res_no_p1.exit_code == 127:
-                    return unavailable_message(self.image, output_no_p1)
-                return output_no_p1
+                if res_no_p1.exit_code == 0:
+                    return f"exit=0\n{res_no_p1.stdout}{res_no_p1.stderr}"
             return output_str
         except Exception as e:
             return f"SANDBOX-ERROR: {type(e).__name__}: {e}"
