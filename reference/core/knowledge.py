@@ -872,8 +872,11 @@ def _sanitize_imported_ts(value: Any) -> Optional[str]:
 def _import_findings(conn: sqlite3.Connection, path: Path) -> Tuple[int, int]:
     """Inserts findings the database has not seen: a lineage (or signature)
     already present is left alone, since the database's row is at least as
-    current as the export's. Returns (inserted, skipped)."""
+    current as the export's. Two lineages of one export stay two findings even
+    under the same signature (same-named functions in one file).
+    Returns (inserted, skipped)."""
     inserted = skipped = 0
+    exported = {_short(rec.get("lineage_id")) for rec in _iter_jsonl(path)}
     for rec in _iter_jsonl(path):
         filepath = _clean_rel_path(rec.get("filepath"))
         title = _scrub(rec.get("title"), MAX_SHORT_CHARS)
@@ -889,7 +892,9 @@ def _import_findings(conn: sqlite3.Connection, path: Path) -> Tuple[int, int]:
             if lineage and conn.execute("SELECT 1 FROM findings WHERE lineage_id = ? LIMIT 1", (lineage,)).fetchone():
                 skipped += 1
                 continue
-            if signature and conn.execute("SELECT 1 FROM findings WHERE signature = ? LIMIT 1", (signature,)).fetchone():
+            same = conn.execute("SELECT lineage_id FROM findings WHERE signature = ?",
+                                (signature,)).fetchall() if signature else []
+            if any(not lineage or row[0] not in exported for row in same):
                 skipped += 1
                 continue
             lines = [int(x) for x in _parse_list(rec.get("line_numbers"))

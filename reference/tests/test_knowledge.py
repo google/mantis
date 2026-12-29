@@ -468,6 +468,36 @@ class TestImport(unittest.TestCase):
         self.assertIn("--import-knowledge", proc.stdout + proc.stderr)
 
 
+class TestImportSameSignature(unittest.TestCase):
+    def test_two_lineages_of_one_export_are_both_imported(self):
+        tmp = tempfile.mkdtemp(prefix="mantis_kn_")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+
+        def rec(lineage, line):
+            return {"filepath": "app.py", "title": "Command injection in run", "severity": "HIGH", "status": "confirmed",
+                    "description": f"at line {line}", "line_numbers": [line], "cwe": "CWE-78",
+                    "signature": "5160000000000000", "lineage_id": lineage, "run_id": "r1"}
+
+        def imported(db, *recs):
+            path = Path(tmp, "findings.jsonl")
+            path.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+            conn = K._connect(db)
+            try:
+                counts = K._import_findings(conn, path)
+                conn.commit()
+                rows = conn.execute("SELECT lineage_id FROM findings ORDER BY id").fetchall()
+            finally:
+                conn.close()
+            return counts, [r[0] for r in rows]
+
+        db = os.path.join(tmp, "k.db")
+        init_db(db)
+        self.assertEqual(imported(db, rec("lin-1", 5), rec("lin-2", 12)), ((2, 0), ["lin-1", "lin-2"]))
+        self.assertEqual(imported(db, rec("lin-1", 5), rec("lin-2", 12)), ((0, 2), ["lin-1", "lin-2"]))
+        # Another lineage, or none, for a finding the database already has is no second finding.
+        self.assertEqual(imported(db, rec("lin-3", 5), rec("", 5)), ((0, 2), ["lin-1", "lin-2"]))
+
+
 class TestRefreshWorkflow(unittest.TestCase):
     """The nightly/weekly job: scans main with no GitHub token in reach of the
     pipeline, and refuses to run from anywhere else."""
