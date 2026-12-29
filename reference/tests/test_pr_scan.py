@@ -1805,6 +1805,31 @@ class TestKnowledgeRefresh(KnowledgeCase):
         cov = json.loads((out_dir / "coverage.json").read_text())
         self.assertIn("app.py", [s["path"] for s in cov["scanned"]])
 
+    def test_a_finding_in_a_renamed_file_is_exported_at_the_new_path(self):
+        from core.database import compute_stable_signature
+
+        _git(self.repo, "checkout", "-q", self.base)
+        src = self.repo / ".mantis/knowledge/findings.jsonl"
+        recs = [json.loads(l) for l in src.read_text().splitlines()]
+        known = next(r for r in recs if r["lineage_id"] == "lin-app-1")
+        text = {k: known.get(k) or "" for k in ("title", "cwe", "description")}
+        known["signature"] = compute_stable_signature("app.py", **text)
+        known["code_paths"] = ["app.py:2", "other.py:1"]
+        src.write_text("".join(json.dumps(r) + "\n" for r in recs))
+        _git(self.repo, "commit", "-qam", "known signature")
+        self.base = _git(self.repo, "rev-parse", "HEAD")
+        (self.repo / "lib").mkdir()
+        _git(self.repo, "mv", "app.py", "lib/moved.py")
+        _git(self.repo, "commit", "-q", "-m", "move")
+        _git(self.repo, "checkout", "-q", "-B", "main")
+        rc, out, out_dir = self.refresh(scan=fake_scan())
+        self.assertEqual(self.report()["verdict"], "BLOCK")
+        recs = [json.loads(l) for l in (out_dir / "findings.jsonl").read_text().splitlines()]
+        row = next(r for r in recs if r["lineage_id"] == "lin-app-1")
+        self.assertEqual((row["filepath"], row["code_paths"]), ("lib/moved.py", ["lib/moved.py:2", "other.py:1"]))
+        self.assertEqual(row["signature"], compute_stable_signature("lib/moved.py", **text))
+        self.assertNotIn(row["status"], ("archived", "false_positive"))
+
     def test_a_base_export_that_cannot_be_imported_is_not_exported_over(self):
         _git(self.repo, "checkout", "-q", self.base)
         (self.repo / ".mantis/knowledge/manifest.json").write_text(json.dumps({"schema_version": 99}))

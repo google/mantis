@@ -2412,9 +2412,12 @@ def _main_body(
     prior_open: List[Dict[str, Any]] = []
     first_new_id = 0
     if state.db_exists():
-        from core.database import read_findings
+        from core.database import move_findings, read_findings
         from scripts.mcp_server import OPEN_FINDING_STATUSES
 
+        if args.export_knowledge and moves.get("renamed"):
+            # The export becomes the next base, which no longer sees this rename.
+            move_findings(state.db_path, moves["renamed"])
         rows = read_findings(state.db_path)
         post_diff_min_id = max([int(r.get("id") or 0) for r in rows] + [0]) + 1
         if args.export_knowledge and knowledge_dir:
