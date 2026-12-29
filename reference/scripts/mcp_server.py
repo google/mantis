@@ -225,7 +225,10 @@ class MantisState:
             if os.sep == "\\":
                 clean = clean.replace("\\", "/")
         else:
-            clean = clean.removeprefix("./")
+            while clean.startswith("./"):
+                clean = clean[2:]
+            if clean.startswith("/"):
+                return ""
         if ".." in Path(clean).parts:
             return ""
         # On the repo-relative form: a symlink may resolve to such a name, and the
