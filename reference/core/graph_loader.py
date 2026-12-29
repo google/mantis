@@ -200,13 +200,15 @@ class GlobalConfig(_Base):
     # request outright. The node context ceiling (graph_loader) bounds a
     # stage's working set without editing anything already sent.
     enable_compaction: bool = False
-    compaction_token_threshold: int = Field(default=500000, gt=0)
+    # Optional explicit ADK compaction threshold; when None, defaults to 70%
+    # of the smallest effective context window (200,000 when unknown; see
+    # core.config.resolve_compaction_token_threshold).
+    compaction_token_threshold: Optional[int] = Field(default=None, gt=0)
     compaction_event_retention: int = Field(default=50, ge=0)
     # How many fresh contexts a stage may continue into after filling the
     # model's window (see MAX_NODE_CONTINUATIONS for the reasoning behind
     # the default). 0 ends or fails the stage at its first ceiling.
     max_node_continuations: int = Field(default=6, ge=0)
-    context_editing_trigger_tokens: Optional[int] = Field(default=None, gt=0)
     enable_context_cache: bool = True
     enable_narrative_report: bool = False
     # Stream model turns (default). The request timeout then applies
@@ -2895,10 +2897,11 @@ def _effective_context_editing_trigger(
     """Computes the effective client-side context-editing trigger for a stage.
 
     On a forked shared-prefix stage whose inherited stem is already near or
-    above the shipped 180k default trigger (e.g. a 317k stem on a 1M Gemini
-    window), leaving `trigger = 180k` fires clearing on EVERY turn and blinds
-    the model to all but its newest 5 tool results. When no explicit operator
-    override is active (`MANTIS_CONTEXT_EDITING_TRIGGER_TOKENS` or
+    above the default 50%-window trigger (e.g. a >500k stem on a 1M Gemini
+    window), leaving `trigger = base_trigger` fires clearing on EVERY turn and
+    blinds the model to all but its newest 5 tool results. When no explicit
+    operator override is active (`MANTIS_CONTEXT_EDITING_TRIGGER_TOKENS` or
+    `context_editing_trigger_tokens` in `workflow.json` /
     `workflow.local.json`), lifts the trigger relative to the inherited stem:
 
         min(ceiling - margin, max(base_trigger, stem_tokens + own_margin))
@@ -4874,11 +4877,6 @@ def load_raw_workflow_with_overlay(json_path: str, load_local: bool = True) -> t
         ),
         "local_timeout_set": False,
         "local_reasoning_effort": None,
-        "base_trigger_was_shipped_default": (
-            os.path.basename(abs_json) == "workflow.json"
-            and base_cfg.get("context_editing_trigger_tokens") == 180000
-        ),
-        "local_context_editing_trigger_set": False,
     }
     ignore_local = str(os.environ.get("MANTIS_IGNORE_LOCAL_CONFIG", "") or "").strip().lower() in (
         "1",
@@ -4909,8 +4907,6 @@ def load_raw_workflow_with_overlay(json_path: str, load_local: bool = True) -> t
                 local_cfg = local_data.get("config") if isinstance(local_data.get("config"), dict) else {}
                 if "timeout" in local_cfg or "timeout" in local_data:
                     overlay_meta["local_timeout_set"] = True
-                if "context_editing_trigger_tokens" in local_cfg or "context_editing_trigger_tokens" in local_data:
-                    overlay_meta["local_context_editing_trigger_set"] = True
                 if local_cfg.get("reasoning_effort") or local_data.get("reasoning_effort"):
                     overlay_meta["local_reasoning_effort"] = (
                         local_cfg.get("reasoning_effort") or local_data.get("reasoning_effort")
@@ -4928,6 +4924,7 @@ def load_raw_workflow_with_overlay(json_path: str, load_local: bool = True) -> t
                     "timeout",
                     "reasoning_effort",
                     "context_editing_trigger_tokens",
+                    "compaction_token_threshold",
                     "db_path",
                     "seed_prompt",
                 ):
@@ -5796,13 +5793,7 @@ def load_workflow_from_json(
                 node_id
             )
 
-            trigger_is_explicit = bool(
-                overlay_meta.get("local_context_editing_trigger_set")
-                or (
-                    spec.config.context_editing_trigger_tokens is not None
-                    and not overlay_meta.get("base_trigger_was_shipped_default")
-                )
-            )
+            trigger_is_explicit = spec.config.context_editing_trigger_tokens is not None
             if is_prefix_group:
                 pg_members_here = prefix_group_nodes.get(prefix_group or "", [])
                 pg_parent_ids = {m.fork_from for m in pg_members_here if m.fork_from}

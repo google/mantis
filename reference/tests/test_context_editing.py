@@ -44,6 +44,7 @@ class ParameterTest(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         os.environ.pop(C._CONTEXT_EDITING_ENV, None)
+        os.environ.pop(C._CONTEXT_EDITING_TRIGGER_CAP_ENV, None)
         os.environ.pop("MANTIS_MAX_INPUT_TOKENS", None)
         os.environ.pop("VERTEXAI_PROJECT", None)
         os.environ.pop("GOOGLE_CLOUD_PROJECT", None)
@@ -212,6 +213,7 @@ class ClientSideEditingTest(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         os.environ.pop(C._CONTEXT_EDITING_ENV, None)
+        os.environ.pop(C._CONTEXT_EDITING_TRIGGER_CAP_ENV, None)
         os.environ.pop("MANTIS_MAX_INPUT_TOKENS", None)
         from core.budget import BudgetConfig, BudgetController
         from core.context import RunContext, current_run_context
@@ -532,31 +534,20 @@ class ClientSideEditingTest(unittest.TestCase):
             self.assertIsNotNone(ceiling, f"{name}: no ceiling callback")
             self.assertLess(editing, ceiling, f"{name}: the ceiling must measure the request as cleared")
 
-    def test_forked_stage_lifts_shipped_180k_trigger_relative_to_midsize_stem(self):
+    def test_forked_stage_lifts_default_trigger_relative_to_large_stem(self):
         """Regression test for r4-stem-budget-vs-trigger:
-        On a 1M Gemini window with shipped `context_editing_trigger_tokens: 180000`,
-        a forked stage inheriting a ~300k-token stem must lift its effective trigger
-        above the stem (`stem + own_margin`, capped below the 80% ceiling) so the
-        model is not blinded down to its newest 5 tool results on every single turn!
+        On a 1M Gemini window with the default unset `context_editing_trigger_tokens`
+        (50% = 524,288), a forked stage inheriting a >50% stem lifts its effective
+        trigger above the stem (`stem + own_margin`, capped at `0.75 * limit`) so
+        the model is not blinded down to its newest 5 tool results on every turn,
+        while explicit 180k overrides stay strict.
         """
         from google.adk.models import LlmRequest
         from google.genai import types
         import core.graph_loader as gl
         from core.prompts import PREFIX_GROUP_BASE_INSTRUCTION
 
-        with patch.object(C, "resolve_context_limit", return_value=1_048_576):
-            # Shipped default config from workflow.json (`explicit_trigger=False`)
-            cfg = {"context_editing_trigger_tokens": 180_000}
-            cb = gl._make_client_context_editing_before_model_callback(
-                "researcher",
-                model=GEMINI,
-                config=cfg,
-                preserve_system_prefix=True,
-                explicit_trigger=False,
-            )
-
-            # Build forked request: ~250k-token inherited stem (750k chars) + 8 own read results (~40k tokens)
-            # Total ~290k tokens >> 180k shipped trigger, yet well below lifted trigger (~250k + 108k = ~358k)!
+        def _build_forked(stem_chars: int, own_chars: int) -> LlmRequest:
             req = LlmRequest()
             req.config.system_instruction = PREFIX_GROUP_BASE_INSTRUCTION
             req.contents = [
@@ -566,7 +557,7 @@ class ClientSideEditingTest(unittest.TestCase):
                 ]),
                 types.Content(role="user", parts=[
                     types.Part(function_response=types.FunctionResponse(
-                        name="read_file", id="inh0", response={"result": "s" * 750_000}
+                        name="read_file", id="inh0", response={"result": "s" * stem_chars}
                     ))
                 ]),
                 types.Content(role="model", parts=[types.Part.from_text(text="explorer done")]),
@@ -581,29 +572,69 @@ class ClientSideEditingTest(unittest.TestCase):
                     ]),
                     types.Content(role="user", parts=[
                         types.Part(function_response=types.FunctionResponse(
-                            name="read_file", id=f"own{i}", response={"result": f"own{i}:" + "y" * 15_000}
+                            name="read_file", id=f"own{i}", response={"result": f"own{i}:" + "y" * own_chars}
                         ))
                     ]),
                 ])
+            return req
 
+        # Direct check of lifting and the 0.75 * limit cap (0.80 ceiling - 0.05 margin).
+        self.assertEqual(
+            gl._effective_context_editing_trigger(
+                524_288, clear_at_least=209_715, stem_tokens=300_000,
+                context_limit=1_048_576, explicit_trigger=False,
+            ),
+            614_572,
+        )
+        self.assertEqual(
+            gl._effective_context_editing_trigger(
+                524_288, clear_at_least=209_715, stem_tokens=550_000,
+                context_limit=1_048_576, explicit_trigger=False,
+            ),
+            int(1_048_576 * 0.75),
+        )
+
+        with patch.object(C, "resolve_context_limit", return_value=1_048_576):
+            # Shipped default config: trigger unset (`explicit_trigger=False`).
+            cb = gl._make_client_context_editing_before_model_callback(
+                "researcher",
+                model=GEMINI,
+                config={},
+                preserve_system_prefix=True,
+                explicit_trigger=False,
+            )
+
+            # ~550k-token inherited stem (1.65M chars) + 8 own reads (~40k tokens):
+            # ~590k total > 524,288 default trigger, yet below the 786,432 (0.75 * limit) cap.
+            req = _build_forked(stem_chars=1_650_000, own_chars=15_000)
             asyncio.run(cb(callback_context=None, llm_request=req))
             res = self._results(req)
             self.assertEqual(len(res), 9)
             self.assertTrue(
                 all(r.response != {"result": gl.CLEARED_TOOL_RESULT_TEXT} for r in res),
-                "With lifted trigger (~358k), 290k total must NOT churn-clear on turn 1!",
+                "With lifted trigger (786,432), ~590k total must NOT churn-clear on turn 1!",
+            )
+
+            # Past the 0.75 * limit cap (~550k stem + ~280k own = ~830k), clearing fires
+            # while still protecting the inherited stem.
+            self.ctx.node_context.clear()
+            req_over = _build_forked(stem_chars=1_650_000, own_chars=105_000)
+            asyncio.run(cb(callback_context=None, llm_request=req_over))
+            res_over = self._results(req_over)
+            self.assertNotEqual(res_over[0].response, {"result": gl.CLEARED_TOOL_RESULT_TEXT}, "inherited stem protected")
+            self.assertTrue(
+                any(r.response == {"result": gl.CLEARED_TOOL_RESULT_TEXT} for r in res_over[1:]),
+                "Lifted trigger must stay capped at 0.75 * limit!",
             )
 
             # Explicit override via MANTIS_CONTEXT_EDITING_TRIGGER_TOKENS MUST keep strict 180k trigger!
             with patch.dict(os.environ, {"MANTIS_CONTEXT_EDITING_TRIGGER_TOKENS": "180000"}):
                 self.ctx.node_context.clear()
-                req_env = LlmRequest()
-                req_env.config.system_instruction = PREFIX_GROUP_BASE_INSTRUCTION
-                req_env.contents = [c.model_copy(deep=True) for c in req.contents]
+                req_env = _build_forked(stem_chars=750_000, own_chars=15_000)
                 cb_env = gl._make_client_context_editing_before_model_callback(
                     "researcher",
                     model=GEMINI,
-                    config=cfg,
+                    config={},
                     preserve_system_prefix=True,
                     explicit_trigger=False,
                 )
@@ -615,15 +646,13 @@ class ClientSideEditingTest(unittest.TestCase):
                     "Explicit env var override must NOT be lifted!",
                 )
 
-            # Explicit override via workflow.local.json (`explicit_trigger=True`) MUST also stay strict!
+            # Explicit override via workflow.json / workflow.local.json (`explicit_trigger=True`) MUST also stay strict!
             self.ctx.node_context.clear()
-            req_loc = LlmRequest()
-            req_loc.config.system_instruction = PREFIX_GROUP_BASE_INSTRUCTION
-            req_loc.contents = [c.model_copy(deep=True) for c in req.contents]
+            req_loc = _build_forked(stem_chars=750_000, own_chars=15_000)
             cb_loc = gl._make_client_context_editing_before_model_callback(
                 "researcher",
                 model=GEMINI,
-                config=cfg,
+                config={"context_editing_trigger_tokens": 180_000},
                 preserve_system_prefix=True,
                 explicit_trigger=True,
             )
@@ -632,32 +661,67 @@ class ClientSideEditingTest(unittest.TestCase):
             self.assertNotEqual(res_loc[0].response, {"result": gl.CLEARED_TOOL_RESULT_TEXT}, "inherited stem protected")
             self.assertTrue(
                 any(r.response == {"result": gl.CLEARED_TOOL_RESULT_TEXT} for r in res_loc[1:]),
-                "Explicit workflow.local.json trigger override must NOT be lifted!",
+                "Explicit workflow trigger override must NOT be lifted!",
             )
 
-    def test_load_raw_workflow_distinguishes_shipped_vs_local_trigger(self):
+    def test_workflow_trigger_is_explicit_only_when_configured(self):
         import json
         import shutil
         import tempfile
-        from core.graph_loader import load_raw_workflow_with_overlay
+        import core.graph_loader as gl
 
+        os.environ.pop("MANTIS_IGNORE_LOCAL_CONFIG", None)
         tmp = tempfile.mkdtemp(prefix="mantis_trigger_meta_")
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         wf_src = _REF_ROOT / "workflow.json"
         wf_dst = Path(tmp) / "workflow.json"
+        local_dst = Path(tmp) / "workflow.local.json"
         wf_dst.write_text(wf_src.read_text(encoding="utf-8"), encoding="utf-8")
 
-        raw1, _ = load_raw_workflow_with_overlay(str(wf_dst), load_local=True)
-        meta1 = raw1.get("_overlay_meta") or {}
-        self.assertTrue(meta1.get("base_trigger_was_shipped_default"))
-        self.assertFalse(meta1.get("local_context_editing_trigger_set"))
+        def _load_researcher_explicit() -> tuple[dict, bool]:
+            with patch.object(
+                gl,
+                "_make_client_context_editing_before_model_callback",
+                wraps=gl._make_client_context_editing_before_model_callback,
+            ) as spy:
+                _, cfg = gl.load_workflow_from_json(str(wf_dst), load_local=True)
+            matches = [c for c in spy.call_args_list if c.args and c.args[0] == "researcher"]
+            self.assertEqual(len(matches), 1)
+            return cfg, bool(matches[0].kwargs.get("explicit_trigger"))
 
-        (Path(tmp) / "workflow.local.json").write_text(
-            json.dumps({"config": {"context_editing_trigger_tokens": 180000}}), encoding="utf-8"
+        # Shipped workflow.json leaves the trigger unset -> explicit_trigger=False.
+        raw1, _ = gl.load_raw_workflow_with_overlay(str(wf_dst), load_local=True)
+        self.assertNotIn("context_editing_trigger_tokens", raw1.get("config", {}))
+        cfg1, explicit1 = _load_researcher_explicit()
+        self.assertIsNone(cfg1["context_editing_trigger_tokens"])
+        self.assertFalse(explicit1)
+
+        # workflow.local.json setting 180000 (nested or top-level) -> explicit_trigger=True.
+        for payload in (
+            {"config": {"context_editing_trigger_tokens": 180000}},
+            {"context_editing_trigger_tokens": 180000},
+        ):
+            local_dst.write_text(json.dumps(payload), encoding="utf-8")
+            cfg_loc, explicit_loc = _load_researcher_explicit()
+            self.assertEqual(cfg_loc["context_editing_trigger_tokens"], 180000)
+            self.assertTrue(explicit_loc)
+
+        # workflow.json itself setting 180000 (no overlay) -> explicit_trigger=True.
+        local_dst.unlink()
+        edited = json.loads(wf_src.read_text(encoding="utf-8"))
+        edited["config"]["context_editing_trigger_tokens"] = 180000
+        wf_dst.write_text(json.dumps(edited), encoding="utf-8")
+        cfg_base, explicit_base = _load_researcher_explicit()
+        self.assertEqual(cfg_base["context_editing_trigger_tokens"], 180000)
+        self.assertTrue(explicit_base)
+
+        # Clearing back to null in workflow.local.json restores the unset default.
+        local_dst.write_text(
+            json.dumps({"config": {"context_editing_trigger_tokens": None}}), encoding="utf-8"
         )
-        raw2, _ = load_raw_workflow_with_overlay(str(wf_dst), load_local=True)
-        meta2 = raw2.get("_overlay_meta") or {}
-        self.assertTrue(meta2.get("local_context_editing_trigger_set"))
+        cfg_cleared, explicit_cleared = _load_researcher_explicit()
+        self.assertIsNone(cfg_cleared["context_editing_trigger_tokens"])
+        self.assertFalse(explicit_cleared)
 
 
 if __name__ == "__main__":
