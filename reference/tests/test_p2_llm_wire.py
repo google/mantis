@@ -1371,5 +1371,149 @@ class SlackAndAssignedCredentialScrubTest(unittest.TestCase):
                 self.assertEqual(SecretScrubber.scrub(text), text)
 
 
+class PrefixedTokenAndUrlPasswordScrubTest(unittest.TestCase):
+    # Values are built at run time: literal token-shaped strings trip
+    # secret scanners (same convention as SlackAndAssignedCredential).
+
+    def test_prefixed_tokens_are_redacted_anywhere(self):
+        cases = (
+            ("glpat-" + "Fake" * 5, "[REDACTED_GITLAB_TOKEN]"),
+            ("npm_" + "Fake" * 9, "[REDACTED_NPM_TOKEN]"),
+            ("pypi-AgE" + "Fake" * 15, "[REDACTED_PYPI_TOKEN]"),
+            ("hf_" + "Fake" * 8 + "Fa", "[REDACTED_HF_TOKEN]"),
+            ("sk_live_" + "Fake" * 6, "[REDACTED_STRIPE_KEY]"),
+            ("rk_live_" + "Fake" * 6, "[REDACTED_STRIPE_KEY]"),
+            ("GOCSPX-" + "Fake" * 7, "[REDACTED_GOOGLE_CLIENT_SECRET]"),
+        )
+        for token, label in cases:
+            with self.subTest(label=label):
+                self.assertEqual(SecretScrubber.scrub(token), label)
+                self.assertEqual(
+                    SecretScrubber.scrub(f"key={token}"), f"key={label}"
+                )
+
+    def test_passwords_in_connection_urls_are_redacted(self):
+        pw = "Fake" * 4
+        for text, kept in (
+            (
+                f"DATABASE_URL=postgres://admin:{pw}@db.internal:5432/app",
+                "DATABASE_URL=postgres://admin:[REDACTED_URL_PASSWORD]"
+                "@db.internal:5432/app",
+            ),
+            (
+                f"REDIS_URL=redis://:{pw}@cache:6379/0",
+                "REDIS_URL=redis://:[REDACTED_URL_PASSWORD]@cache:6379/0",
+            ),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(SecretScrubber.scrub(text), kept)
+
+    def test_basic_authorization_is_redacted(self):
+        value = "RmFrZTpGYWtlRmFrZQ=="  # base64 of the fake creds, with == padding
+        for text in (
+            f"Authorization: Basic {value}",
+            "{'Authorization': 'Basic " + value + "'}",
+        ):
+            with self.subTest(text=text):
+                out = SecretScrubber.scrub(text)
+                self.assertNotIn(value, out)
+                self.assertIn("[REDACTED_BASIC_AUTH]", out)
+
+
+    def test_url_password_and_basic_auth_review_cases(self):
+        pw = "S3cr3tPassw0rd"
+        for text in (
+            f"postgres://admin:%21{pw}@db",
+            f"postgres://admin:${pw}@db",
+            f"+postgres://admin:{pw}@db/app",
+            f"https://user-name:{pw}@example.com/x?y=1",
+        ):
+            with self.subTest(text=text):
+                out = SecretScrubber.scrub(text)
+                self.assertIn("[REDACTED_URL_PASSWORD]", out)
+                self.assertNotIn(pw, out)
+        out = SecretScrubber.scrub("postgres://user:${DB_PASS:-s3cr3tpass}@db")
+        self.assertIn("[REDACTED_URL_PASSWORD]", out)
+        self.assertNotIn("s3cr3tpass", out)
+        for text in (
+            "postgres://user:pass@db",
+            "postgres://user:password@db",
+            "docker://alpine:3.19.1-alpine@sha256:deadbeef",
+            "oci://alpine:3.19.1-alpine@sha256:deadbeef",
+            "https://example.com:80@evil.com",
+            f"postgres://user:{pw}?query=1@db",
+            f"postgres://user:{pw}#frag@db",
+            "postgres://user:pass\\word99@db",
+            "postgres://user:pass`word99@db",
+            "postgres://user:${DB_PASSWORD}@db",
+            "postgres://user:${db_password}@db",
+            "postgres://user:${dbPassword}@db",
+            "postgres://user:${var.db_password}@db",
+            "postgres://user:${process.env.DB_PASS}@db",
+            "postgres://user:${db-password}@db",
+            "postgres://admin:${S3cr3tPassw0rd}@db",
+            "postgres://user:%(password)s@db",
+            "postgres://user:%s@db",
+            "postgres://user:{password}@db",
+            "postgres://user:{{password}}@db",
+            "postgres://user:<password>@db",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(SecretScrubber.scrub(text), text)
+        basic_value = "RmFrZTpGYWtlRmFrZQ=="
+        for text in (
+            f'headers["Authorization"] = "Basic {basic_value}"',
+            f"HTTP_AUTHORIZATION=Basic {basic_value}",
+            f"HTTP_PROXY_AUTHORIZATION: Basic {basic_value}",
+            f"Authorization: Basic {basic_value}",
+        ):
+            with self.subTest(text=text):
+                out = SecretScrubber.scrub(text)
+                self.assertIn("[REDACTED_BASIC_AUTH]", out)
+                self.assertNotIn(basic_value, out)
+        self.assertEqual(
+            SecretScrubber.scrub("Authorization: Basic authentication"),
+            "Authorization: Basic authentication",
+        )
+        jwt = (
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+            ".eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ"
+            ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        )
+        out = SecretScrubber.scrub(f"Authorization: Basic {jwt}")
+        self.assertIn("[REDACTED_JWT_TOKEN]", out)
+        self.assertNotIn("eyJ", out)
+        once = SecretScrubber.scrub(f"https://user:{jwt}@example.com")
+        self.assertIn("[REDACTED_JWT_TOKEN]", once)
+        self.assertEqual(SecretScrubber.scrub(once), once)
+        pat = "ghp_" + "A" * 36
+        once = SecretScrubber.scrub(f"https://x-access-token:{pat}@github.com")
+        self.assertIn("[REDACTED_GITHUB_PAT]", once)
+        self.assertEqual(SecretScrubber.scrub(once), once)
+        long_glpat = "glpat-" + "aB3_-" * 30
+        self.assertEqual(
+            SecretScrubber.scrub(long_glpat), "[REDACTED_GITLAB_TOKEN]"
+        )
+        routable_glpat = "glpat-" + "aB3_-" * 6 + ".01." + "xY9" * 4
+        self.assertEqual(
+            SecretScrubber.scrub(routable_glpat), "[REDACTED_GITLAB_TOKEN]"
+        )
+
+    def test_lookalikes_and_placeholders_are_left_alone(self):
+        for text in (
+            "hf_hub_download",
+            "npm_config_cache=/tmp/npm",
+            "https://user@github.com/org/repo.git",
+            "postgres://user:${DB_PASSWORD}@db:5432/app",
+            "postgres://user:%(password)s@db/app",
+            "https://example.com:8443/path",
+            "git@github.com:org/repo.git",
+            "mailto:someone@example.com",
+            "Basic authentication is supported via the Authorization header.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(SecretScrubber.scrub(text), text)
+
+
 if __name__ == "__main__":
     unittest.main()
