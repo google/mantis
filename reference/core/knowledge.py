@@ -290,6 +290,16 @@ def _keeps_over_later(kept: Dict[str, Any], later: Dict[str, Any]) -> bool:
     return kept_rank >= 4 and kept_rank > finding_assurance_rank(later.get("status"))
 
 
+def _path_in_repo(raw: str, run_id: Any, repo_root: str, roots_map: Dict[str, str]) -> str:
+    """`raw`, a path of a run that recorded its root, relative to `repo_root`, or ''
+    when it is outside. A `:line` suffix is kept."""
+    from core.database import _strip_line_suffix, resolve_finding_path_for_root
+
+    path = _strip_line_suffix(raw)
+    rel = resolve_finding_path_for_root(path, run_id, repo_root, roots_map)[1]
+    return rel + raw.strip()[len(path):] if rel else ""
+
+
 def _export_findings(
     conn: sqlite3.Connection,
     repo_root: Optional[str],
@@ -324,6 +334,13 @@ def _export_findings(
     out: List[Dict[str, Any]] = []
     for row in latest.values():
         r = dict(row)
+        if repo_root and rmap.get(str(r.get("run_id") or "").strip()):
+            # The run may have scanned a sub-directory (or a parent) of the repository.
+            r["filepath"] = _path_in_repo(str(r.get("filepath") or ""), r["run_id"], repo_root, rmap)
+            if not r["filepath"]:
+                continue
+            r["code_paths"] = [_path_in_repo(x, r["run_id"], repo_root, rmap) or x
+                               for x in _parse_list(r.get("code_paths")) if isinstance(x, str)]
         raw_fp = str(r.get("filepath") or "")
         if os.path.isabs(raw_fp):
             if repo_root:

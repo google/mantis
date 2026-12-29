@@ -99,6 +99,28 @@ class TestExport(unittest.TestCase):
         self.assertEqual(posture, ["dynamic_confirmed"])
         self.assertEqual(exported, posture)
 
+    def test_paths_of_a_sub_directory_or_parent_scan_are_relative_to_the_repo(self):
+        from core.database import record_run
+
+        db = os.path.join(self.tmp, "roots.db")
+        init_db(db)
+        for run_id, root, path in (("sub", "src", "app.py"), ("full", "", "src/util.py"), ("full", "", "top.py")):
+            record_run(db, run_id, "m", metadata={"target_root": os.path.join(self.repo, root).rstrip("/")})
+            write_findings(db, path, [{"title": f"XSS in {path}", "severity": "HIGH", "description": "d",
+                                       "line_numbers": [4], "filepath": path, "cwe": "CWE-79",
+                                       "code_paths": [f"{path}:4"]}], run_id=run_id)
+
+        def exported(root):
+            shutil.rmtree(self.out, ignore_errors=True)
+            K.export_knowledge(db, os.path.join(root, K.KNOWLEDGE_DIR), repo_root=root)
+            lines = Path(root, K.KNOWLEDGE_DIR, K.FINDINGS).read_text().splitlines()
+            return [(r["filepath"], r["code_paths"]) for r in map(json.loads, lines)]
+
+        self.assertEqual(exported(self.repo), [("src/app.py", ["src/app.py:4"]), ("src/util.py", ["src/util.py:4"]),
+                                               ("top.py", ["top.py:4"])])
+        self.assertEqual(exported(os.path.join(self.repo, "src")),
+                         [("app.py", ["app.py:4"]), ("util.py", ["util.py:4"])])
+
     def test_export_writes_every_file_scrubbed_and_relative(self):
         counts = K.export_knowledge(self.db, self.out, repo_root=self.repo)
         self.assertEqual(counts["findings"], 3)
