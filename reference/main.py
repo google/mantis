@@ -4347,6 +4347,8 @@ async def pipeline(
     max_input_tokens: Optional[int] = None,
     no_memory: bool = False,
     intra_run_learning: bool = False,
+    stage_model_overrides: Optional[dict[str, str]] = None,
+    enable_fork: Optional[bool] = None,
 ):
     """Main pipeline loop compiled declaratively from JSON specification."""
     if max_input_tokens is not None and max_input_tokens > 0:
@@ -4378,6 +4380,11 @@ async def pipeline(
         banner_resume_flags["--db"] = db_override
     if model_override:
         banner_resume_flags["--model"] = model_override
+    if stage_model_overrides:
+        banner_resume_flags["--stage-model"] = [
+            f"{node_id}={stage_model}"
+            for node_id, stage_model in sorted(stage_model_overrides.items())
+        ]
     if api_base_override:
         banner_resume_flags["--api-base"] = api_base_override
     if sandbox_override and isinstance(sandbox_override, str):
@@ -4431,6 +4438,8 @@ async def pipeline(
     )
     if no_memory:
         banner_resume_flags["--no-memory"] = True
+    if enable_fork is False:
+        banner_resume_flags["--no-fork"] = True
     if intra_run_learning:
         banner_resume_flags["--intra-run-learning"] = True
     if focus:
@@ -4494,6 +4503,8 @@ async def pipeline(
             reasoning_effort_override=reasoning_effort_override,
             load_local=effective_load_local,
             depth_reasoning_effort=depth_reasoning_effort,
+            stage_model_overrides=stage_model_overrides,
+            enable_fork=enable_fork,
         )
     except ConfigValidationError as e:
         print(f"Configuration Error: {e}", file=sys.stderr)
@@ -4810,6 +4821,8 @@ async def pipeline(
                         reasoning_effort_override=reasoning_effort_override,
                         load_local=effective_load_local,
                         depth_reasoning_effort=depth_reasoning_effort,
+                        stage_model_overrides=stage_model_overrides,
+                        enable_fork=enable_fork,
                     )
                     reloaded_cfg["db_path"] = db_path
                     reloaded_cfg["rescan_changed_harness"] = bool(rescan_changed_harness)
@@ -6562,6 +6575,8 @@ async def pipeline(
                 reasoning_effort_override=reasoning_effort_override,
                 load_local=effective_load_local,
                 depth_reasoning_effort=depth_reasoning_effort,
+                stage_model_overrides=stage_model_overrides,
+                enable_fork=enable_fork,
             )
             worker_app = App(
                 name=APP_NAME,
