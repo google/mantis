@@ -1085,7 +1085,38 @@ def resolve_ancestor_lineage(
         except sqlite3.OperationalError:
             return False
 
+    def _lines(raw: Any) -> List[int]:
+        try:
+            values = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError:
+            return []
+        if not isinstance(values, (list, tuple)):
+            return []
+        return [x for x in values if isinstance(x, int) and not isinstance(x, bool)]
+
+    def _nearest_lineage(matches: List[tuple]) -> str:
+        """The matching lineage nearest to the incoming lines; `matches` holds
+        (lineage, run_id, pass_index, line_numbers), newest first. Two reports of
+        one pass more than 8 lines apart are two defects (as in write_findings),
+        so the lineage of the other one is not a candidate."""
+        incoming = _lines(line_numbers)
+        distance: Dict[str, float] = {}
+        taken = set()
+        for lineage, cand_run_id, cand_pass, cand_raw in matches:
+            cand = _lines(cand_raw)
+            gap = min((abs(a - b) for a in incoming for b in cand), default=float("inf"))
+            if (
+                incoming and cand and gap > 8
+                and current_run_id and str(cand_run_id or "") == current_run_id
+                and cand_pass == current_pass_index
+            ):
+                taken.add(lineage)
+            distance[lineage] = min(gap, distance.get(lineage, gap))
+        free = [lin for lin in distance if lin not in taken]
+        return min(free, key=lambda lin: distance[lin]) if free else ""
+
     # 1. Exact Stable Content Signature Match (< 1ms, 0 tokens)
+    matches: List[tuple] = []
     if signature or prose_sig or bare_sig:
         try:
             cursor.execute("""
@@ -1132,15 +1163,19 @@ def resolve_ancestor_lineage(
                 continue
             if _lineage_has_conflicting_qualified_symbol(str(row[0])):
                 continue
-            if signature and row_sig == signature:
-                return str(row[0])
-            if bare_sig and row_sig == bare_sig and not row_qual:
-                return str(row[0])
-            if prose_sig and (row_prose_sig == prose_sig or row_sig == prose_sig):
-                return str(row[0])
+            if (
+                (signature and row_sig == signature)
+                or (bare_sig and row_sig == bare_sig and not row_qual)
+                or (prose_sig and (row_prose_sig == prose_sig or row_sig == prose_sig))
+            ):
+                matches.append((str(row[0]), row[1], row_pass, row_lines))
+        nearest = _nearest_lineage(matches)
+        if nearest:
+            return nearest
 
     # 2. File + Normalized CWE + Grounded Target Symbol Match
     if norm_sym and norm_fp:
+        matches = []
         try:
             cursor.execute("""
                 SELECT lineage_id, run_id, target_symbol, symbol_source,
@@ -1175,7 +1210,10 @@ def resolve_ancestor_lineage(
             if _lineage_has_conflicting_qualified_symbol(str(cand[0])):
                 continue
             if cand_sym and cand_sym == norm_sym:
-                return str(cand[0])
+                matches.append((str(cand[0]), cand[1], cand_pass, cand_lines))
+        nearest = _nearest_lineage(matches)
+        if nearest:
+            return nearest
 
     # 3. Strict Line Proximity Match on exact filepath if and only if symbol is empty
     if not norm_sym and norm_fp and line_numbers and line_numbers != "[]":

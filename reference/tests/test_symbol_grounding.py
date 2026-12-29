@@ -250,6 +250,22 @@ class WriteFindingsGroundingTest(unittest.TestCase):
             "this is one tracked defect, not two.",
         )
 
+    def test_two_distant_defects_of_one_class_keep_their_own_lineage(self):
+        db_path = self._workspace(with_catalog=False)
+
+        def report(run_id, *lines):
+            write_findings(db_path, "app/queries.py", [
+                {"title": "SQL injection", "description": "user input reaches the query", "severity": "HIGH",
+                 "cwe": "CWE-89", "line_numbers": [line]} for line in lines], run_id=run_id)
+            return _lineages(db_path)[-len(lines):]
+
+        first = report("r1", 3, 105)
+        self.assertNotEqual(first[0], first[1])
+        self.assertEqual(report("r2", 5, 107), first)
+        self.assertEqual(report("r3", 107, 5), first[::-1])
+        # One defect that moved a long way is still the same defect in a later run.
+        self.assertIn(report("r4", 300)[0], first)
+
     def test_without_a_catalog_the_same_rephrasing_splits_lineage(self):
         # Anti-vacuity for the test above, and a record of the exact failure
         # mode grounding exists to close. If this ever starts PASSING with one
