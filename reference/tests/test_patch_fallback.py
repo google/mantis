@@ -53,7 +53,7 @@ class PythonApplierTest(unittest.TestCase):
         self.repo.mkdir()
 
     def _run(self, diff: str, strip: int = 1):
-        (self.repo / PF.PATCH_FILE_NAME).write_text(diff, encoding="utf-8")
+        (self.repo / PF.PATCH_FILE_NAME).write_bytes(diff.encode("utf-8"))
         shutil.copy(self.script, self.repo / PF.PATCH_SCRIPT_NAME)
         p = subprocess.run([sys.executable, *PF.fallback_argv(strip=strip)[1:]], cwd=str(self.repo),
                            capture_output=True, text=True)
@@ -136,6 +136,63 @@ class PythonApplierTest(unittest.TestCase):
         rc, out = self._run("--- a/w.txt\r\n+++ b/w.txt\r\n@@ -1,2 +1,2 @@\r\n a\r\n-b\r\n+B\r\n")
         self.assertEqual(rc, 0, out)
         self.assertEqual(target.read_bytes(), b"a\nB\n")
+        # The same for a CRLF file, whose lines then end in \r\r\n in the diff.
+        target.write_bytes(b"a\r\nb\r\n")
+        rc, out = self._run("--- a/w.txt\r\n+++ b/w.txt\r\n@@ -1,2 +1,2 @@\r\n a\r\r\n-b\r\r\n+B\r\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(target.read_bytes(), b"a\r\nB\r\n")
+
+    def test_a_hunk_body_that_looks_like_a_crlf_header_keeps_its_crs(self):
+        target = self.repo / "w.sql"
+        target.write_bytes(b"-- old\r\nb\r\n")
+        rc, out = self._run("--- a/w.sql\n+++ b/w.sql\n@@ -1,2 +1,2 @@\n--- old\r\n+++ new\r\n b\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(target.read_bytes(), b"++ new\r\nb\r\n")
+
+    def test_each_section_decides_on_its_own_crs(self):
+        lf, crlf = self.repo / "lf.txt", self.repo / "crlf.txt"
+        lf.write_bytes(b"a\n")
+        crlf.write_bytes(b"a\r\n")
+        rc, out = self._run("--- a/lf.txt\r\n+++ b/lf.txt\r\n@@ -1 +1 @@\r\n-a\r\n+A\r\n"
+                            "--- a/crlf.txt\n+++ b/crlf.txt\n@@ -1 +1 @@\n-a\r\n+A\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(lf.read_bytes(), b"A\n")
+        self.assertEqual(crlf.read_bytes(), b"A\r\n")
+
+    def test_a_new_crlf_file_after_a_converted_section_keeps_its_crs(self):
+        self._write("lf.txt", "a\n")
+        rc, out = self._run("--- a/lf.txt\r\n+++ b/lf.txt\r\n@@ -1 +1 @@\r\n-a\r\n+A\r\n"
+                            "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hi\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.repo / "new.txt").read_bytes(), b"hi\r\n")
+
+    def test_a_cr_on_one_header_line_only_is_not_a_converted_diff(self):
+        target = self.repo / "w.txt"
+        for ends in (("\r\n", "\n"), ("\n", "\r\n")):
+            target.write_bytes(b"a\r\n")
+            rc, out = self._run("--- a/w.txt%s+++ b/w.txt%s@@ -1 +1 @@\n-a\r\n+A\r\n" % ends)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(target.read_bytes(), b"A\r\n")
+
+    def test_a_diff_on_stdin_keeps_its_bytes(self):
+        target = self.repo / "w.txt"
+        target.write_bytes(b"\xe9\r\n")
+        p = subprocess.run([sys.executable, str(self.script), "-p1"], cwd=str(self.repo), capture_output=True,
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                           input=b"--- a/w.txt\n+++ b/w.txt\n@@ -1 +1 @@\n-\xe9\r\n+\xe8\r\n")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(target.read_bytes(), b"\xe8\r\n")
+
+    def test_a_section_sees_a_file_created_or_deleted_by_an_earlier_one(self):
+        create = "--- /dev/null\n+++ b/t.txt\n@@ -0,0 +1 @@\n+a\n"
+        modify = "--- a/t.txt\n+++ b/t.txt\n@@ -1 +1 @@\n-a\n+b\n"
+        rc, out = self._run(create + modify)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.repo / "t.txt").read_text(), "b\n")
+        rc, out = self._run("--- a/t.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-b\n" + modify)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("can't find file to patch: t.txt", out)
+        self.assertEqual((self.repo / "t.txt").read_text(), "b\n")
 
     def test_strip_zero_and_missing_file(self):
         self._write("z.txt", "a\n")

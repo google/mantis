@@ -80,6 +80,8 @@ def parse(diff_text):
         i += 1
         if i >= n or not lines[i].startswith("+++ "):
             raise SystemExit("malformed diff: '---' without '+++' near line %d" % i)
+        # CRs on both header lines: the section was converted, not the file.
+        strip_cr = line.endswith("\r\n") and lines[i].endswith("\r\n")
         new_raw = lines[i][4:].rstrip("\r\n")
         i += 1
         hunks = []
@@ -95,6 +97,8 @@ def parse(diff_text):
             seen_old = seen_new = 0
             while i < n and (seen_old < old_len or seen_new < new_len):
                 hl = lines[i]
+                if strip_cr and hl.endswith("\r\n"):
+                    hl = hl[:-2] + "\n"
                 if hl.startswith("\\"):
                     # "\ No newline at end of file": strip the newline we added
                     # to the previous body line.
@@ -176,10 +180,7 @@ def main(argv):
         with open(patch_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
             diff_text = fh.read()
     else:
-        diff_text = sys.stdin.read()
-    # CRs on the header lines too: the diff itself was converted, not the file.
-    if re.search(r"^--- [^\n]*\r\n\+\+\+ ", diff_text, re.M):
-        diff_text = diff_text.replace("\r\n", "\n")
+        diff_text = sys.stdin.buffer.read().decode("utf-8", errors="surrogateescape")
 
     files = parse(diff_text)
     if not files:
