@@ -152,6 +152,36 @@ class TestParseUnifiedDiff(unittest.TestCase):
             mcp_server.parse_diff_moves(diff), {"renamed": {}, "deleted": ["g\u00e9.bin"]}
         )
 
+    def test_a_header_line_after_the_header_does_not_drop_the_file(self):
+        head = "diff --git a/app.py b/app.py\n"
+        body = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a\n+b\n"
+        late = "deleted file mode 100644\n"
+        for diff, expected in (
+            (head + body + late, {"app.py": [1]}),
+            (head + body + late + "@@ -5 +5 @@\n-a\n+b\n", {"app.py": [1, 5]}),
+            (head + body + "--- a/clean.py\n+++ b/clean.py\n" + late, {"app.py": [1], "clean.py": []}),
+            (head + "Binary files a/app.py and b/app.py differ\n" + late, {"app.py": []}),
+            (head + "@@ -1 +1 @@\n-a\n+b\n" + late, {"app.py": []}),
+            (head + "old mode 100644\n" + late, {}),
+        ):
+            with self.subTest(diff=diff):
+                self.assertEqual(mcp_server.parse_unified_diff(diff), expected)
+
+    def test_a_deletion_without_a_mode_line_is_not_listed(self):
+        gone = "--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
+        head = "diff --git a/gone.py b/gone.py\n"
+        self.assertEqual(mcp_server.parse_unified_diff(head + gone), {})
+        # another file's deletion under this header, or a file listed earlier, stays
+        self.assertEqual(
+            mcp_server.parse_unified_diff("diff --git a/app.py b/app.py\n" + gone), {"app.py": []}
+        )
+        edit = "--- a/gone.py\n+++ b/gone.py\n@@ -1 +1 @@\n-a\n+b\n"
+        self.assertEqual(mcp_server.parse_unified_diff(edit + head + gone), {"gone.py": [1]})
+
+    def test_a_header_naming_two_files_or_no_copy_target_lists_nothing(self):
+        for diff in ("diff --git a/xXb/x\n", "copy to \n"):
+            self.assertEqual(mcp_server.parse_unified_diff(diff), {})
+
     def test_multiple_files_and_hunks(self):
         diff = (
             "--- a/x.py\n"

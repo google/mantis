@@ -624,6 +624,8 @@ def _git_header_path(raw: str) -> str:
     """
     rest = raw[len("diff --git "):]
     half = len(rest) // 2
+    if len(rest) % 2 == 0 or rest[half] != " ":
+        return ""
     old = _unescape_git_path(rest[:half])
     return old if old == _unescape_git_path(rest[half + 1:]) else ""
 
@@ -857,6 +859,12 @@ def parse_diff_moves(diff_text: str) -> Dict[str, Any]:
     return {"renamed": renamed, "deleted": deleted}
 
 
+# Lines that may stand between a `diff --git` line and the line that says the
+# file is deleted, renamed or copied.
+_GIT_HEADER_LINES = ("old mode ", "new mode ", "similarity index ", "dissimilarity index ",
+                     "index ", "rename from ", "copy from ", "--- ")
+
+
 def parse_unified_diff(diff_text: str) -> Dict[str, List[int]]:
     """New-side changed line numbers per file from a unified diff. Never raises.
 
@@ -872,7 +880,8 @@ def parse_unified_diff(diff_text: str) -> Dict[str, List[int]]:
     """
     changed: Dict[str, List[int]] = {}
     current = ""
-    header_only = ""  # known from `diff --git` alone so far
+    header_only = ""  # added by the `diff --git` line of the open header
+    old_path = ""  # the `--- ` path of that header
     new_line = 0
     old_left = 0  # old-side lines still owed by the open hunk
     new_left = 0  # new-side lines still owed by the open hunk
@@ -903,11 +912,15 @@ def parse_unified_diff(diff_text: str) -> Dict[str, List[int]]:
         if raw.startswith("diff --git "):
             path = _git_header_path(raw)
             header_only = path if path not in changed else ""
+            old_path = ""
             if header_only:
                 changed[path] = []
             continue
         if raw.startswith("copy to "):
-            changed.setdefault(_unescape_git_path(raw[len("copy to "):], strip_prefix=False), [])
+            path = _unescape_git_path(raw[len("copy to "):], strip_prefix=False)
+            if path:
+                changed.setdefault(path, [])
+            header_only = ""
             continue
         if raw.startswith("deleted file mode ") and header_only:
             del changed[header_only]
@@ -918,7 +931,14 @@ def parse_unified_diff(diff_text: str) -> Dict[str, List[int]]:
             current = "" if path == "/dev/null" else path
             if current:
                 changed.setdefault(current, [])
+            elif header_only and old_path == header_only:
+                del changed[header_only]  # deleted, without a `deleted file mode` line
+            header_only = ""
             continue
+        if raw.startswith("--- "):
+            old_path = _unescape_git_path(raw[4:], strip_prefix=True)
+        elif not raw.startswith(_GIT_HEADER_LINES):
+            header_only = ""  # the header is over: a later line is not about this file
         m = _HUNK_RE.match(raw)
         if m:
             old_left = int(m.group(1)) if m.group(1) is not None else 1
