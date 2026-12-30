@@ -2884,9 +2884,22 @@ def resolve_scan_targets(
 
     targets: list[str] = []
     seen: set[str] = set()
+    has_directory = False
     for slice_spec in astm.get("slices", []):
         for rel in slice_spec.get("root_paths", []):
             if rel in (".", ""):
+                # The files at the root. A campaign over the root would span every
+                # other one, so each file is its own, as in changed mode.
+                at_root = [key for key in map(os.path.realpath, discovered_files)
+                           if os.path.dirname(key) == str(base) and key not in seen]
+                seen.update(at_root)
+                targets.extend(at_root[:max_slices])
+                if len(at_root) > max_slices:
+                    print(
+                        f"Scanning {max_slices} of {len(at_root)} source files at the repository "
+                        f"root (max_slices); scan_mode={SCAN_MODE_FILE_BY_FILE} covers every file.",
+                        file=sys.stderr,
+                    )
                 continue
             # Slice roots are derived from repository content, so they are re-validated
             # through CP-3 and re-checked for containment rather than trusted because
@@ -2898,12 +2911,13 @@ def resolve_scan_targets(
                 resolved.relative_to(base)
             except ValueError:
                 continue
+            has_directory = True
             key = str(resolved)
             if key not in seen:
                 seen.add(key)
                 targets.append(key)
 
-    if not targets:
+    if not has_directory:
         return whole
     return targets, astm, SCAN_MODE_CROSS_FUNCTIONAL
 

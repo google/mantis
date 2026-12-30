@@ -4512,6 +4512,34 @@ class TestSliceScopingWiring(unittest.TestCase):
             [str(self.resolved_root / "alpha"), str(self.resolved_root / "beta")],
         )
 
+    def test_files_at_the_root_are_scanned_when_their_slice_is_selected(self):
+        """The root slice was skipped, so an app.py beside its packages was never opened."""
+        from unittest.mock import patch
+
+        from main import resolve_scan_targets
+
+        for name in ("app.py", "wsgi.py"):
+            (self.resolved_root / name).write_text("x = 1\n", encoding="utf-8")
+        at_root = [str(self.resolved_root / n) for n in ("app.py", "wsgi.py")]
+        alpha = str(self.resolved_root / "alpha")
+        for roots, expected in (
+            (["alpha", "."], [alpha, *at_root]),
+            ([".", "alpha"], [*at_root, alpha]),
+            (["alpha"], [alpha]),
+            (["."], [str(self.root)]),  # nothing but the root: one campaign over it
+        ):
+            astm = {"provenance": {}, "slices": [{"root_paths": [r]} for r in roots]}
+            with self.subTest(roots=roots), patch("core.surveyor.survey", return_value=astm):
+                targets, _astm, _mode = resolve_scan_targets(self.root, {}, self.many_files + at_root)
+                self.assertEqual([os.path.realpath(t) for t in targets], [os.path.realpath(t) for t in expected])
+
+        many = [str(self.resolved_root / f"m{i:02}.py") for i in range(30)]
+        astm = {"provenance": {}, "slices": [{"root_paths": ["."]}, {"root_paths": ["alpha"]}]}
+        with patch("core.surveyor.survey", return_value=astm):
+            targets, _astm, _mode = resolve_scan_targets(
+                self.root, {"surveyor": {"max_slices": 4}}, self.many_files + many)
+        self.assertEqual(targets, [*many[:4], alpha])
+
     def test_empty_slice_set_falls_back_rather_than_scanning_nothing(self):
         """Scanning zero targets would report a clean run having looked at nothing."""
         from unittest.mock import patch
