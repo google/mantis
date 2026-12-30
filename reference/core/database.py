@@ -2157,35 +2157,39 @@ def archive_finding(db_path: str, lineage_id: str, note: str = "") -> int:
         return 0
 
 
-def move_findings(db_path: str, renamed: Dict[str, str]) -> int:
+def move_findings(db_path: str, renamed: Dict[str, str]) -> Dict[int, str]:
     """Moves findings from each old path to its new one (`{old: new}`), so they
-    follow a renamed file. Returns the number of rows moved.
+    follow a renamed file. Returns {row id: old path} of the rows moved.
 
     The signature contains the path: it is rebuilt when the row's own text gives
     the stored one, and dropped otherwise, so it never points at the old file.
     """
-    moved = 0
+    moved: Dict[int, str] = {}
     with _db(db_path) as conn:
         rows = conn.execute(
             "SELECT id, filepath, title, cwe, description, signature, code_paths FROM findings"
         ).fetchall()
         for fid, old, title, cwe, desc, signature, code_paths in rows:
             new = renamed.get(str(old or ""))
-            if not new:
+            if not old or not new or new == old:
                 continue
             text = {"title": title or "", "cwe": cwe or "", "description": desc or ""}
             known = signature and signature == compute_stable_signature(old, **text)
             try:
-                paths = [new + p[len(old):] if isinstance(p, str) and _strip_line_suffix(p) == old else p
-                         for p in json.loads(code_paths or "[]")]
+                paths = json.loads(code_paths or "[]")
             except (TypeError, ValueError):
                 paths = []
+            if isinstance(paths, list):
+                # The old path alone or with a `:line` locator, not `old:dir/other.py`.
+                at_old = re.compile(re.escape(old) + r"(:[^\s/\\]+)?")
+                paths = [new + p.strip()[len(old):] if isinstance(p, str) and at_old.fullmatch(p.strip()) else p
+                         for p in paths]
             try:
                 conn.execute(
                     "UPDATE findings SET filepath = ?, signature = ?, prose_signature = NULL, code_paths = ? WHERE id = ?",
                     (new, compute_stable_signature(new, **text) if known else None, json.dumps(paths), fid),
                 )
-                moved += 1
+                moved[int(fid)] = old
             except sqlite3.IntegrityError:
                 pass  # the same row is already at the new path
     return moved

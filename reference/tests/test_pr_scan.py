@@ -25,6 +25,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1829,6 +1830,77 @@ class TestKnowledgeRefresh(KnowledgeCase):
         self.assertEqual((row["filepath"], row["code_paths"]), ("lib/moved.py", ["lib/moved.py:2", "other.py:1"]))
         self.assertEqual(row["signature"], compute_stable_signature("lib/moved.py", **text))
         self.assertNotIn(row["status"], ("archived", "false_positive"))
+
+    def rename_known(self, new, text=BASE_APP, edited=None, **fields):
+        """A base with the known finding (`fields` set on it) in app.py, then a
+        commit that renames the file to `new` (and edits it to `edited`)."""
+        _git(self.repo, "checkout", "-q", self.base)
+        src = self.repo / ".mantis/knowledge/findings.jsonl"
+        src.write_text(json.dumps({**json.loads(src.read_text()), **fields}) + "\n")
+        (self.repo / "app.py").write_text(text)
+        _git(self.repo, "commit", "-q", "--allow-empty", "-am", "known finding")
+        self.base = _git(self.repo, "rev-parse", "HEAD")
+        (self.repo / new).parent.mkdir(exist_ok=True)
+        _git(self.repo, "mv", "app.py", new)
+        (self.repo / new).write_text(edited or text)
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "rename")
+        _git(self.repo, "checkout", "-q", "-B", "main")
+
+    def exported_paths(self, out_dir):
+        return [json.loads(l)["filepath"] for l in (out_dir / "findings.jsonl").read_text().splitlines()]
+
+    @unittest.skipIf(os.name == "nt", "such names are not possible on Windows")
+    def test_a_rename_to_a_refused_name_keeps_the_finding_and_blocks(self):
+        for new in (" app.py", "pkg\\util.py"):
+            with self.subTest(new=new):
+                self.rename_known(new)
+                rc, out, out_dir = self.refresh(scan=fake_scan())
+                rep = self.report()
+                self.assertEqual(rep["verdict"], "BLOCK", rep["reasons"])
+                self.assertEqual(len(rep["findings"]), 1)
+                self.assertEqual(self.exported_paths(out_dir), ["app.py"])
+
+    def test_a_moved_finding_is_judged_as_renamed(self):
+        text = BASE_APP + "".join(f"\n\ndef f{n}():\n    return {n}\n" for n in range(8))
+        for edited in (None, text.replace("return 7", "return 70")):  # pure rename, unrelated edit
+            with self.subTest(edited=bool(edited)):
+                self.rename_known("moved.py", text=text, edited=edited, line_numbers=[1])
+                rc, out, out_dir = self.refresh(scan=fake_scan())
+                rep = self.report()
+                self.assertEqual(rep["verdict"], "BLOCK", rep["reasons"])
+                hit = rep["findings"][0]
+                self.assertEqual((hit["filepath"], hit["renamed_from"], hit["relationship"]),
+                                 ("moved.py", "app.py", "direct"))
+                self.assertEqual(self.exported_paths(out_dir), ["moved.py"])
+
+    def test_a_scan_does_not_import_a_moved_finding_again(self):
+        self.rename_known("moved.py", lineage_id="")
+        importing = lambda state, *a, **k: [sys.executable, "-c", (
+            f"import sys; sys.path.insert(0, {str(pr_scan._REF_ROOT)!r})\n"
+            "from core.knowledge import import_knowledge\n"
+            f"got = import_knowledge({state.db_path!r}, sys.argv[sys.argv.index('--import-knowledge') + 1],"
+            f" run_id='child', repo_root={str(self.repo)!r})\n"
+            "assert got['threat_model'], got")]
+        rc, out, out_dir = self.refresh(scan=importing)
+        self.assertEqual([r["returncode"] for r in self.report()["scan"]["results"]], [0])
+        self.assertEqual(self.exported_paths(out_dir), ["moved.py"])
+
+    def test_move_findings_rewrites_only_references_to_the_old_path(self):
+        from core.database import init_db, move_findings, read_findings, write_findings
+
+        db = str(Path(self.tmp) / "move.db")
+        init_db(db)
+        write_findings(db, "app.py", [{"title": "t", "severity": "HIGH", "description": "d", "filepath": "app.py"}],
+                       run_id="r")
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            conn.execute("UPDATE findings SET code_paths = ?",
+                         (json.dumps([" app.py:2", "app.py", "app.py:1/x.py", "my_app.py:2"]),))
+            conn.commit()
+        self.assertEqual(move_findings(db, {"app.py": "app.py", "": "x.py"}), {})
+        row = read_findings(db)[0]
+        self.assertEqual(move_findings(db, {"app.py": "new.py"}), {row["id"]: "app.py"})
+        self.assertEqual(read_findings(db)[0]["code_paths"], ["new.py:2", "new.py", "app.py:1/x.py", "my_app.py:2"])
 
     def test_a_base_export_that_cannot_be_imported_is_not_exported_over(self):
         _git(self.repo, "checkout", "-q", self.base)
