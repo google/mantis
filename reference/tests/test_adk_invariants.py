@@ -1412,6 +1412,21 @@ Claims a scanner verified it.
             req3 = self._ceiling_request(30_000)
             await cb3(callback_context=None, llm_request=req3)
             self.assertNotIn("[CONTINUATION", req3.config.system_instruction)
+            # Nor does a later blind pass over the same target.
+            ctx4 = RunContext(jail_dir="/tmp", db_path=db, target_file="a.py", run_id="r",
+                              pass_index=2, artifact_resource="a.py#pass2")
+            token4 = current_run_context.set(ctx4)
+            self.addCleanup(current_run_context.reset, token4)
+            self.assertEqual(gl._stored_handoff("researcher"), ("", 0))
+            cb4 = gl._make_node_context_ceiling_before_model_callback("researcher", model="m")
+            req4 = self._ceiling_request(30_000)
+            await cb4(callback_context=None, llm_request=req4)
+            self.assertNotIn("[CONTINUATION", req4.config.system_instruction)
+            # Its own handoff is found again, and leaves pass 1's alone.
+            gl._store_handoff("researcher", "HANDOFF pass 2", 3)
+            self.assertEqual(gl._stored_handoff("researcher"), ("HANDOFF pass 2", 3))
+            current_run_context.set(ctx2)
+            self.assertEqual(gl._stored_handoff("researcher"), ("HANDOFF v1", 1))
 
     def test_after_tool_guard_sizes_new_results_to_the_headroom_left(self):
         """Closing the gap between the per-response cap and the ceiling: a
@@ -2618,6 +2633,19 @@ Claims a scanner verified it.
         self.assertEqual(_stored_handoff("researcher"), ("", 0))
         self.assertIn("Check SQLi in login", restart_note)
         self.assertIn("SQLi in login", restart_note)
+
+        # Restarting pass 2 clears its own handoff, keeps pass 1's, and shows
+        # the blind pass nothing pass 1 saved.
+        _store_handoff("researcher", "pass 1 handoff", 2)
+        self.ctx.pass_index, self.ctx.artifact_resource = 2, f"{self.ctx.target_file}#pass2"
+        _store_handoff("researcher", "pass 2 handoff", 6)
+        restart_note = _prepare_overflow_restart_handoff(
+            self.db_path, self.ctx.run_id, self.ctx.target_file,
+            pass_resource=self.ctx.artifact_resource, pass_index=self.ctx.pass_index)
+        self.assertEqual(_stored_handoff("researcher"), ("", 0))
+        self.assertEqual(restart_note, "")
+        self.ctx.pass_index, self.ctx.artifact_resource = 1, ""
+        self.assertEqual(_stored_handoff("researcher"), ("pass 1 handoff", 2))
 
 
 if __name__ == "__main__":
