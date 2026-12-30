@@ -582,7 +582,15 @@ class TestPathContainment(unittest.TestCase):
         self.assertEqual(self.state.rel(str(self.repo / "app.py")), "app.py")
 
     def test_rel_never_strips_one_slash_into_an_absolute_path(self):
-        for name in (".//etc/passwd", ".///etc/passwd", ".//../outside.py", ".//app.py"):
+        for name in (
+            ".//etc/passwd",
+            ".///etc/passwd",
+            ".//../outside.py",
+            ".//app.py",
+            "./c:/x",
+            "./C:/x",
+            ".//c:/x",
+        ):
             self.assertEqual(self.state.rel(name), "", repr(name))
 
     def test_was_at_never_probes_outside_the_repo(self):

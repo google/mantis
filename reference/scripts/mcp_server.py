@@ -227,7 +227,11 @@ class MantisState:
         else:
             while clean.startswith("./"):
                 clean = clean[2:]
-            if clean.startswith("/"):
+            # After dot-segment stripping, reject both POSIX roots and Windows
+            # drive paths (`./c:/x`), which Path treats as relative on POSIX.
+            if clean.startswith("/") or (
+                len(clean) >= 2 and clean[0].isalpha() and clean[1] == ":"
+            ):
                 return ""
         if ".." in Path(clean).parts:
             return ""
