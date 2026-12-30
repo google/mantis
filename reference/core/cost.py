@@ -2424,6 +2424,77 @@ def git_blob_identities(repo_root: str, commit: str, rel_paths: Iterable[str]) -
     return out
 
 
+def _campaign_order(conn: sqlite3.Connection) -> tuple[dict, dict]:
+    """`(latest, rank)` keyed by (run_id, target): the campaign's last ledger
+    row, which is its outcome (run_ledger's rule: a failed first try that a
+    retry finished is a finished campaign), oldest first, and the id of its
+    last completed row, which is when its content was examined."""
+    latest: dict = {}
+    rank: dict = {}
+    for row_id, run_id, target, meta in conn.execute(
+            "SELECT id, run_id, target, metadata_json FROM campaign_spend ORDER BY id").fetchall():
+        key = (str(run_id), str(target))
+        latest.pop(key, None)
+        latest[key] = (run_id, target, meta)
+        if not (_row_failed(meta) or _row_unexamined(meta) or _row_deleted_only(meta)):
+            rank[key] = row_id
+    return latest, rank
+
+
+def _content_rank(rank: dict, run_id: str, campaign_target: str, path: str) -> float:
+    """When a content row was examined, on the scale of _campaign_order. An
+    imported row names the repo root as its campaign, so its run's campaign over
+    the path or a parent directory counts. Unknown is newest: it stays last."""
+    if (run_id, campaign_target) in rank:
+        return rank[(run_id, campaign_target)]
+    probe = path
+    while (run_id, probe) not in rank:
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return float("inf")
+        probe = parent
+    return rank[(run_id, probe)]
+
+
+def _insert_backfilled(conn: sqlite3.Connection, planned: list) -> tuple[int, set]:
+    """Writes the `(key, identities)` of `planned` (oldest campaign first) in the
+    caller's transaction. Returns the rows added and the keys written.
+
+    Readers take a path's last row as current, so the rows of later campaigns
+    for the same path are moved behind each new one."""
+    _latest, rank = _campaign_order(conn)
+    have_content: set = set()
+    rows_at: dict = {}
+    for row_id, run_id, target, path in conn.execute(
+            "SELECT id, run_id, campaign_target, path FROM coverage_files ORDER BY id").fetchall():
+        have_content.add((str(run_id), str(target)))
+        rows_at.setdefault(os.path.realpath(path), []).append(
+            (_content_rank(rank, str(run_id), str(target), str(path)), row_id))
+    cols = ", ".join(f'"{r[1]}"' for r in conn.execute("PRAGMA table_info(coverage_files)").fetchall() if r[1] != "id")
+    added = 0
+    written: set = set()
+    for key, identities in planned:
+        if key in have_content or key not in rank:
+            continue
+        for path, content_hash, size, mtime_ns in identities:
+            existing = rows_at.get(path, [])
+            new_id = conn.execute(
+                "INSERT INTO coverage_files (run_id, campaign_target, path, content_hash, size, mtime_ns) "
+                "VALUES (?, ?, ?, ?, ?, ?)", (*key, path, content_hash, size, mtime_ns)).lastrowid
+            placed = [r for r in existing if r[0] < rank[key]] + [(rank[key], new_id)]
+            for row_rank, row_id in existing:
+                if row_rank >= rank[key]:
+                    moved_id = conn.execute(
+                        f"INSERT INTO coverage_files ({cols}) SELECT {cols} FROM coverage_files WHERE id = ?",
+                        (row_id,)).lastrowid
+                    conn.execute("DELETE FROM coverage_files WHERE id = ?", (row_id,))
+                    placed.append((row_rank, moved_id))
+            rows_at[path] = placed
+            added += 1
+        written.add(key)
+    return added, written
+
+
 def backfill_coverage(db_path: str, target_root: str, discovered_files: Iterable[str],
                       at: Optional[str] = None, assume_unchanged: bool = False,
                       dry_run: bool = False) -> dict:
@@ -2433,7 +2504,8 @@ def backfill_coverage(db_path: str, target_root: str, discovered_files: Iterable
     "skipped": [(run_id, target, reason)], "rows": n}. Never raises on a
     campaign; a campaign whose content cannot be established is skipped
     with the reason, so the operator can supply --at or decide the tree is
-    unchanged. Campaigns that already have content rows are left alone.
+    unchanged. Campaigns that already have content rows are left alone, and
+    stay the current content of a path where they are the later ones.
 
     `discovered_files` is the target's source file list (main.discover_files
     with the operator's excludes): a directory campaign covered what that
@@ -2454,26 +2526,13 @@ def backfill_coverage(db_path: str, target_root: str, discovered_files: Iterable
         cols = {r[1] for r in conn.execute("PRAGMA table_info(campaign_spend)").fetchall()}
         if not cols:
             return summary
-        rows = conn.execute("SELECT run_id, target, metadata_json FROM campaign_spend ORDER BY id").fetchall()
-        content_rows = [(str(r[0]), str(r[1]), str(r[2])) for r in conn.execute(
-            "SELECT DISTINCT run_id, campaign_target, path FROM coverage_files").fetchall()]
+        latest, _rank = _campaign_order(conn)
+        have_content = {(str(r[0]), str(r[1])) for r in conn.execute(
+            "SELECT DISTINCT run_id, campaign_target FROM coverage_files").fetchall()}
     finally:
         conn.close()
 
-    # The latest ledger row of a campaign is its outcome (run_ledger's rule): a
-    # failed first try that a retry finished is a finished campaign.
-    latest: dict = {}
-    for run_id, target, meta in rows:
-        latest.pop((str(run_id), str(target)), None)
-        latest[(str(run_id), str(target))] = (run_id, target, meta)
-    have_content = {(r, t) for r, t, _p in content_rows}
-    # Readers take a path's last content row as current, so an older campaign
-    # must not add a row for a file that a later one already recorded.
-    order = {key: n for n, key in enumerate(latest)}
-    recorded_at: dict = {}
-    for r, t, p in content_rows:
-        p = os.path.realpath(p)
-        recorded_at[p] = max(recorded_at.get(p, -1), order.get((r, t), len(order)))
+    planned: list = []
     for key, (run_id, target, meta) in latest.items():
         # Like the coverage readers: a campaign that failed, read nothing or only
         # deleted files never recorded content, so none is invented for it.
@@ -2492,10 +2551,6 @@ def backfill_coverage(db_path: str, target_root: str, discovered_files: Iterable
             scope = [f for f in under_root if f.startswith(prefix)]
         if not scope:
             summary["skipped"].append((run_id, target, "no source files under the target now"))
-            continue
-        scope = [f for f in scope if recorded_at.get(f, -1) < order[key]]
-        if not scope:
-            summary["skipped"].append((run_id, target, "already has content rows"))
             continue
         rels = [os.path.relpath(f, root) for f in scope]
         commit = str(at or "").strip() or snapshots.get(str(run_id), "")
@@ -2519,7 +2574,25 @@ def backfill_coverage(db_path: str, target_root: str, discovered_files: Iterable
         if not identities:
             summary["skipped"].append((run_id, target, f"none of its files exist at {source}"))
             continue
-        if not dry_run:
-            summary["rows"] += record_coverage_files(db_path, run_id, target, identities)
+        planned.append((key, identities))
         summary["backfilled"].append((run_id, target, len(identities), source))
+    if dry_run or not planned:
+        return summary
+
+    # One transaction for all: a reader never sees a path with its rows half moved.
+    done = summary["backfilled"]
+    try:
+        conn = _connect(db_path)
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                summary["rows"], written = _insert_backfilled(conn, planned)
+        finally:
+            conn.close()
+        reason = "already has content rows"
+    except sqlite3.Error as exc:
+        summary["rows"], written = 0, set()
+        reason = f"database not written: {exc}"
+    summary["backfilled"] = [d for d in done if (str(d[0]), str(d[1])) in written]
+    summary["skipped"] += [(d[0], d[1], reason) for d in done if (str(d[0]), str(d[1])) not in written]
     return summary
