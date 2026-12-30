@@ -7731,6 +7731,58 @@ class TestLeadsFromOneAreaReachAnother(unittest.TestCase):
         for lead in leads:
             self.assertEqual(set(lead.keys()), {"kind", "subject", "rationale", "source"})
 
+    def _leads_in_run(self, repo, origin, area, db=""):
+        from core.correlator import generate_hypotheses
+
+        token = current_run_context.set(RunContext(jail_dir=str(repo), db_path=db))
+        try:
+            return generate_hypotheses(
+                self._memory([self._entry(origin, symbols=["parse_token"])]), str(repo / area)
+            )
+        finally:
+            current_run_context.reset(token)
+
+    def test_areas_that_share_a_directory_name_still_exchange_leads(self):
+        """`src` is not `services/billing/src`: a finding in one is a lead in the other,
+        and a finding in the scanned area itself still is not."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(os.path.realpath(tmp))
+            for origin, area, expected in (
+                ("src/token.py", "services/billing/src", ["parse_token"]),
+                ("services/billing/src/token.py", "src", ["parse_token"]),
+                ("main.py", "cmd/main.py", ["parse_token"]),
+                ("services/billing/src/token.py", "services/billing/src", []),
+                ("src/auth/token.py", "src", []),
+                ("cmd/main.py", "cmd/main.py", []),
+            ):
+                with self.subTest(origin=origin, area=area):
+                    leads = self._leads_in_run(repo, origin, area)
+                    self.assertEqual([h["subject"] for h in leads], expected)
+
+    def test_a_call_site_in_a_directory_of_the_same_name_is_not_in_this_area(self):
+        """Only the call inside the scanned `src` is named, not the one in the other."""
+        from core.structural_index import build_structural_index, state_dir_for_db
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(os.path.realpath(tmp)) / "repo"
+            for name, text in (
+                ("src/token.py", "def parse_token(raw):\n    return raw\n\n"
+                                 "def refresh(raw):\n    return parse_token(raw)\n"),
+                ("services/billing/src/orders.py",
+                 "def create_order(req):\n    return parse_token(req)\n"),
+            ):
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text(text, encoding="utf-8")
+            db = str(Path(tmp) / "k.db")
+            Path(db).touch()
+            build_structural_index(str(repo), state_dir_for_db(db), "snap_same_name")
+
+            leads = self._leads_in_run(repo, "src/token.py", "services/billing/src", db)
+            self.assertEqual([h["subject"] for h in leads], ["parse_token"])
+            self.assertIn(
+                "is called in this area (services/billing/src/orders.py:2)", leads[0]["rationale"]
+            )
+
 
 class TestARunDescribesItsOwnShape(unittest.TestCase):
     """M-6. There is no ground truth and never will be, so recall cannot be measured.

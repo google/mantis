@@ -67,6 +67,7 @@ grouping the reader can see and dismiss -- never a change in what the system bel
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -493,7 +494,10 @@ def generate_hypotheses(
         if not confirmed:
             return []
 
+        from core.memory import _canonicalize_for_match
+
         here = str(scan_item or "").replace("\\", "/").rstrip("/")
+        area = _canonicalize_for_match(here)
 
         def _is_here(origin: str) -> bool:
             """Whether a finding at `origin` already lives in the area being scanned.
@@ -506,6 +510,11 @@ def generate_hypotheses(
             """
             if not origin or not here:
                 return False
+            if area and not os.path.isabs(area):
+                # Both sides are relative to the repository, so `src` and
+                # `services/billing/src` are told apart.
+                placed = _canonicalize_for_match(origin)
+                return placed == area or placed.startswith(area + "/")
             # Every directory containing the finding, plus the finding itself.
             probe = origin
             while probe:
