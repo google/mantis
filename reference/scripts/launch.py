@@ -790,8 +790,12 @@ def run_launch(
         # Failure here is not fatal. Synthesis without a map is exactly the behaviour
         # that shipped before, so a surveyor problem costs specificity, not the run.
         try:
+            from core.exclusions import normalize_exclude_patterns
             from core.surveyor import survey
-            survey_astm = survey(str(target_path))
+
+            survey_astm = survey(str(target_path), exclude=normalize_exclude_patterns(
+                list(normalize_exclude_patterns((base_wf.get("config") or {}).get("exclude")))
+                + list(normalize_exclude_patterns(exclude))))
             top = survey_astm.get("slices", [])
             if top:
                 print(
