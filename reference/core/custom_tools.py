@@ -330,13 +330,11 @@ def _build_executable(name: str, cfg: Dict[str, Any]) -> Callable[..., Any]:
         # make this the one execution path whose output skipped both controls.
         from core.llm_gateway import SecretScrubber, wrap_untrusted_content
 
-        raw = str(
-            getattr(result, "stdout", "") or getattr(result, "output", "") or result
-        )
         # Like run_sandbox: a failed or timed-out tool must not read as a clean result.
+        stdout = str(getattr(result, "stdout", "") or getattr(result, "output", "") or "")
         stderr = str(getattr(result, "stderr", "") or "")
-        if stderr and stderr not in raw:
-            raw = f"{raw.rstrip()}\n{stderr}"
+        sep = "\n" if stdout and stderr and not stdout.endswith("\n") else ""
+        raw = f"{stdout}{sep}{stderr}" or str(result)
         code = getattr(result, "exit_code", None)
         status = "" if code is None else f"exit={code}\n"
         if getattr(result, "timed_out", False):
