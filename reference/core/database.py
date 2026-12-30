@@ -4007,6 +4007,7 @@ def export_okf_bundle(db_path: str, output_dir: str, run_id: Optional[str] = Non
             continue
 
         fm = {
+            "id": c.get("concept_id"),
             "type": c.get("type"),
             "title": c.get("title"),
             "status": c.get("status", "stable"),
@@ -4080,6 +4081,11 @@ def import_okf_bundle(
                         content = fh.read()
                     parsed = parse_okf_markdown(content, default_concept_id=rel_p)
                     if parsed:
+                        # The file's own id, when it is the one this name was made from:
+                        # an id taken from the name would gain a hash on every export.
+                        own_id = str(parse_okf_markdown(content)["concept_id"])
+                        if _okf_slug(own_id) == rel_p:
+                            parsed["concept_id"] = own_id
                         parsed["trust_tier"] = trust_tier
                         record_okf_concept(db_path, run_id, parsed)
                         record_artifact(
