@@ -7747,16 +7747,32 @@ class TestLeadsFromOneAreaReachAnother(unittest.TestCase):
         and a finding in the scanned area itself still is not."""
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(os.path.realpath(tmp))
+            (repo / "services/billing/src").mkdir(parents=True)
             for origin, area, expected in (
                 ("src/token.py", "services/billing/src", ["parse_token"]),
                 ("services/billing/src/token.py", "src", ["parse_token"]),
-                ("main.py", "cmd/main.py", ["parse_token"]),
+                ("src", "services/billing/src", ["parse_token"]),
                 ("services/billing/src/token.py", "services/billing/src", []),
                 ("src/auth/token.py", "src", []),
                 ("cmd/main.py", "cmd/main.py", []),
             ):
                 with self.subTest(origin=origin, area=area):
                     leads = self._leads_in_run(repo, origin, area)
+                    self.assertEqual([h["subject"] for h in leads], expected)
+
+    def test_a_single_file_is_not_handed_its_own_finding(self):
+        """Without --path-root a scan of `cmd/main.py` knows the file as `main.py`, so the
+        same finding is stored under either path, depending on the scan that wrote it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(os.path.realpath(tmp))
+            for root, origin, area, expected in (
+                (repo / "cmd", "cmd/main.py", "main.py", []),
+                (repo, "main.py", "cmd/main.py", []),
+                (repo / "cmd", "lib/main.py", "main.py", ["parse_token"]),
+                (repo, "lib/main.py", "cmd/main.py", ["parse_token"]),
+            ):
+                with self.subTest(root=root.name, origin=origin, area=area):
+                    leads = self._leads_in_run(root, origin, area)
                     self.assertEqual([h["subject"] for h in leads], expected)
 
     def test_a_call_site_in_a_directory_of_the_same_name_is_not_in_this_area(self):

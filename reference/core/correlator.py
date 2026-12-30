@@ -514,7 +514,11 @@ def generate_hypotheses(
                 # Both sides are relative to the repository, so `src` and
                 # `services/billing/src` are told apart.
                 placed = _canonicalize_for_match(origin)
-                return placed == area or placed.startswith(area + "/")
+                if placed == area or placed.startswith(area + "/"):
+                    return True
+                # A scan of one file without --path-root stores `cmd/main.py` as
+                # `main.py`, so for a file the ending has to be enough.
+                return not os.path.isdir(here) and here.endswith("/" + placed)
             # Every directory containing the finding, plus the finding itself.
             probe = origin
             while probe:
