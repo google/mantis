@@ -1021,6 +1021,26 @@ class LanguageCoverageTest(unittest.TestCase):
                     got = self._calls(fname, wrap % code)
                     self.assertEqual({e for e in got if e[1] == want[1]}, {want})
 
+    def test_a_guarded_elixir_function_keeps_its_name(self):
+        parser = _load_parser("elixir")
+        if parser is None:
+            self.skipTest("no parser for elixir")
+        src = (
+            "defmodule M do\n"
+            "  def pos(x) when x > 0 do\n    helper(x)\n  end\n"
+            "  defp guarded(x, y) when is_nil(x) and y > 1, do: helper(y)\n"
+            "  def two(x) when is_a(x) when is_b(x), do: x\n"
+            "  def bare when true, do: 1\n"
+            "  def plain(x), do: x\n"
+            "end\n"
+        )
+        unit = extract_unit("m.ex", src.encode(), "elixir", parser)
+        names = {s["symbol_id"]: s["qualified_name"] for s in unit["symbols"]}
+        self.assertEqual(sorted(set(names.values()) - {"<module>"}),
+                         ["M", "M.bare", "M.guarded", "M.plain", "M.pos", "M.two"])
+        self.assertEqual([(names[e["caller_id"]], e["callee_name"]) for e in unit["edges"]],
+                         [("M.pos", "helper"), ("M.guarded", "helper")])
+
     def test_chained_calls_store_no_growing_qualifier(self):
         for fname, src in (
             ("J.java", "class J { void m() { a" + ".b()[0]" * 80 + ".c(); } }\n"),
