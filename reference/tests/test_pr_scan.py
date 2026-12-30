@@ -556,6 +556,23 @@ class TestAnnotations(unittest.TestCase):
         self.assertNotIn(key, line)
         self.assertIn("Hardcoded key [REDACTED_AWS_KEY_ID] in config", line)
 
+    def test_a_credential_split_by_a_terminal_escape_is_redacted(self):
+        line = pr_scan.annotation("warning", "key AKIA\x1b[0mABCDEFGHIJKLMNOP in config")
+        self.assertEqual(line, "::warning::key [REDACTED_AWS_KEY_ID] in config")
+
+    def test_a_credential_in_the_title_property_is_redacted(self):
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        for title in (key, "AKIA\x1b[0mABCDEFGHIJKLMNOP"):
+            with self.subTest(title=title):
+                self.assertEqual(pr_scan.annotation("warning", "m", title=title),
+                                 "::warning title=[REDACTED_AWS_KEY_ID]::m")
+        # The severity is free text too, and is uppercased into the title.
+        [line] = pr_scan.render_annotations(self._report([
+            {"title": "t", "severity": key.lower(), "status": "reported",
+             "filepath": "a.py", "line_numbers": [4], "relationship": "direct"}]))
+        self.assertNotIn(key, line)
+        self.assertIn("title=Mantis%3A [REDACTED_AWS_KEY_ID]::", line)
+
     def _report(self, findings, fail_on="none"):
         return {"verdict": "REVIEW", "findings": findings, "fail_on": fail_on,
                 "scan": {"results": [], "skipped": []}}

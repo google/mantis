@@ -1804,8 +1804,8 @@ def annotation(level: str, message: str, file: str = "", line: Any = None,
                title: str = "") -> str:
     """One workflow command. Properties and data are escaped per GitHub's
     rules so a finding title cannot smuggle in a second command, and the
-    message is scrubbed: it goes to the job log and the diff."""
-    from core.llm_gateway import SecretScrubber
+    title and message are sanitized: they go to the job log and the diff."""
+    from core.llm_gateway import sanitize_egress_text
 
     props = []
     if file:
@@ -1813,9 +1813,9 @@ def annotation(level: str, message: str, file: str = "", line: Any = None,
     if isinstance(line, int) and not isinstance(line, bool) and line > 0:
         props.append(f"line={line}")
     if title:
-        props.append(f"title={_esc_prop(title)}")
+        props.append(f"title={_esc_prop(sanitize_egress_text(title))}")
     head = f"::{level}" + (" " + ",".join(props) if props else "")
-    return f"{head}::{_esc_data(SecretScrubber.scrub(message))}"
+    return f"{head}::{_esc_data(sanitize_egress_text(message))}"
 
 
 def _severity(f: Dict[str, Any]) -> str:
