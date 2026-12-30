@@ -1205,9 +1205,8 @@ def _gate_proposals(
                         rejected_paths += 1
                         continue
                 key = str(resolved)
-                if key in seen:
+                if key in seen or key in valid_targets:
                     continue
-                seen.add(key)
                 valid_targets.append(key)
 
             if not valid_targets:
@@ -1224,6 +1223,8 @@ def _gate_proposals(
             if len(valid_targets) > _MAX_GROUP_TARGETS:
                 trimmed_by_group += len(valid_targets) - _MAX_GROUP_TARGETS
                 valid_targets = valid_targets[:_MAX_GROUP_TARGETS]
+            # After the trim: a path cut here stays free for a later proposal.
+            seen.update(valid_targets)
 
             accepted.append(
                 {
