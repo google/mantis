@@ -65,7 +65,7 @@ from core.environments.staging import get_vetted_staging_files
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-_EXTRACTOR_SCHEMA_VERSION = 6
+_EXTRACTOR_SCHEMA_VERSION = 7
 EXTRACTOR_NAME = "tree-sitter"
 STATE_DIRNAME = "structural_index"
 
@@ -321,6 +321,17 @@ _NAME_LEAF_TYPES = frozenset({
     "command_name",       # bash, powershell
 })
 
+# `<T>` in `a.f<T>()`: never the called name. Its wrapper holds the name in some grammars.
+_TYPE_ARGUMENT_TYPES = frozenset({
+    "type_arguments",          # rust, scala, java, js/ts
+    "type_argument_list",      # csharp
+    "template_argument_list",  # cpp
+})
+_GENERIC_NAME_TYPES = frozenset({
+    "generic_name", "member_binding_expression",             # csharp
+    "template_method", "template_function", "template_type",  # cpp
+})
+
 
 # --- Extraction -----------------------------------------------------------------
 
@@ -573,10 +584,12 @@ def _rightmost_name_leaf(node) -> str:
                 return cur.text.decode("utf-8", errors="replace")
             except Exception:
                 return ""
-        kids = cur.named_children
+        kids = [k for k in cur.named_children if k.type not in _TYPE_ARGUMENT_TYPES]
         if not kids:
             return ""
         for kid in reversed(kids):
+            if kid.type in _GENERIC_NAME_TYPES:
+                break  # `a.f<T>`: the name is inside the last child, not beside it
             if kid.type in _NAME_LEAF_TYPES:
                 try:
                     return kid.text.decode("utf-8", errors="replace")
@@ -589,6 +602,8 @@ def _rightmost_name_leaf(node) -> str:
 
 def _target_qualifier(target) -> str:
     """Immediate static receiver of a member/qualified call target, else ''."""
+    if target is not None and target.type == "generic_function":  # rust, scala `a.f<T>`
+        target = target.child_by_field_name("function")
     if target is None or target.type in _NAME_LEAF_TYPES:
         return ""
     # Unwrap single-child expression / solidity struct_expression wrappers
@@ -609,7 +624,7 @@ def _target_qualifier(target) -> str:
         return ""
     recv = children[0]
     prop = children[-1]
-    if prop.type not in _NAME_LEAF_TYPES and target.type != "navigation_expression":
+    if prop.type not in _NAME_LEAF_TYPES | _GENERIC_NAME_TYPES and target.type != "navigation_expression":
         return ""
     if recv.type in _CALL_TYPES or "subscript" in recv.type or "index" in recv.type:
         return ""
