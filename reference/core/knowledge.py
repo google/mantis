@@ -135,12 +135,12 @@ def _scrub(text: Any, limit: int = MAX_TEXT_CHARS) -> str:
     direction- and width-changing characters removed."""
     if text is None:
         return ""
-    raw = _INVISIBLE_RE.sub("", str(text))
     try:
         from core.llm_gateway import sanitize_egress_text
 
-        out = sanitize_egress_text(raw)
+        out = sanitize_egress_text(str(text))
     except Exception:
+        raw = _INVISIBLE_RE.sub("", str(text))
         out = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", raw)
     return out[:limit]
 

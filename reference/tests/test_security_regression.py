@@ -1996,6 +1996,13 @@ class TestSecondRoundAuditRegressions(unittest.TestCase):
         # Tab and newline are preserved: sanitization must not destroy legitimate layout.
         self.assertEqual(strip_terminal_control("a\tb\nc"), "a\tb\nc")
 
+    def test_egress_sanitizer_strips_invisible_characters_before_credential_scrubbing(self):
+        from core.llm_gateway import sanitize_egress_data, sanitize_egress_text
+
+        split_key = "AKIA\u200bABCDEFGHIJKLMNOP"
+        self.assertEqual(sanitize_egress_text(split_key), "[REDACTED_AWS_KEY_ID]")
+        self.assertEqual(sanitize_egress_data({"note": split_key})["note"], "[REDACTED_AWS_KEY_ID]")
+
     def test_span_sanitizer_blocks_backtick_and_badge_breakout(self):
         """Values placed inside code spans/badges cannot terminate them or forge trust."""
         from core.llm_gateway import safe_markdown_span
