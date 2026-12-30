@@ -189,6 +189,16 @@ _BUDGET_ALIASES = {
 }
 
 
+def _canonical_budget(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """`raw` without unset keys and aliases. The canonical key wins over its
+    alias, as in BudgetConfig.from_dict, whatever their order."""
+    given = {k: v for k, v in raw.items() if v is not None}
+    return {
+        **{_BUDGET_ALIASES[k]: v for k, v in given.items() if k in _BUDGET_ALIASES},
+        **{k: v for k, v in given.items() if k not in _BUDGET_ALIASES},
+    }
+
+
 def apply_budget_overlay(workflow: Dict[str, Any], overlay: Dict[str, Any]) -> None:
     """Merges the `budget` of a workflow.local.json (top level or under
     `config`, which wins) over the workflow's own, key by key. The result goes
@@ -196,15 +206,20 @@ def apply_budget_overlay(workflow: Dict[str, Any], overlay: Dict[str, Any]) -> N
     merged: Dict[str, Any] = {}
     local_config = overlay.get("config")
     for raw in (overlay.get("budget"), local_config.get("budget") if isinstance(local_config, dict) else None):
-        if isinstance(raw, dict):
-            merged.update({_BUDGET_ALIASES.get(k, k): v for k, v in raw.items() if v is not None})
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            raise ValueError(f"Invalid budget in the local overlay: {raw!r}. Expected a JSON object.")
+        merged.update(_canonical_budget(raw))
     if not merged:
         return
     config = workflow.get("config")
-    base = workflow.get("budget") or (config.get("budget") if isinstance(config, dict) else None) or {}
-    if not isinstance(base, dict):
+    base = workflow.get("budget")
+    if base is None or base == {}:
+        base = config.get("budget") if isinstance(config, dict) else None
+    if base is not None and not isinstance(base, dict):
         return  # malformed: left for the workflow's own validation to report
-    workflow["budget"] = {**{_BUDGET_ALIASES.get(k, k): v for k, v in base.items()}, **merged}
+    workflow["budget"] = {**_canonical_budget(base or {}), **merged}
 
 
 def clamp_cache_discount(val: Any) -> float:

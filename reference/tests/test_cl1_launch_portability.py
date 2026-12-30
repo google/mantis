@@ -299,6 +299,41 @@ class TestStageModelInheritanceAndPreflight(unittest.TestCase):
                 self.assertEqual(load_workflow_dict(str(wf_copy))["budget"], {**shipped, **expected})
                 self.assertEqual(load_workflow_dict(str(wf_copy), load_local=False)["budget"], shipped)
 
+    def test_budget_overlay_keeps_limits_and_rejects_malformed_values(self):
+        from core.budget import BudgetConfig, apply_budget_overlay
+        from core.graph_loader import load_workflow_from_json
+
+        for base, overlay, expected in (
+            ({"budget": {}}, {"max_tokens": 1000, "token_budget": 5000}, 1000),
+            ({"budget": {"max_tokens": 1000, "token_budget": 5000}}, {"max_llm_calls": 10}, 1000),
+            ({"budget": {"token_budget": 1000, "max_tokens": None}}, {"max_llm_calls": 10}, 1000),
+            ({"budget": {"max_tokens": 1000, "token_budget": None}}, {"max_llm_calls": 10}, 1000),
+            ({"config": {"budget": {"token_budget": 1000, "max_tokens": None}}}, {"max_llm_calls": 10}, 1000),
+        ):
+            with self.subTest(base=base, overlay=overlay):
+                apply_budget_overlay(base, {"budget": overlay})
+                self.assertEqual(BudgetConfig.from_dict(base["budget"]).max_tokens, expected)
+        for empty in (None, {}):
+            workflow = {"budget": {"max_tokens": 1000}}
+            apply_budget_overlay(workflow, {"budget": empty, "config": {"budget": empty}})
+            self.assertEqual(workflow, {"budget": {"max_tokens": 1000}})
+
+        wf_copy = Path(self.tmp) / "workflow.json"
+        workflow = json.loads((_REF_ROOT / "workflow.json").read_text(encoding="utf-8"))
+        shipped = workflow["budget"]
+        local = Path(self.tmp) / "workflow.local.json"
+        model = {"default_model": "openai/gpt-4o"}
+        cases = [(shipped, {"config": model, "budget": bad}) for bad in ("1M", 1000, [], "", 0, False)]
+        cases += [(shipped, {"config": {**model, "budget": "1M"}})]
+        cases += [(bad, {"config": model, "budget": {"max_llm_calls": 10}}) for bad in ([], "", 0, False, "bad")]
+        for base, overlay in cases:
+            wf_copy.write_text(json.dumps({**workflow, "budget": base}), encoding="utf-8")
+            local.write_text(json.dumps(overlay), encoding="utf-8")
+            with self.subTest(base=base, overlay=overlay), \
+                    mock.patch.dict(os.environ, self._clean_provider_env(), clear=True), \
+                    self.assertRaises(ValueError):
+                load_workflow_from_json(str(wf_copy), load_local=True)
+
     def test_fast_model_routes_fast_tier_stages_and_preflight_catches_missing_secondary_creds(self):
         from core.graph_loader import load_workflow_from_json
         from scripts.configure import run_preflight_checks
