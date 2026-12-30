@@ -945,22 +945,54 @@ Claims a scanner verified it.
 
         cfg = GlobalConfig()
         self.assertFalse(cfg.enable_compaction, "off unless the operator turns it on")
-        self.assertEqual(cfg.compaction_token_threshold, 500000)
+        self.assertIsNone(cfg.compaction_token_threshold)
         self.assertEqual(cfg.compaction_event_retention, 50)
         self.assertTrue(cfg.enable_context_cache)
 
+        import ast
         import inspect
+        import textwrap
 
         import main
-        self.assertIn('config.get("enable_compaction", False)', inspect.getsource(main.pipeline))
-
         from core.compactor import MantisEventsSummarizer
-        from core.config import ResilientLiteLlm
+        from core.config import ResilientLiteLlm, resolve_compaction_token_threshold
+
+        pipeline_src = inspect.getsource(main.pipeline)
+        self.assertIn('config.get("enable_compaction", False)', pipeline_src)
+        self.assertIs(main.resolve_compaction_token_threshold, resolve_compaction_token_threshold)
+        tree = ast.parse(textwrap.dedent(pipeline_src))
+        comp_calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "EventsCompactionConfig"
+        ]
+        self.assertEqual(len(comp_calls), 1)
+        comp_kwargs = {kw.arg: ast.unparse(kw.value) for kw in comp_calls[0].keywords}
+        self.assertEqual(
+            comp_kwargs.get("token_threshold"),
+            "resolve_compaction_token_threshold(config)",
+        )
+        app_calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "App"
+        ]
+        self.assertGreaterEqual(len(app_calls), 1)
+        for app_call in app_calls:
+            app_kwargs = {kw.arg: ast.unparse(kw.value) for kw in app_call.keywords}
+            self.assertEqual(app_kwargs.get("events_compaction_config"), "compaction_config")
 
         cfg = GlobalConfig(enable_compaction=True)
         comp_llm = ResilientLiteLlm(model="vertex_ai/gemini-3.5-flash-lite")
+        with patch("core.config.resolve_context_limit", return_value=1_000_000), \
+             patch("core.config.resolve_input_token_cap", return_value=None):
+            threshold = resolve_compaction_token_threshold(cfg.model_dump())
         comp_cfg = EventsCompactionConfig(
-            token_threshold=cfg.compaction_token_threshold,
+            token_threshold=threshold,
             event_retention_size=cfg.compaction_event_retention,
             summarizer=MantisEventsSummarizer(llm=comp_llm),
         ) if cfg.enable_compaction else None
@@ -974,10 +1006,168 @@ Claims a scanner verified it.
             context_cache_config=cache_cfg,
         )
         self.assertIsNotNone(app.events_compaction_config)
-        self.assertEqual(app.events_compaction_config.token_threshold, 500000)
+        self.assertEqual(app.events_compaction_config.token_threshold, 700_000)
         self.assertEqual(app.events_compaction_config.event_retention_size, 50)
         self.assertIsInstance(app.events_compaction_config.summarizer, MantisEventsSummarizer)
         self.assertIsNotNone(app.context_cache_config)
+
+    def test_inv6_compaction_token_threshold_window_relative_default(self):
+        """INV-6: opt-in ADK compaction defaults to 70% of the smallest
+        effective context window (200,000 when unknown), respects
+        MANTIS_MAX_INPUT_TOKENS and explicit overrides, and sits cleanly in the
+        0.5 < 0.7 < 0.8 < 0.9 window-relative ladder."""
+        import ast
+        import inspect
+        import textwrap
+
+        from core import config as cfg_mod
+        from core.graph_loader import GlobalConfig, NODE_CONTEXT_CEILING_RATIO
+
+        # Window-relative ordering invariant: context editing < compaction < ceiling < refusal.
+        self.assertEqual(cfg_mod.CONTEXT_EDITING_TRIGGER_RATIO, 0.5)
+        self.assertEqual(cfg_mod.COMPACTION_TRIGGER_RATIO, 0.7)
+        self.assertEqual(NODE_CONTEXT_CEILING_RATIO, 0.8)
+        self.assertEqual(cfg_mod._CONTEXT_BUDGET_RATIO, 0.9)
+        self.assertLess(cfg_mod.CONTEXT_EDITING_TRIGGER_RATIO, cfg_mod.COMPACTION_TRIGGER_RATIO)
+        self.assertLess(cfg_mod.COMPACTION_TRIGGER_RATIO, NODE_CONTEXT_CEILING_RATIO)
+        self.assertLess(NODE_CONTEXT_CEILING_RATIO, cfg_mod._CONTEXT_BUDGET_RATIO)
+        self.assertEqual(cfg_mod.DEFAULT_COMPACTION_TOKEN_THRESHOLD, 200_000)
+
+        # GlobalConfig accepts None and positive ints, rejects <= 0, and declares
+        # context_editing_trigger_tokens only once.
+        self.assertIsNone(GlobalConfig(compaction_token_threshold=None).compaction_token_threshold)
+        self.assertEqual(GlobalConfig(compaction_token_threshold=120_000).compaction_token_threshold, 120_000)
+        for bad in (0, -1):
+            with self.assertRaises(ValueError):
+                GlobalConfig(compaction_token_threshold=bad)
+        gc_tree = ast.parse(textwrap.dedent(inspect.getsource(GlobalConfig)))
+        gc_cls = gc_tree.body[0]
+        ce_decls = [
+            stmt
+            for stmt in gc_cls.body
+            if isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id == "context_editing_trigger_tokens"
+        ]
+        self.assertEqual(len(ce_decls), 1)
+
+        resolve = cfg_mod.resolve_compaction_token_threshold
+        limits = {
+            "vertex_ai/claude-opus-5-5": 1_000_000,
+            "vertex_ai/claude-haiku-4-5": 200_000,
+            "vertex_ai/gemini-3.8-flash": 1_048_576,
+            "openai/tiny-test": 1,
+            "openai/unknown-local": None,
+        }
+        with patch.dict(os.environ, {}, clear=False), \
+             patch.object(cfg_mod, "resolve_context_limit", side_effect=lambda m: limits.get(str(m))):
+            os.environ.pop("MANTIS_MAX_INPUT_TOKENS", None)
+
+            # 70% default on known windows (including max(1, ...) floor).
+            self.assertEqual(resolve({"default_model": "vertex_ai/claude-opus-5-5"}), 700_000)
+            self.assertEqual(resolve({"default_model": "vertex_ai/claude-haiku-4-5"}), 140_000)
+            self.assertEqual(resolve({"default_model": "vertex_ai/gemini-3.8-flash"}), 734_003)
+            self.assertEqual(resolve({"default_model": "openai/tiny-test"}), 1)
+            self.assertEqual(
+                resolve({"compaction_token_threshold": None, "default_model": "vertex_ai/claude-opus-5-5"}),
+                700_000,
+            )
+
+            # Mixed resolved_node_models takes min of known windows; empty falls back to default_model.
+            self.assertEqual(
+                resolve({
+                    "default_model": "vertex_ai/claude-opus-5-5",
+                    "resolved_node_models": ["vertex_ai/claude-opus-5-5", "vertex_ai/claude-haiku-4-5"],
+                }),
+                140_000,
+            )
+            self.assertEqual(
+                resolve({
+                    "resolved_node_models": ["vertex_ai/claude-opus-5-5", "openai/unknown-local"],
+                }),
+                700_000,
+            )
+            self.assertEqual(
+                resolve({
+                    "default_model": "vertex_ai/claude-haiku-4-5",
+                    "resolved_node_models": [],
+                }),
+                140_000,
+            )
+            # Explicit models argument overrides config's model list.
+            self.assertEqual(
+                resolve(
+                    {"resolved_node_models": ["vertex_ai/claude-opus-5-5"]},
+                    models=["vertex_ai/claude-haiku-4-5"],
+                ),
+                140_000,
+            )
+
+            # Unknown model (or no model) falls back to 200,000; non-empty unknown
+            # resolved_node_models must not fall back to a larger default_model.
+            self.assertEqual(resolve({"default_model": "openai/unknown-local"}), 200_000)
+            self.assertEqual(
+                resolve({
+                    "default_model": "vertex_ai/claude-opus-5-5",
+                    "resolved_node_models": ["openai/unknown-local"],
+                }),
+                200_000,
+            )
+            self.assertEqual(resolve({}), 200_000)
+            self.assertEqual(resolve(None), 200_000)
+
+            # MANTIS_MAX_INPUT_TOKENS tightens known windows (without raising smaller ones)
+            # and sizes unknown/missing models at 70% of the cap.
+            os.environ["MANTIS_MAX_INPUT_TOKENS"] = "128k"
+            self.assertEqual(resolve({"default_model": "vertex_ai/claude-opus-5-5"}), 89_600)
+            self.assertEqual(resolve({"default_model": "openai/unknown-local"}), 89_600)
+            self.assertEqual(resolve({"resolved_node_models": ["openai/unknown-local"]}), 89_600)
+            self.assertEqual(resolve({}), 89_600)
+            with patch.object(cfg_mod, "_effective_context_window", return_value=None):
+                self.assertEqual(resolve({"resolved_node_models": ["openai/unknown-local"]}), 89_600)
+
+            os.environ["MANTIS_MAX_INPUT_TOKENS"] = "1000000"
+            self.assertEqual(resolve({"default_model": "vertex_ai/claude-haiku-4-5"}), 140_000)
+
+            # Explicit override wins whether lower or higher (even with a tighter cap).
+            os.environ["MANTIS_MAX_INPUT_TOKENS"] = "128000"
+            self.assertEqual(
+                resolve({"default_model": "vertex_ai/claude-opus-5-5", "compaction_token_threshold": 50_000}),
+                50_000,
+            )
+            self.assertEqual(
+                resolve({"default_model": "vertex_ai/claude-opus-5-5", "compaction_token_threshold": 900_000}),
+                900_000,
+            )
+            for bad in (0, -10, True, "not-an-int"):
+                with self.assertRaises(ValueError):
+                    resolve({"compaction_token_threshold": bad})
+
+        # workflow.local.json overrides compaction_token_threshold both under config and at root.
+        tmp = tempfile.mkdtemp(prefix="mantis_compaction_overlay_")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        wf_dst = Path(tmp) / "workflow.json"
+        shutil.copyfile(Path(_REF_ROOT) / "workflow.json", wf_dst)
+        local_dst = Path(tmp) / "workflow.local.json"
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MANTIS_IGNORE_LOCAL_CONFIG", None)
+            _, base_cfg = load_workflow_from_json(str(wf_dst), load_local=True)
+            self.assertIsNone(base_cfg["compaction_token_threshold"])
+            self.assertFalse(base_cfg["enable_compaction"])
+
+            local_dst.write_text(
+                json.dumps({"config": {"compaction_token_threshold": 320_000}}),
+                encoding="utf-8",
+            )
+            _, nested_cfg = load_workflow_from_json(str(wf_dst), load_local=True)
+            self.assertEqual(nested_cfg["compaction_token_threshold"], 320_000)
+
+            local_dst.write_text(
+                json.dumps({"compaction_token_threshold": 150_000}),
+                encoding="utf-8",
+            )
+            _, root_cfg = load_workflow_from_json(str(wf_dst), load_local=True)
+            self.assertEqual(root_cfg["compaction_token_threshold"], 150_000)
 
     def _ceiling_request(self, chars: int):
         from google.adk.models import LlmRequest
@@ -1222,6 +1412,21 @@ Claims a scanner verified it.
             req3 = self._ceiling_request(30_000)
             await cb3(callback_context=None, llm_request=req3)
             self.assertNotIn("[CONTINUATION", req3.config.system_instruction)
+            # Nor does a later blind pass over the same target.
+            ctx4 = RunContext(jail_dir="/tmp", db_path=db, target_file="a.py", run_id="r",
+                              pass_index=2, artifact_resource="a.py#pass2")
+            token4 = current_run_context.set(ctx4)
+            self.addCleanup(current_run_context.reset, token4)
+            self.assertEqual(gl._stored_handoff("researcher"), ("", 0))
+            cb4 = gl._make_node_context_ceiling_before_model_callback("researcher", model="m")
+            req4 = self._ceiling_request(30_000)
+            await cb4(callback_context=None, llm_request=req4)
+            self.assertNotIn("[CONTINUATION", req4.config.system_instruction)
+            # Its own handoff is found again, and leaves pass 1's alone.
+            gl._store_handoff("researcher", "HANDOFF pass 2", 3)
+            self.assertEqual(gl._stored_handoff("researcher"), ("HANDOFF pass 2", 3))
+            current_run_context.set(ctx2)
+            self.assertEqual(gl._stored_handoff("researcher"), ("HANDOFF v1", 1))
 
     def test_after_tool_guard_sizes_new_results_to_the_headroom_left(self):
         """Closing the gap between the per-response cap and the ceiling: a
@@ -2428,6 +2633,19 @@ Claims a scanner verified it.
         self.assertEqual(_stored_handoff("researcher"), ("", 0))
         self.assertIn("Check SQLi in login", restart_note)
         self.assertIn("SQLi in login", restart_note)
+
+        # Restarting pass 2 clears its own handoff, keeps pass 1's, and shows
+        # the blind pass nothing pass 1 saved.
+        _store_handoff("researcher", "pass 1 handoff", 2)
+        self.ctx.pass_index, self.ctx.artifact_resource = 2, f"{self.ctx.target_file}#pass2"
+        _store_handoff("researcher", "pass 2 handoff", 6)
+        restart_note = _prepare_overflow_restart_handoff(
+            self.db_path, self.ctx.run_id, self.ctx.target_file,
+            pass_resource=self.ctx.artifact_resource, pass_index=self.ctx.pass_index)
+        self.assertEqual(_stored_handoff("researcher"), ("", 0))
+        self.assertEqual(restart_note, "")
+        self.ctx.pass_index, self.ctx.artifact_resource = 1, ""
+        self.assertEqual(_stored_handoff("researcher"), ("pass 1 handoff", 2))
 
 
 if __name__ == "__main__":

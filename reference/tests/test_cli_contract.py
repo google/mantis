@@ -89,6 +89,27 @@ class ConfigPersistenceTest(unittest.TestCase):
             SENTINEL_MODEL, self.wf.read_text(encoding="utf-8")
         )
 
+    def test_an_objective_keeps_the_configured_cache_discount(self):
+        from scripts import launch
+
+        wf = json.loads(self.wf.read_text(encoding="utf-8"))
+        wf["budget"] = {"cache_discount": 1.0, "max_tokens": 5000}
+        self.wf.write_text(json.dumps(wf), encoding="utf-8")
+        target = self.tmp / "src"
+        target.mkdir()
+        (target / "a.py").write_text("x = 1\n", encoding="utf-8")
+
+        class _Stop(Exception):
+            pass
+
+        for flags, expected in (({}, (1.0, 5000, 7)), ({"cache_discount": 0.5}, (0.5, 5000, 7))):
+            with patch.object(launch.ResearchGraphSynthesizer, "synthesize", side_effect=_Stop) as synth, \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaises(_Stop):
+                launch.run_launch(str(target), workflow_path=str(self.wf), objective="audit parsing",
+                                  synthesize_llm=False, max_steps=7, **flags)
+            b = synth.call_args.kwargs["budget_config"]
+            self.assertEqual((b.cache_discount, b.max_tokens, b.max_graph_steps), expected)
+
     def test_overrides_survive_an_auto_resolution_that_persists(self):
         # First run on a host that can run microsandbox: the tracked
         # static-only floor is promoted and that promotion is persisted.

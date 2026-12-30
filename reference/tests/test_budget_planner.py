@@ -1060,6 +1060,21 @@ class TestGroupsPayload(_PlannerGateBase):
         self.assertEqual(gated["counts"]["trimmed_by_group"], 1)
         self.assertEqual(gated["targets"], files[:5])
 
+    def test_a_path_trimmed_from_one_group_can_be_used_by_a_later_one(self):
+        files = []
+        for i in range(6):
+            f = self.root / f"g{i}.py"
+            f.write_text(f"g = {i}\n", encoding="utf-8")
+            files.append(str(f))
+        plan = _make_plan(
+            [
+                {"kind": "coverage", "mode": "cross-functional", "target_paths": files, "hypothesis": "sweep"},
+                {"kind": "hypothesis", "mode": "cross-functional", "target_paths": files[4:], "hypothesis": "seam"},
+            ]
+        )
+        gated = planner._gate_proposals(plan, str(self.root), 0, "", "cross-functional")
+        self.assertEqual([g["targets"] for g in gated["groups"]], [files[:5], files[5:]])
+
     def test_chain_hypothesis_is_carried_into_the_group_as_plain_dict(self):
         """Fail direction pinned: a chain that survives sanitization but is not
         carried into the group never reaches the campaign that was supposed to
@@ -1539,7 +1554,7 @@ class TestPausedRunRestatesItsScope(unittest.TestCase):
     def test_the_resume_command_keeps_what_the_run_was_limited_to(self):
         import shlex
 
-        from core.budget import BudgetExceededError
+        from core.budget import BudgetConfig, BudgetExceededError
         from core.database import init_db
 
         tmp = tempfile.TemporaryDirectory(prefix="mantis_test_pause_")
@@ -1559,6 +1574,9 @@ class TestPausedRunRestatesItsScope(unittest.TestCase):
             ({"scan_mode_override": "changed", "changed_files_override": ["app.py"]}, ["--changed-files=app.py"]),
             ({"scan_mode_override": "whole", "cache_discount_override": 0.1}, ["--cache-discount", "0.1"]),
             ({"scan_mode_override": "whole", "cache_discount_override": 0.0}, ["--cache-discount", "0"]),
+            ({"scan_mode_override": "whole", "max_campaign_tokens": 200_000}, ["--max-campaign-tokens", "200000"]),
+            ({"scan_mode_override": "whole", "budget_config": BudgetConfig(max_graph_steps=700, max_node_visits=7)},
+             ["--max-steps", "700", "--max-node-visits", "7"]),
         ):
             _rc, out, err = self._run(repo / "svc", db, _campaign, **kwargs)
             line = next((l for l in out.splitlines() if "--resume" in l and "--max-time" in l), "")
@@ -1614,6 +1632,35 @@ class TestLaterPassOutcomeIsReported(unittest.TestCase):
         campaigns = mantis_main._SPEND_REPORT["campaigns"]
         self.assertEqual([c["status"] for c in campaigns.values()], ["done", "paused"], out + err)
         self.assertIn("examined 1 of 2 whole target(s) (50.0%); 1 never opened", out)
+
+    def test_a_campaign_guard_in_the_first_pass_does_not_stop_the_second(self):
+        """Two passes over one target are two campaigns: a guard ends its own."""
+        import main as mantis_main
+        from core.budget import BudgetExceededError
+        from core.database import init_db
+
+        tmp = tempfile.TemporaryDirectory(prefix="mantis_test_guard_")
+        self.addCleanup(tmp.cleanup)
+        repo = Path(os.path.realpath(tmp.name)) / "repo"
+        (repo / "svc").mkdir(parents=True)
+        (repo / "svc" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        self.addCleanup(mantis_main._SPEND_REPORT.clear)
+        for passes, statuses in ((2, ["failed", "done"]), (1, ["paused"])):
+            db = str(repo.parent / f"knowledge{passes}.db")
+            init_db(db)
+            ran = []
+
+            async def _campaign(*_args, **kwargs):
+                ran.append(1)
+                if len(ran) == 1:
+                    raise BudgetExceededError("graph_steps", 2, 1, "r", "steps")
+                kwargs["budget_controller"].audit_code_reads += 1
+                return False
+
+            mantis_main._SPEND_REPORT.clear()
+            _rc, out, err = self._run(repo, db, _campaign, scan_mode_override="whole", passes=passes)
+            campaigns = mantis_main._SPEND_REPORT["campaigns"]
+            self.assertEqual([c["status"] for c in campaigns.values()], statuses, out + err)
 
 
 class TestSteeringTrustSplit(unittest.IsolatedAsyncioTestCase):

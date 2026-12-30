@@ -21,6 +21,7 @@ Supports research graph synthesis, 12-hour budgeting controls, and zero-loss res
 
 import argparse
 import asyncio
+import dataclasses
 import os
 import re
 import signal
@@ -81,6 +82,61 @@ class _LauncherArgumentParser(argparse.ArgumentParser):
         self.exit(64, f"{self.prog}: error: {message}\n")
 
 
+def parse_stage_overrides(
+    raw_items: Optional[list[str]],
+    *,
+    flag_name: str = "--stage-model",
+    value_name: str = "model",
+) -> dict[str, str]:
+    """Parses repeatable ``NODE=VALUE`` CLI flags (last value wins on duplicates)."""
+    overrides: dict[str, str] = {}
+    for raw in raw_items or ():
+        text = str(raw)
+        if "=" not in text:
+            raise ValueError(
+                f"{flag_name} expects NODE={value_name.upper()}, got {text!r} (missing '=')"
+            )
+        node_id, _, value = text.partition("=")
+        node_id = node_id.strip()
+        value = value.strip()
+        if not node_id:
+            raise ValueError(
+                f"{flag_name} expects NODE={value_name.upper()}, got {text!r} (empty node)"
+            )
+        if not value:
+            raise ValueError(
+                f"{flag_name} expects NODE={value_name.upper()}, got {text!r} (empty {value_name})"
+            )
+        overrides[node_id] = value
+    return overrides
+
+
+def _preflight_config_with_stage_models(
+    cfg: dict,
+    nodes: list,
+    stage_model_overrides: dict[str, str],
+) -> dict:
+    """Adds stage-override models (without custom per-node api_base) for preflight."""
+    if not stage_model_overrides:
+        return cfg
+    custom_api_nodes = {
+        str(n.get("id"))
+        for n in (nodes or [])
+        if isinstance(n, dict) and n.get("api_base")
+    }
+    extra = [
+        m for nid, m in stage_model_overrides.items() if nid not in custom_api_nodes
+    ]
+    if not extra:
+        return cfg
+    existing = cfg.get("resolved_node_models")
+    merged = list(existing) if isinstance(existing, list) else []
+    for m in extra:
+        if m not in merged:
+            merged.append(m)
+    return {**cfg, "resolved_node_models": merged}
+
+
 class _ExplicitPassesAction(argparse.Action):
     """Records `--passes N` while tracking whether the flag was explicitly given."""
 
@@ -108,6 +164,17 @@ def build_parser() -> argparse.ArgumentParser:
         "-m",
         type=str,
         help="Global LLM model override (e.g. gemini-4-hydrogen, vertex_ai/claude-opus-5, openai/my-model)",
+    )
+    parser.add_argument(
+        "--stage-model",
+        action="append",
+        default=None,
+        metavar="NODE=MODEL",
+        help=(
+            "Override the LLM model for one LLM-backed agent stage (repeatable; "
+            "takes precedence over --model, MANTIS_MODEL, and the node's workflow "
+            "model; last value wins when a node is repeated)."
+        ),
     )
     parser.add_argument("--api-base", type=str, help="Custom LLM API Base URL for OpenAI-compatible models")
     parser.add_argument(
@@ -352,6 +419,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable ADK context caching",
     )
     parser.add_argument(
+        "--no-fork",
+        action="store_true",
+        help=(
+            "Disable fork_from transcript inheritance for every stage so each "
+            "stage starts with a fresh context and reads state from knowledge.db."
+        ),
+    )
+    parser.add_argument(
         "--no-memory",
         action="store_true",
         help=(
@@ -560,6 +635,8 @@ def run_launch(
     max_input_tokens: Optional[int] = None,
     no_memory: bool = False,
     intra_run_learning: bool = False,
+    stage_model_overrides: Optional[dict[str, str]] = None,
+    no_fork: bool = False,
 ) -> int:
     """Core launch workflow: auto-configures, preflights, and executes the Mantis pipeline."""
     if flex:
@@ -613,6 +690,18 @@ def run_launch(
     if preflight_only:
         wf_file = find_workflow_json(workflow_path)
         wf_data = load_workflow_dict(wf_file)
+        if stage_model_overrides:
+            from core.graph_loader import validate_stage_overrides
+            try:
+                stage_model_overrides = validate_stage_overrides(
+                    stage_model_overrides,
+                    wf_data.get("nodes") or [],
+                    label="--stage-model",
+                    value_name="model",
+                )
+            except ValueError as exc:
+                print(f"❌ Error: {exc}", file=sys.stderr)
+                return EXIT_USAGE
         cfg = wf_data.get("config", {})
         overrides = {}
         if sandbox:
@@ -637,7 +726,12 @@ def run_launch(
             )
         elif overrides:
             cfg = update_workflow_config(wf_file, overrides, save=False).get("config", cfg)
-        ok, messages = run_preflight_checks(cfg, target_path=str(target_path), probe_llm=probe_llm)
+        preflight_cfg = (
+            _preflight_config_with_stage_models(cfg, wf_data.get("nodes") or [], stage_model_overrides)
+            if stage_model_overrides
+            else cfg
+        )
+        ok, messages = run_preflight_checks(preflight_cfg, target_path=str(target_path), probe_llm=probe_llm)
         if not ok:
             print("\n❌ Preflight Verification Failed:", file=sys.stderr)
             for msg in messages:
@@ -663,14 +757,9 @@ def run_launch(
         except Exception:
             base_wf = {}
 
-        synth_budget = BudgetConfig(
-            max_wall_clock_seconds=cli_budget_overrides.get("max_wall_clock_seconds", base_budget.max_wall_clock_seconds),
-            max_tokens=cli_budget_overrides.get("max_tokens", base_budget.max_tokens),
-            max_graph_steps=cli_budget_overrides.get("max_graph_steps", base_budget.max_graph_steps),
-            max_node_visits=cli_budget_overrides.get("max_node_visits", base_budget.max_node_visits),
-            max_llm_calls=cli_budget_overrides.get("max_llm_calls", base_budget.max_llm_calls),
-            max_node_tool_calls=cli_budget_overrides.get("max_node_tool_calls", base_budget.max_node_tool_calls),
-        )
+        synth_budget = dataclasses.replace(base_budget, **cli_budget_overrides)
+        if cache_discount is not None:
+            synth_budget.cache_discount = cache_discount
 
         mode_str = "LLM-driven research graph synthesis" if synthesize_llm else "deterministic archetype"
         print(f"✨ Synthesizing targeted research graph for objective: '{objective}' (mode: {mode_str})...")
@@ -697,8 +786,12 @@ def run_launch(
         # Failure here is not fatal. Synthesis without a map is exactly the behaviour
         # that shipped before, so a surveyor problem costs specificity, not the run.
         try:
+            from core.exclusions import normalize_exclude_patterns
             from core.surveyor import survey
-            survey_astm = survey(str(target_path))
+
+            survey_astm = survey(str(target_path), exclude=normalize_exclude_patterns(
+                list(normalize_exclude_patterns((base_wf.get("config") or {}).get("exclude")))
+                + list(normalize_exclude_patterns(exclude))))
             top = survey_astm.get("slices", [])
             if top:
                 print(
@@ -741,6 +834,18 @@ def run_launch(
         print(f"✅ Synthesized recipe saved to: {recipe_path}")
 
         if inspect:
+            if stage_model_overrides:
+                from core.graph_loader import validate_stage_overrides
+                try:
+                    stage_model_overrides = validate_stage_overrides(
+                        stage_model_overrides,
+                        spec.nodes,
+                        label="--stage-model",
+                        value_name="model",
+                    )
+                except ValueError as exc:
+                    print(f"❌ Error: {exc}", file=sys.stderr)
+                    return EXIT_USAGE
             print("\n" + "=" * 80)
             print("🔍 Synthesized Research Graph Preview:")
             print("=" * 80)
@@ -749,11 +854,28 @@ def run_launch(
             print(f"  • Edges:       {len(spec.edges)} transitions")
             print(f"  • Archetype:   {spec.evolution_metadata.get('archetype') if spec.evolution_metadata else 'standard'}")
             print(f"  • Synthesis:   {spec.evolution_metadata.get('synthesis_mode') if spec.evolution_metadata else 'unknown'}")
+            if stage_model_overrides:
+                pairs = ", ".join(f"{k}={v}" for k, v in sorted(stage_model_overrides.items()))
+                print(f"  • Stage Models: {pairs}")
+            if no_fork:
+                print("  • Fork:        disabled (--no-fork)")
             print("=" * 80)
             return 0
 
     wf_file = find_workflow_json(workflow_path)
     wf_data = load_workflow_dict(wf_file, load_local=False if objective else True)
+    if stage_model_overrides:
+        from core.graph_loader import validate_stage_overrides
+        try:
+            stage_model_overrides = validate_stage_overrides(
+                stage_model_overrides,
+                wf_data.get("nodes") or [],
+                label="--stage-model",
+                value_name="model",
+            )
+        except ValueError as exc:
+            print(f"❌ Error: {exc}", file=sys.stderr)
+            return EXIT_USAGE
     cfg = wf_data.get("config", {})
     initial_sb_type = (cfg.get("sandbox") or {}).get("type")
 
@@ -822,7 +944,12 @@ def run_launch(
         cfg = update_workflow_config(wf_file, overrides, save=False).get("config", cfg)
 
     # Preflight Check
-    ok, messages = run_preflight_checks(cfg, target_path=str(target_path), probe_llm=probe_llm)
+    preflight_cfg = (
+        _preflight_config_with_stage_models(cfg, wf_data.get("nodes") or [], stage_model_overrides)
+        if stage_model_overrides
+        else cfg
+    )
+    ok, messages = run_preflight_checks(preflight_cfg, target_path=str(target_path), probe_llm=probe_llm)
     if not ok and auto_configure and not is_unconf and not interactive:
         if os.environ.get("MANTIS_ALLOW_SANDBOX_DOWNGRADE") == "1":
             print("⚙️ Preflight check failed on existing configuration, attempting approved auto-configuration...")
@@ -833,7 +960,12 @@ def run_launch(
                 probe_llm=probe_llm,
                 persist_overrides=save_config,
             )
-            ok, messages = run_preflight_checks(cfg, target_path=str(target_path), probe_llm=probe_llm)
+            preflight_cfg = (
+                _preflight_config_with_stage_models(cfg, wf_data.get("nodes") or [], stage_model_overrides)
+                if stage_model_overrides
+                else cfg
+            )
+            ok, messages = run_preflight_checks(preflight_cfg, target_path=str(target_path), probe_llm=probe_llm)
         else:
             print(
                 "❌ Preflight failed for the configured sandbox. Refusing to "
@@ -865,6 +997,11 @@ def run_launch(
         print(f"  • Depth:         {_dprof.depth}/100 ({_dprof.tier}; effort={_dry_effort}, passes={passes if passes_explicit else _dprof.passes})")
         print(f"  • Sandbox:       {cfg.get('sandbox', {}).get('type', 'static-only')}")
         print(f"  • Model:         {model or cfg.get('default_model')}")
+        if stage_model_overrides:
+            pairs = ", ".join(f"{k}={v}" for k, v in sorted(stage_model_overrides.items()))
+            print(f"  • Stage Models:  {pairs}")
+        if no_fork:
+            print("  • Fork:          disabled (--no-fork)")
         print(f"  • Knowledge DB:  {db_path or cfg.get('db_path', 'knowledge.db')}")
         if effective_budget.max_wall_clock_seconds > 0:
             print(f"  • Max Time:      {effective_budget.max_wall_clock_seconds / 3600:.1f}h")
@@ -954,6 +1091,8 @@ def run_launch(
                 max_input_tokens=max_input_tokens,
                 no_memory=no_memory,
                 intra_run_learning=intra_run_learning,
+                stage_model_overrides=stage_model_overrides or None,
+                enable_fork=False if no_fork else None,
                 # Already paid for above. Surveying chromium costs ~65s; the pipeline
                 # would otherwise repeat it to answer the same question.
                 precomputed_astm=survey_astm,
@@ -1034,6 +1173,14 @@ def main() -> int:
             args.depth = parse_depth(args.depth)
         except ValueError as exc:
             parser.error(f"--depth: {exc}")
+    stage_model_overrides: Optional[dict[str, str]] = None
+    if args.stage_model:
+        try:
+            stage_model_overrides = parse_stage_overrides(
+                args.stage_model, flag_name="--stage-model", value_name="model"
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
 
     # The spend report is written however the run ended -- a driver that
     # allotted this process a budget needs the number even when the process
@@ -1104,6 +1251,8 @@ def main() -> int:
             max_input_tokens=max_input_tokens,
             no_memory=args.no_memory,
             intra_run_learning=args.intra_run_learning,
+            stage_model_overrides=stage_model_overrides,
+            no_fork=args.no_fork,
         )
     except MantisAuthError as ae:
         print(f"\n{ae}", file=sys.stderr)

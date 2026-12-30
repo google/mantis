@@ -1610,6 +1610,7 @@ def build_report(state: MantisState, diff: str, changed: Dict[str, List[int]],
                  fail_closed: bool = False,
                  knowledge: Optional[Dict[str, Any]] = None,
                  post_diff_min_id: Optional[int] = None,
+                 ignored: Optional[List[str]] = None,
                  moved_rows: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
     """check_change over the change set, plus what this run failed to cover.
 
@@ -1639,7 +1640,9 @@ def build_report(state: MantisState, diff: str, changed: Dict[str, List[int]],
     # The gate reports a file with no coverage row as "never scanned". For a
     # file this run tried and could not finish, the scan result says why,
     # which is the better reason; the gate's is kept for everything else.
-    accounted = {r["file"] for r in scan_results if r["status"] != SCAN_DONE} | set(skipped)
+    # A rename to an ignored path still carries its findings, but that path is
+    # left out of the scan on purpose.
+    accounted = {r["file"] for r in scan_results if r["status"] != SCAN_DONE} | set(skipped) | set(ignored or ())
     for g in report.pop("coverage_gaps", None) or []:
         if g.get("file") and g["file"] in accounted:
             continue
@@ -2490,7 +2493,7 @@ def _main_body(
                 args.fail_on, max_tokens=run_budget, daily=daily,
                 moves=moves, fail_closed=args.fail_closed,
                 knowledge=knowledge,
-                post_diff_min_id=post_diff_min_id, moved_rows=moved_rows)
+                post_diff_min_id=post_diff_min_id, ignored=ignored, moved_rows=moved_rows)
             fv = auth_report.get("findings_verdict")
             keep = fv == VERDICT_BLOCK or exit_code_for(fv, args.fail_on) != EXIT_OK
             if args.fail_closed and exit_code_for(fv, args.fail_on) == EXIT_OK:
@@ -2590,7 +2593,7 @@ def _main_body(
             args.fail_on, max_tokens=run_budget, daily=daily,
             moves=moves, fail_closed=args.fail_closed,
             knowledge=knowledge,
-            post_diff_min_id=post_diff_min_id, moved_rows=moved_rows)
+            post_diff_min_id=post_diff_min_id, ignored=ignored, moved_rows=moved_rows)
         if not changed_all and not moves.get("deleted"):
             report["reasons"].insert(0, "The pull request changes no scannable files.")
     report["ignored"] = ignored

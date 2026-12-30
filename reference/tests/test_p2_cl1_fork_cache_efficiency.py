@@ -93,9 +93,9 @@ class TestP2Cl1ForkCacheEfficiency(unittest.IsolatedAsyncioTestCase):
 
     def test_1_default_workflow_is_hybrid_shared_prefix_stem_and_temp_variants_removed(self):
         raw = json.loads((_REF_ROOT / "workflow.json").read_text(encoding="utf-8"))
-        self.assertEqual(raw["config"].get("context_editing_trigger_tokens"), 180000)
+        self.assertNotIn("context_editing_trigger_tokens", raw["config"])
 
-        # Preserve config=None 50%/20% window defaults while clamping when config carries 180k!
+        # Shipped workflow.json uses the 50%/20% window defaults; an explicit 180k cap still clamps.
         self.assertEqual(
             client_context_editing("vertex_ai/gemini-3.8-flash")["trigger_tokens"],
             524_288,
@@ -106,10 +106,19 @@ class TestP2Cl1ForkCacheEfficiency(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             client_context_editing("vertex_ai/gemini-3.8-flash", config=raw["config"])["trigger_tokens"],
-            180_000,
+            524_288,
         )
         self.assertEqual(
             anthropic_context_editing("vertex_ai/claude-opus-5", config=raw["config"])["edits"][0]["trigger"]["value"],
+            500_000,
+        )
+        capped_cfg = {**raw["config"], "context_editing_trigger_tokens": 180_000}
+        self.assertEqual(
+            client_context_editing("vertex_ai/gemini-3.8-flash", config=capped_cfg)["trigger_tokens"],
+            180_000,
+        )
+        self.assertEqual(
+            anthropic_context_editing("vertex_ai/claude-opus-5", config=capped_cfg)["edits"][0]["trigger"]["value"],
             180_000,
         )
 

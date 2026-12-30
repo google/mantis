@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -32,6 +33,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 _REF_ROOT = Path(__file__).resolve().parent.parent
 if str(_REF_ROOT) not in sys.path:
@@ -243,6 +245,60 @@ class TestCli(unittest.TestCase):
         self.assertEqual(GlobalConfig(exclude=["vendor"]).exclude, ["vendor"])
         self.assertEqual(GlobalConfig(exclude="vendor,docs").exclude, "vendor,docs")
         self.assertIsNone(GlobalConfig().exclude)
+
+
+class SurveyExcludeTest(unittest.TestCase):
+    """The maps that rank batches and shape an --objective graph leave out --exclude."""
+
+    def _repo(self):
+        repo = Path(os.path.realpath(tempfile.mkdtemp(prefix="mantis_survey_excl_")))
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        for d in ("app", "legacy"):
+            (repo / d).mkdir()
+            for i in range(30):
+                (repo / d / f"m{i}.py").write_text(f"def f{i}(q):\n    return eval(q)\n", encoding="utf-8")
+        return repo
+
+    @contextlib.contextmanager
+    def _maps(self):
+        from core import surveyor
+
+        real, maps = surveyor.survey, []
+
+        def spy(*a, **k):
+            maps.append(real(*a, **k))
+            return maps[-1]
+
+        with patch.object(surveyor, "survey", spy), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            yield maps
+
+    def _check(self, maps):
+        self.assertEqual(len(maps), 1)
+        text = json.dumps(maps[0]["slices"])
+        self.assertIn("app", text)
+        self.assertNotIn("legacy", text)
+
+    def test_the_depth_batch_survey_leaves_out_excluded_files(self):
+        import main
+
+        repo = self._repo()
+        files = [str(p) for d in ("app", "legacy") for p in sorted((repo / d).glob("*.py"))]
+        with self._maps() as maps:
+            main.resolve_scan_targets(repo, {"depth": 30, "exclude": normalize_exclude_patterns(["legacy/"])}, files)
+        self._check(maps)
+
+    def test_the_objective_survey_leaves_out_excluded_files(self):
+        from scripts import launch
+
+        class _Stop(Exception):
+            pass
+
+        repo = self._repo()
+        with self._maps() as maps, self.assertRaises(_Stop), \
+                patch.object(launch.ResearchGraphSynthesizer, "synthesize", side_effect=_Stop):
+            launch.run_launch(str(repo), objective="audit parsing", synthesize_llm=False, exclude=["legacy/"])
+        self._check(maps)
 
 
 if __name__ == "__main__":

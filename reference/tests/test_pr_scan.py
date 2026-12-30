@@ -1026,6 +1026,20 @@ class TestKnownFindingsFollowFiles(DriverCase):
         self.assertEqual(hit["relationship"], "direct")
         self.assertEqual(rep["renamed"], {"app.py": "lib/app_v2.py"})
 
+    def test_a_rename_to_an_ignored_path_is_no_coverage_gap(self):
+        (self.repo / "docs").mkdir()
+        _git(self.repo, "mv", "README.md", "docs/README.md")
+        _git(self.repo, "mv", "app.py", "docs/app.py")
+        _git(self.repo, "commit", "-q", "-m", "move")
+        self.seed_known("app.py")
+        rc, out = self.run_with_seed(
+            "--fail-on", "block", "--ignore", "docs/*",
+            scan=lambda state, target, calls, model: fake_scan()(state, str(self.repo / "new.py"), calls, model))
+        rep = self.report()
+        self.assertEqual(rep["coverage"], {"status": "complete", "unaudited": []}, rep["reasons"])
+        # The known finding still follows its file there.
+        self.assertEqual((rep["findings_verdict"], rc), ("BLOCK", pr_scan.EXIT_FAILED_GATE), rep["reasons"])
+
     def test_the_coverage_sentence_does_not_double_the_negative(self):
         base = {"verdict": "REVIEW", "reasons": [], "findings": [], "blast_radius": [], "next_actions": [],
                 "scan": {"files": [], "results": [], "skipped": [], "over_budget": [], "deadline_exceeded": []},

@@ -130,20 +130,27 @@ def build_command(target: Path, workflow_path: Path, run_dir: Path, settings: Ru
     return cmd
 
 
-def run_pipeline(target: Path, workflow_path: Path, run_dir: Path, settings: RunSettings) -> Dict[str, Any]:
+def run_pipeline(
+    target: Path,
+    workflow_path: Path,
+    run_dir: Path,
+    settings: RunSettings,
+    *,
+    env: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
     """Runs main.py once; returns {exit_code, wall_seconds, timed_out}. Never raises."""
     run_dir.mkdir(parents=True, exist_ok=True)
     cmd = build_command(target, workflow_path, run_dir, settings)
     (run_dir / "command.txt").write_text(" ".join(cmd) + "\n", encoding="utf-8")
-    env = dict(os.environ)
-    env.setdefault("VERTEXAI_LOCATION", "global")
-    env.setdefault("PYTHONUNBUFFERED", "1")
+    child_env = dict(os.environ if env is None else env)
+    child_env.setdefault("VERTEXAI_LOCATION", "global")
+    child_env.setdefault("PYTHONUNBUFFERED", "1")
     started = time.time()
     timed_out = False
     with (run_dir / "stdout.log").open("wb") as out:
         try:
             proc = subprocess.run(cmd, cwd=str(REFERENCE_ROOT), stdout=out, stderr=subprocess.STDOUT,
-                                  env=env, timeout=settings.timeout_seconds, check=False)
+                                  env=child_env, timeout=settings.timeout_seconds, check=False)
             code = proc.returncode
         except subprocess.TimeoutExpired:
             code, timed_out = -1, True

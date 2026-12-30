@@ -131,6 +131,29 @@ class ChecklistBuilderTest(unittest.TestCase):
         self.assertIn("orm/users.ts:2", checklist)
         self.assertIn("orm/views.py:2", checklist)
 
+    def test_lexical_fallback_matches_child_process_sync_calls(self):
+        bin_dir = os.path.join(self.repo, "bin")
+        os.makedirs(bin_dir)
+        Path(bin_dir, "tool").write_text(
+            "#!/usr/bin/env node\n"
+            "const child_process = require('child_process');\n"
+            "child_process.spawnSync(process.argv[2], { shell: true });\n"
+            "child_process.execFileSync(process.argv[3]);\n",
+            encoding="utf-8",
+        )
+        no_index_db = os.path.join(self.root, "empty.db")
+        init_db(no_index_db)
+        ctx = RunContext(
+            jail_dir=self.repo,
+            db_path=no_index_db,
+            target_file=bin_dir,
+            group_targets=(bin_dir,),
+            run_id="r1",
+        )
+        checklist = build_slice_audit_checklist(ctx)
+        self.assertIn("bin/tool:3 -> child_process.spawnSync()", checklist)
+        self.assertIn("bin/tool:4 -> child_process.execFileSync()", checklist)
+
     def test_callback_injects_checklist_only_into_planner_and_researcher(self):
         from google.adk.models import LlmRequest
 

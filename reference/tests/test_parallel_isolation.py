@@ -355,7 +355,7 @@ class CampaignGuardTest(unittest.TestCase):
         self.assertIn("continue", handler)
         self.assertIn('"failed": True', inspect.getsource(main._record_guard_failure))
         self.assertIn("tokens=0", inspect.getsource(main._record_guard_failure))
-        self.assertIn("len(targets_to_scan) > 1", handler, "a single-campaign run still pauses")
+        self.assertIn("len(campaign_groups) > 1", handler, "a single-campaign run still pauses")
 
 
 class _ChargingEndpoint:

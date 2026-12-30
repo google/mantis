@@ -69,6 +69,7 @@ from core.config import (
     format_auth_error_message,
     get_run_llm_kwargs,
     is_auth_error,
+    resolve_compaction_token_threshold,
 )
 from core.config import configure_llm_streaming, llm_streaming_enabled
 from core.compactor import MantisEventsSummarizer
@@ -242,7 +243,11 @@ async def execute_sub_task(
             # flagged resumed is not flagged by the restart.
             if hasattr(_ctx_for_context, "node_context"):
                 _ctx_for_context.node_context.clear()
-        restart_handoff = _prepare_overflow_restart_handoff(db_path, run_id, filepath)
+        restart_handoff = _prepare_overflow_restart_handoff(
+            db_path, run_id, filepath,
+            pass_resource=str(getattr(_ctx_for_context, "artifact_resource", "") or ""),
+            pass_index=getattr(_ctx_for_context, "pass_index", None),
+        )
         if _ctx_for_context is not None and restart_handoff:
             _ctx_for_context.campaign_context = "".join(
                 part
@@ -636,29 +641,34 @@ def _build_operator_steering_blocks(focus: str, seed_report: str) -> tuple[str, 
     return focus_block, seed_block
 
 
-def _prepare_overflow_restart_handoff(db_path: str, run_id: str, filepath: str) -> str:
+def _prepare_overflow_restart_handoff(
+    db_path: str, run_id: str, filepath: str, pass_resource: str = "", pass_index: Optional[int] = None,
+) -> str:
     """Clears exhausted continuation handoffs and renders a bounded, CP-4-fenced
     summary of artifacts already saved for `(run_id, filepath)` before the
-    resumed invocation overflowed."""
+    resumed invocation overflowed. `pass_resource` and `pass_index` keep it to
+    the restarted pass under --passes > 1."""
     if not db_path or not run_id or not os.path.exists(db_path):
         return ""
     try:
         from core.database import read_artifact, read_findings, reset_campaign_handoffs
         from core.llm_gateway import wrap_untrusted_content
 
-        reset_campaign_handoffs(db_path, run_id, resource=filepath or "")
+        resource = pass_resource or filepath or ""
+        reset_campaign_handoffs(db_path, run_id, resource=resource)
         sections: list[str] = []
         for label, kind in (
             ("Saved Architecture Summary", "summary"),
             ("Saved Threat Model", "threat_model"),
             ("Saved Review Plan", "plan"),
         ):
-            raw = read_artifact(db_path, artifact_type=kind, run_id=run_id, resource=filepath or None)
+            raw = read_artifact(db_path, artifact_type=kind, run_id=run_id, resource=resource or None)
             if raw and str(raw).strip():
                 snippet = str(raw).strip()[:1200]
                 sections.append(f"### {label}\n{snippet}")
         saved_findings = read_findings(
-            db_path, run_id=run_id, scope_path=filepath or None, campaign=filepath or None
+            db_path, run_id=run_id, scope_path=filepath or None, campaign=filepath or None,
+            pass_index=pass_index,
         )
         if saved_findings:
             lines = [
@@ -2369,7 +2379,7 @@ def resolve_scan_targets(
             astm = precomputed_astm
             if astm is None:
                 try:
-                    astm = survey(target_path)
+                    astm = survey(target_path, exclude=tuple(config.get("exclude") or ()))
                 except Exception as exc:
                     print(
                         f"[SURVEYOR WARNING] Depth batch survey failed ({exc}); "
@@ -4346,6 +4356,8 @@ async def pipeline(
     max_input_tokens: Optional[int] = None,
     no_memory: bool = False,
     intra_run_learning: bool = False,
+    stage_model_overrides: Optional[dict[str, str]] = None,
+    enable_fork: Optional[bool] = None,
 ):
     """Main pipeline loop compiled declaratively from JSON specification."""
     if max_input_tokens is not None and max_input_tokens > 0:
@@ -4377,6 +4389,11 @@ async def pipeline(
         banner_resume_flags["--db"] = db_override
     if model_override:
         banner_resume_flags["--model"] = model_override
+    if stage_model_overrides:
+        banner_resume_flags["--stage-model"] = [
+            f"{node_id}={stage_model}"
+            for node_id, stage_model in sorted(stage_model_overrides.items())
+        ]
     if api_base_override:
         banner_resume_flags["--api-base"] = api_base_override
     if sandbox_override and isinstance(sandbox_override, str):
@@ -4387,6 +4404,8 @@ async def pipeline(
         banner_resume_flags["--reasoning-effort"] = reasoning_effort_override
     if max_input_tokens is not None and max_input_tokens > 0:
         banner_resume_flags["--max-input-tokens"] = max_input_tokens
+    if max_campaign_tokens > 0:
+        banner_resume_flags["--max-campaign-tokens"] = max_campaign_tokens
     total_passes = max(1, int(passes or 1))
     if total_passes > 1 or passes_explicit:
         banner_resume_flags["--passes"] = total_passes
@@ -4430,6 +4449,8 @@ async def pipeline(
     )
     if no_memory:
         banner_resume_flags["--no-memory"] = True
+    if enable_fork is False:
+        banner_resume_flags["--no-fork"] = True
     if intra_run_learning:
         banner_resume_flags["--intra-run-learning"] = True
     if focus:
@@ -4493,6 +4514,8 @@ async def pipeline(
             reasoning_effort_override=reasoning_effort_override,
             load_local=effective_load_local,
             depth_reasoning_effort=depth_reasoning_effort,
+            stage_model_overrides=stage_model_overrides,
+            enable_fork=enable_fork,
         )
     except ConfigValidationError as e:
         print(f"Configuration Error: {e}", file=sys.stderr)
@@ -4809,6 +4832,8 @@ async def pipeline(
                         reasoning_effort_override=reasoning_effort_override,
                         load_local=effective_load_local,
                         depth_reasoning_effort=depth_reasoning_effort,
+                        stage_model_overrides=stage_model_overrides,
+                        enable_fork=enable_fork,
                     )
                     reloaded_cfg["db_path"] = db_path
                     reloaded_cfg["rescan_changed_harness"] = bool(rescan_changed_harness)
@@ -5707,7 +5732,7 @@ async def pipeline(
             _, comp_kwargs = get_run_llm_kwargs(comp_model_id, config=config)
             comp_llm = ResilientLiteLlm(**comp_kwargs)
             compaction_config = EventsCompactionConfig(
-                token_threshold=int(config.get("compaction_token_threshold", 500000)),
+                token_threshold=resolve_compaction_token_threshold(config),
                 event_retention_size=int(config.get("compaction_event_retention", 50)),
                 summarizer=MantisEventsSummarizer(llm=comp_llm),
             )
@@ -6474,7 +6499,7 @@ async def pipeline(
                 # the sweep goes on; a single-campaign run still pauses, since
                 # there is nothing to go on to.
                 campaign_guard = str(be.trigger or "") in _CAMPAIGN_GUARDS
-                if campaign_guard and len(targets_to_scan) > 1:
+                if campaign_guard and len(campaign_groups) > 1:
                     failures += 1
                     print(
                         f"\n⚠️  Campaign {scan_item} stopped by its own guard ({be.trigger}: {be.details}); "
@@ -6561,6 +6586,8 @@ async def pipeline(
                 reasoning_effort_override=reasoning_effort_override,
                 load_local=effective_load_local,
                 depth_reasoning_effort=depth_reasoning_effort,
+                stage_model_overrides=stage_model_overrides,
+                enable_fork=enable_fork,
             )
             worker_app = App(
                 name=APP_NAME,

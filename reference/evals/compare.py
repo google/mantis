@@ -41,7 +41,7 @@ import random
 import statistics
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 if __package__ in (None, ""):  # pragma: no cover - direct CLI invocation
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -54,20 +54,42 @@ def graded_cells(cells: Iterable[Dict[str, Any]], arm: Optional[str] = None) -> 
     return [c for c in cells if c.get("graded", True) and (arm is None or c.get("arm") == arm)]
 
 
-def by_seed(cells: Iterable[Dict[str, Any]]) -> Dict[int, List[Dict[str, Any]]]:
-    out: Dict[int, List[Dict[str, Any]]] = {}
+TargetKey = Union[int, str]
+
+
+def target_key(cell: Dict[str, Any]) -> TargetKey:
+    """Returns a cell's grouping key: string ``target_id`` when set, else ``int(seed)``."""
+    tid = cell.get("target_id")
+    if tid is not None and str(tid) != "":
+        return str(tid)
+    return int(cell["seed"])
+
+
+def _target_sort_key(key: TargetKey) -> Tuple[int, int, str]:
+    if isinstance(key, int) and not isinstance(key, bool):
+        return (0, key, "")
+    return (1, 0, str(key))
+
+
+def by_target(cells: Iterable[Dict[str, Any]]) -> Dict[TargetKey, List[Dict[str, Any]]]:
+    out: Dict[TargetKey, List[Dict[str, Any]]] = {}
     for c in cells:
-        out.setdefault(int(c["seed"]), []).append(c)
+        out.setdefault(target_key(c), []).append(c)
     return out
+
+
+def by_seed(cells: Iterable[Dict[str, Any]]) -> Dict[TargetKey, List[Dict[str, Any]]]:
+    """Groups cells by target (``target_id`` or integer ``seed``)."""
+    return by_target(cells)
 
 
 def _mean(xs: Sequence[float]) -> float:
     return sum(xs) / len(xs) if xs else 0.0
 
 
-def per_target_mean(cells: Iterable[Dict[str, Any]], arm: str, metric: str = "recall") -> Dict[int, float]:
-    """Mean of ``metric`` over graded repeats, per seed."""
-    out: Dict[int, float] = {}
+def per_target_mean(cells: Iterable[Dict[str, Any]], arm: str, metric: str = "recall") -> Dict[TargetKey, float]:
+    """Mean of ``metric`` over graded repeats, per target."""
+    out: Dict[TargetKey, float] = {}
     for seed, group in by_seed(graded_cells(cells, arm)).items():
         vals = [float(c.get(metric) or 0.0) for c in group if isinstance(c.get(metric), (int, float))]
         if vals:
@@ -78,12 +100,12 @@ def per_target_mean(cells: Iterable[Dict[str, Any]], arm: str, metric: str = "re
 # --- Paired statistics -------------------------------------------------------------------
 
 
-def paired_deltas(cells: Iterable[Dict[str, Any]], baseline: str, candidate: str, metric: str = "recall") -> Dict[int, float]:
-    """candidate - baseline per seed, over seeds where both arms have a graded cell."""
+def paired_deltas(cells: Iterable[Dict[str, Any]], baseline: str, candidate: str, metric: str = "recall") -> Dict[TargetKey, float]:
+    """candidate - baseline per target, over targets where both arms have a graded cell."""
     cells = list(cells)
     base = per_target_mean(cells, baseline, metric)
     cand = per_target_mean(cells, candidate, metric)
-    return {seed: cand[seed] - base[seed] for seed in sorted(set(base) & set(cand))}
+    return {seed: cand[seed] - base[seed] for seed in sorted(set(base) & set(cand), key=_target_sort_key)}
 
 
 def bootstrap_ci(values: Sequence[float], n_boot: int = 2000, alpha: float = 0.05, seed: int = 0) -> Dict[str, Any]:
@@ -110,7 +132,7 @@ def aa_noise_floor(cells: Iterable[Dict[str, Any]], arm: str, metric: str = "rec
     With two repeats this is |r1 - r2|; with more, the mean over all pairs.
     Averaged over targets that have at least two graded repeats.
     """
-    per_seed: Dict[int, float] = {}
+    per_seed: Dict[TargetKey, float] = {}
     for seed, group in by_seed(graded_cells(cells, arm)).items():
         vals = [float(c.get(metric) or 0.0) for c in group]
         if len(vals) < 2:
@@ -144,10 +166,10 @@ def union_gain(cells: Iterable[Dict[str, Any]], arm_a: str, arm_b: str) -> Dict[
     and a second repeat of the first arm would do as well for less maintenance.
     """
     cells = list(cells)
-    a_cells = {(int(c["seed"]), int(c.get("repeat", 0))): c for c in graded_cells(cells, arm_a)}
-    b_cells = {(int(c["seed"]), int(c.get("repeat", 0))): c for c in graded_cells(cells, arm_b)}
+    a_cells = {(target_key(c), int(c.get("repeat", 0))): c for c in graded_cells(cells, arm_a)}
+    b_cells = {(target_key(c), int(c.get("repeat", 0))): c for c in graded_cells(cells, arm_b)}
     rows = []
-    for key in sorted(set(a_cells) & set(b_cells)):
+    for key in sorted(set(a_cells) & set(b_cells), key=lambda k: (_target_sort_key(k[0]), k[1])):
         ca, cb = a_cells[key], b_cells[key]
         total = seeded_total(ca) or seeded_total(cb)
         if not total:
@@ -157,12 +179,15 @@ def union_gain(cells: Iterable[Dict[str, Any]], arm_a: str, arm_b: str) -> Dict[
         union = len(da | db) / total
         inter = len(da & db)
         jaccard = inter / len(da | db) if (da | db) else 1.0
-        rows.append({
+        row: Dict[str, Any] = {
             "seed": key[0], "repeat": key[1], "recall_a": ra, "recall_b": rb, "union_recall": union,
             "complementarity": union - max(ra, rb), "expected_independent": 1 - (1 - ra) * (1 - rb),
             "jaccard": jaccard,
             "only_a": sorted(da - db), "only_b": sorted(db - da),
-        })
+        }
+        if isinstance(key[0], str):
+            row["target_id"] = key[0]
+        rows.append(row)
     return {
         "n_pairs": len(rows),
         "mean_union_recall": _mean([r["union_recall"] for r in rows]),
@@ -254,7 +279,10 @@ def evaluate_gate(cells: Iterable[Dict[str, Any]], baseline: str, candidate: str
     base_cost = cost_summary(cells, baseline)
     cand_cost = cost_summary(cells, candidate)
     eff_deltas = []
-    for seed in sorted(set(base_cost["per_target_tokens_per_tp"]) & set(cand_cost["per_target_tokens_per_tp"])):
+    for seed in sorted(
+        set(base_cost["per_target_tokens_per_tp"]) & set(cand_cost["per_target_tokens_per_tp"]),
+        key=_target_sort_key,
+    ):
         b = base_cost["per_target_tokens_per_tp"][seed]
         c = cand_cost["per_target_tokens_per_tp"][seed]
         if b > 0 and c > 0:
