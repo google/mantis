@@ -21,6 +21,7 @@ Supports research graph synthesis, 12-hour budgeting controls, and zero-loss res
 
 import argparse
 import asyncio
+import dataclasses
 import os
 import re
 import signal
@@ -756,14 +757,9 @@ def run_launch(
         except Exception:
             base_wf = {}
 
-        synth_budget = BudgetConfig(
-            max_wall_clock_seconds=cli_budget_overrides.get("max_wall_clock_seconds", base_budget.max_wall_clock_seconds),
-            max_tokens=cli_budget_overrides.get("max_tokens", base_budget.max_tokens),
-            max_graph_steps=cli_budget_overrides.get("max_graph_steps", base_budget.max_graph_steps),
-            max_node_visits=cli_budget_overrides.get("max_node_visits", base_budget.max_node_visits),
-            max_llm_calls=cli_budget_overrides.get("max_llm_calls", base_budget.max_llm_calls),
-            max_node_tool_calls=cli_budget_overrides.get("max_node_tool_calls", base_budget.max_node_tool_calls),
-        )
+        synth_budget = dataclasses.replace(base_budget, **cli_budget_overrides)
+        if cache_discount is not None:
+            synth_budget.cache_discount = cache_discount
 
         mode_str = "LLM-driven research graph synthesis" if synthesize_llm else "deterministic archetype"
         print(f"✨ Synthesizing targeted research graph for objective: '{objective}' (mode: {mode_str})...")
