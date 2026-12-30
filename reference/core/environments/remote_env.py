@@ -974,7 +974,7 @@ class RemoteTargetEnvironment(BaseEnvironment):
             rc, out = await asyncio.to_thread(_run_patch_cmd, fb_cmd_1, None)
             if rc in (126, 127):
                 return unavailable_message("remote target", out)
-            if rc != 0:
+            if rc != 0 and not has_git_prefixes(diff):
                 fb_cmd_0 = " ".join(shlex.quote(a) for a in fallback_argv(strip=0))
                 rc0, out0 = await asyncio.to_thread(_run_patch_cmd, fb_cmd_0, None)
                 if rc0 == 0:

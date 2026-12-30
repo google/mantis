@@ -416,7 +416,7 @@ class MicrosandboxEnvironment(BaseEnvironment):
                 fb_out = f"exit={fb.exit_code}\n{fb.stdout}{fb.stderr}"
                 if fb.exit_code == 127:
                     return unavailable_message(self.image, fb_out)
-                if fb.exit_code != 0:
+                if fb.exit_code != 0 and not has_git_prefixes(diff):
                     fb0 = await self.execute(fallback_command(strip=0))
                     if fb0.exit_code == 0:
                         return f"exit=0\n{fb0.stdout}{fb0.stderr}"

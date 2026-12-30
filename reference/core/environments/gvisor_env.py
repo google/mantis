@@ -449,7 +449,7 @@ class GvisorEnvironment(BaseEnvironment):
             rc, out = self._run_cmd([self.tool, "exec", self.container_name, *fallback_argv(strip=1)])
             if rc in (126, 127) or "executable file not found" in out.lower():
                 return unavailable_message(self.image, out)
-            if rc != 0:
+            if rc != 0 and not has_git_prefixes(diff):
                 rc0, out0 = self._run_cmd([self.tool, "exec", self.container_name, *fallback_argv(strip=0)])
                 if rc0 == 0:
                     return f"exit=0\n{truncate_with_marker(out0, MAX_OUTPUT, what='patch output')}"

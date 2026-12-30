@@ -148,6 +148,39 @@ class PythonApplierTest(unittest.TestCase):
         self.assertNotEqual(rc_escape, 0)
 
 
+class HasGitPrefixesTest(unittest.TestCase):
+    def test_every_form_of_a_git_header(self):
+        for diff in (
+            "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
+            "--- a/x.py\r\n+++ b/x.py\r\n",
+            "--- a/x.py\t2026-01-01\n+++ b/x.py\t2026-01-01\n",
+            "--- /dev/null\n+++ b/x.py\n",
+            "--- a/x.py\n+++ /dev/null\n",
+            '--- /dev/null\n+++ "b/caf\\303\\251.py"\n@@ -0,0 +1 @@\n+x\n',
+            '--- "a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"\n',
+            "diff --git a/__init__.py b/__init__.py\nnew file mode 100644\nindex 0000000..e69de29\n",
+            'diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\nnew file mode 100644\n',
+            'diff --git "a/q\\"q.py" "b/q\\"q.py"\nnew file mode 100644\n',
+            "--- x.py\n+++ x.py\n@@ -1,2 +1 @@\n-a\n-b\n+c\n--- a/y.py\n+++ b/y.py\n",
+        ):
+            self.assertTrue(PF.has_git_prefixes(diff), diff)
+            self.assertTrue(PF.has_git_prefixes(diff.encode()), diff)
+
+    def test_what_is_not_a_git_header(self):
+        for diff in (
+            "--- src/p.py\n+++ src/p.py\n@@ -1 +1 @@\n-a\n+b\n",
+            "--- a/b.py\n+++ a/b.py\n",
+            "diff --git a/b.py a/b.py\nnew file mode 100644\n",
+            "--- /dev/null\n+++ /dev/null\n",
+            "--- /dev/nullx\n+++ b/x.py\n",
+            "--- a/x.py\n+++ /dev/nullx\n",
+            # Hunk bodies: a removed "-- a/old" and an added "++ b/new", and a diff inside a file.
+            "--- src/p.py\n+++ src/p.py\n@@ -1 +1 @@\n--- a/old\n+++ b/new\n",
+            "--- t.md\n+++ t.md\n@@ -1,2 +1,2 @@\n-a\n\\ No newline at end of file\n+b\n diff --git a/x b/x\n",
+        ):
+            self.assertFalse(PF.has_git_prefixes(diff), diff)
+
+
 class _Res:
     def __init__(self, code, out="", err=""):
         self.exit_code, self.stdout, self.stderr = code, out, err
@@ -189,11 +222,14 @@ class MicrosandboxFallbackTest(unittest.TestCase):
 
     def test_a_failed_retry_reports_the_first_error(self):
         env = self._env([("patch -p1", _Res(1, "", "Hunk #1 FAILED at 3.")), ("patch -p0", _Res(1, "", "can't find file"))])
-        for diff in ("--- a/a.py\n+++ b/a.py\n", "--- a.py\n+++ a.py\n"):
+        p1, p0 = (f"patch -p{n} -i {PF.PATCH_FILE_NAME} < /dev/null" for n in (1, 0))
+        # A git diff is not retried with -p0.
+        for diff, commands in (("--- a/a.py\n+++ b/a.py\n", [p1]), ("--- a.py\n+++ a.py\n", [p1, p0])):
+            env.commands.clear()
             out = asyncio.run(env.apply_patch(diff))
             self.assertTrue(out.startswith("exit=1"), out)
             self.assertIn("Hunk #1 FAILED", out)
-        self.assertEqual([c for c in env.commands if "-p0" in c][1:], [], "a git diff is not retried with -p0")
+            self.assertEqual(env.commands, commands)
 
     def test_no_patch_binary_runs_the_python_applier(self):
         env = self._env([("patch -p1", _Res(127, "", "sh: patch: not found")),
@@ -215,9 +251,14 @@ class MicrosandboxFallbackTest(unittest.TestCase):
         env = self._env([("patch -p1", _Res(127)),
                          ("python3 " + PF.PATCH_SCRIPT_NAME + " -p1", _Res(1, "", "Hunk FAILED for a.py at line 3")),
                          ("python3 " + PF.PATCH_SCRIPT_NAME + " -p0", _Res(1, "", "can't find file to patch: a/a.py"))])
-        out = asyncio.run(env.apply_patch("--- a/a.py\n+++ b/a.py\n"))
-        self.assertTrue(out.startswith("exit=1"), out)
-        self.assertIn("Hunk FAILED for a.py", out)
+        p1, p0 = PF.fallback_command(strip=1), PF.fallback_command(strip=0)
+        # Only a diff without git prefixes is retried with -p0.
+        for diff, commands in (("--- a/a.py\n+++ b/a.py\n", [p1]), ("--- a.py\n+++ a.py\n", [p1, p0])):
+            env.commands.clear()
+            out = asyncio.run(env.apply_patch(diff))
+            self.assertTrue(out.startswith("exit=1"), out)
+            self.assertIn("Hunk FAILED for a.py", out)
+            self.assertEqual(env.commands[1:], commands)
 
 
 class GvisorFallbackTest(unittest.TestCase):
@@ -283,6 +324,7 @@ class GvisorFallbackTest(unittest.TestCase):
             env = self._env([])
 
             def _run_cmd(argv, stdin=None, timeout=None):
+                env.calls.append(argv[argv.index("patch"):])
                 res = subprocess.run(argv[argv.index("patch"):], input=stdin, cwd=tmp,
                                      capture_output=True, text=True)
                 return res.returncode, res.stdout + res.stderr
@@ -291,10 +333,52 @@ class GvisorFallbackTest(unittest.TestCase):
             out = asyncio.run(env.apply_patch(hunk))
             self.assertTrue(out.startswith("exit=1"), out)
             self.assertIn("1 out of 1 hunk", out)
+            self.assertEqual(env.calls, [["patch", "--batch", "--force", "-p1"]])
             new_file = "--- /dev/null\n+++ b/a.py\n@@ -0,0 +1 @@\n+x = 2\n"
             out = asyncio.run(env.apply_patch(new_file))
             self.assertFalse(out.startswith("exit=0"), out)
             self.assertFalse((Path(tmp) / "b").exists())
+
+    def test_a_failed_git_diff_is_not_retried_by_the_python_applier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "x").mkdir()
+            (Path(tmp) / "src").mkdir()
+            (Path(tmp) / "src/p.py").write_text("-- a/old\n", encoding="utf-8")
+            (Path(tmp) / PF.PATCH_SCRIPT_NAME).write_text(PF.PYTHON_PATCH_SCRIPT, encoding="utf-8")
+            env = self._env([])
+
+            def _run_cmd(argv, stdin=None, timeout=None):
+                if "patch" in argv:
+                    return 127, "exec: patch: not found"
+                (Path(tmp) / PF.PATCH_FILE_NAME).write_text(env.written[PF.PATCH_FILE_NAME], encoding="utf-8")
+                res = subprocess.run([sys.executable, *argv[argv.index("python3") + 1:]], cwd=tmp,
+                                     capture_output=True, text=True)
+                return res.returncode, res.stdout + res.stderr
+            env._run_cmd = _run_cmd
+            out = asyncio.run(env.apply_patch("--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+hi\n"))
+            self.assertTrue(out.startswith("exit=1"), out)
+            self.assertFalse((Path(tmp) / "b").exists())
+            out = asyncio.run(env.apply_patch(
+                "--- src/p.py\n+++ src/p.py\n@@ -1 +1 @@\n--- a/old\n+++ b/new\n"))
+            self.assertTrue(out.startswith("exit=0"), out)
+            self.assertEqual((Path(tmp) / "src/p.py").read_text(encoding="utf-8"), "++ b/new\n")
+
+    @unittest.skipUnless(shutil.which("patch"), "no patch(1) on this host")
+    def test_a_hunk_body_that_looks_like_a_git_header_is_still_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "src").mkdir()
+            (Path(tmp) / "src/p.py").write_text("-- a/old\n", encoding="utf-8")
+            env = self._env([])
+
+            def _run_cmd(argv, stdin=None, timeout=None):
+                res = subprocess.run(argv[argv.index("patch"):], input=stdin, cwd=tmp,
+                                     capture_output=True, text=True)
+                return res.returncode, res.stdout + res.stderr
+            env._run_cmd = _run_cmd
+            out = asyncio.run(env.apply_patch(
+                "--- src/p.py\n+++ src/p.py\n@@ -1 +1 @@\n--- a/old\n+++ b/new\n"))
+            self.assertTrue(out.startswith("exit=0"), out)
+            self.assertEqual((Path(tmp) / "src/p.py").read_text(encoding="utf-8"), "++ b/new\n")
 
     def test_neither_available(self):
         env = self._env([("patch", (127, "")), (PF.PATCH_SCRIPT_NAME, (127, "python3: not found"))])

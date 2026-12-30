@@ -233,11 +233,33 @@ if __name__ == "__main__":
 '''
 
 
+_HUNK_RE = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+# Git quotes a path with special characters; /dev/null may stand on one side only.
+_GIT_HEADER_RE = re.compile(
+    r'diff --git (?:"a/(?:[^"\\\n]|\\.)*"|a/[^"\n]*) "?b/'
+    r'|--- "?a/.*\n\+\+\+ (?:"?b/|/dev/null(?:\s|$))'
+    r'|--- /dev/null(?:\s.*)?\n\+\+\+ "?b/')
+
+
 def has_git_prefixes(diff: "str | bytes") -> bool:
     """True for a/ and b/ headers: -p0 would then name paths that do not exist,
     and create a new file under b/ while reporting success."""
     text = diff if isinstance(diff, str) else diff.decode("utf-8", errors="replace")
-    return re.search(r"^--- (?:a/|/dev/null).*\n\+\+\+ (?:b/|/dev/null)", text, re.M) is not None
+    old_left = new_left = 0
+    prev = ""
+    for line in text.split("\n"):
+        if old_left > 0 or new_left > 0:  # a hunk body can look like a header
+            if not line.startswith("\\"):
+                old_left -= not line.startswith("+")
+                new_left -= not line.startswith("-")
+            continue
+        hunk = _HUNK_RE.match(line)
+        if hunk:
+            old_left, new_left = (int(n or 1) for n in hunk.groups())
+        elif _GIT_HEADER_RE.match(line) or _GIT_HEADER_RE.match(f"{prev}\n{line}"):
+            return True
+        prev = line
+    return False
 
 
 def fallback_command(strip: int = 1, python: str = "python3") -> str:
