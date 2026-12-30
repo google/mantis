@@ -69,12 +69,18 @@ class SecretScrubber:
 
     # What follows a BEGIN line whose END was cut off (a line range, a truncated
     # output): optional headers, then base64 lines, each possibly numbered by
-    # read_file or separated by an escaped newline. Only the last line of the
-    # text may be short.
-    _PEM_EOL = r"(?:\r?\n|(?:\\r)?\\n)[ \t]{0,64}(?:[0-9]{1,9}:[ \t]{0,64})?"
+    # read_file or separated by an escaped newline. Only whole lines match, so a
+    # longer token or an assignment stays for PATTERNS. The last line may be
+    # short, and a short first line counts only where the text was cut.
+    _PEM_NL = r"[ \t]{0,64}(?:\r?\n|(?:\\r)?\\n)"
+    _PEM_EOL = _PEM_NL + r"[ \t]{0,64}(?:[0-9]{1,9}:[ \t]{0,64})?"
+    _PEM_LINE_END = r"(?=" + _PEM_NL + r"|[ \t]{0,64}\Z)"
     _PEM_BODY_RE: Pattern[str] = re.compile(
-        r"(?:" + _PEM_EOL + r"(?:(?:Proc-Type|DEK-Info|Version|Comment|Hash):[^\r\n\\]{0,200})?(?=\r?\n|\\)){0,8}"
-        r"(?:" + _PEM_EOL + r"[A-Za-z0-9+/=]{1,128}(?:(?<=[A-Za-z0-9+/=]{32})(?![A-Za-z0-9+/=])|(?=\s{0,4}\Z)))+"
+        r"(?:" + _PEM_EOL + r"(?:(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID):[^\r\n\\]{0,200})?(?=\r?\n|\\)){0,8}"
+        r"(?:(?:" + _PEM_EOL + r"[A-Za-z0-9+/=]{32,}" + _PEM_LINE_END + r")+"
+        r"(?:" + _PEM_EOL + r"[A-Za-z0-9+/=]{1,31}" + _PEM_LINE_END + r")?"
+        r"(?:" + _PEM_EOL + r"=[A-Za-z0-9+/]{1,4}" + _PEM_LINE_END + r")?"
+        r"|" + _PEM_EOL + r"[A-Za-z0-9+/=]{1,31}(?=(?:" + _PEM_NL + r"){0,4}[ \t]{0,64}(?:\Z|\[MANTIS TRUNCATION:)))"
     )
 
     # A type annotation: a name (dots allowed) with at most one bracket pair, and `|` unions.

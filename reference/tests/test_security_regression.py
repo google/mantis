@@ -792,6 +792,61 @@ class TestUntrustedContentFramingAndScrubbing(unittest.IsolatedAsyncioTestCase):
         for text in (f'if line == "{begin}":\n    return parse(line)\n', f"{begin}\nreturn\nx = 1\n"):
             self.assertEqual(SecretScrubber.scrub(text), text)
 
+    def test_a_short_last_line_of_a_cut_private_key_is_redacted(self):
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        pgp = "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----"
+        line, short = "QUJD" * 16, "QUJD" * 6
+        marker = "[MANTIS TRUNCATION: output cut]"
+        for text, rest in (
+            (f"{begin}\n{line}\n{short}\n{marker}", f"\n{marker}"),
+            (f"{begin}\n{short}\n{marker}", f"\n{marker}"),
+            (f"{begin}\n{line}\n{short}\nstderr: failed", "\nstderr: failed"),
+            (f"{begin}\n{line}\n{short}\n-----END RSA PRIV", "\n-----END RSA PRIV"),
+            (f"{pgp}\n\n{line}\n{short}\n=QUJD\nnext line", "\nnext line"),
+            (f"{pgp}\nCharset: UTF-8\nMessageID: x\n\n{line}\n=QUJD\nnext line", "\nnext line"),
+            (f"{begin}\\n{line}\\n{short}\\n", "\\n"),
+            (f"{begin}\n{line}\n{short}     ", "     "),
+            (f"{begin}\n{short}     ", "     "),
+            # One bare word after a cut body cannot be told from its last line.
+            (f"{begin}\n{line}\nreturn\npass\n", "\npass\n"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(SecretScrubber.scrub(text), "[REDACTED_PRIVATE_KEY]" + rest)
+
+    def test_trailing_whitespace_does_not_end_a_cut_private_key(self):
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        line = "QUJD" * 16
+        for text in (
+            f"{begin} \n{line}\n{line}\nx = 1",
+            f"{begin}\n{line} \n{line}\t\r\n{line}\nx = 1",
+            f"{begin} \\n{line} \\n{line}\nx = 1",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(SecretScrubber.scrub(text), "[REDACTED_PRIVATE_KEY]\nx = 1")
+
+    def test_a_bare_begin_line_does_not_split_the_secret_after_it(self):
+        """Half a line taken as key body would hide the rest from the other patterns."""
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        jwt = "eyJ" + "a" * 33 + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "c" * 43
+        value = "correct-horse-battery"
+        for secret, redacted in (
+            (jwt, "[REDACTED_JWT_TOKEN]"),
+            (f'VeryLongApplicationDatabasePassword="{value}"',
+             'VeryLongApplicationDatabasePassword="[REDACTED_CREDENTIAL]"'),
+            (f'LongApplicationDatabasePassword="{value}"',
+             'LongApplicationDatabasePassword="[REDACTED_CREDENTIAL]"'),
+            (f'VeryLongApplicationDatabasePassword=\\"{value}\\"',
+             f'VeryLongApplicationDatabasePassword=\\"{value}\\"'),
+            ("AIza" + "b" * 28 + "_" + "c" * 6, "[REDACTED_GOOGLE_API_KEY]"),
+        ):
+            with self.subTest(secret=secret):
+                self.assertEqual(SecretScrubber.scrub(f"{begin}\n{secret}\n"), f"{begin}\n{redacted}\n")
+
+    def test_an_unwrapped_cut_private_key_is_redacted(self):
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        self.assertEqual(SecretScrubber.scrub(f"{begin}\n{'QUJD' * 41}\nx = 1"),
+                         "[REDACTED_PRIVATE_KEY]\nx = 1")
+
     def test_secret_scrubber_remains_linear_on_adversarial_near_misses(self):
         import time
 
@@ -813,12 +868,30 @@ class TestUntrustedContentFramingAndScrubbing(unittest.IsolatedAsyncioTestCase):
         )
         t0 = time.monotonic()
         out = SecretScrubber.scrub(adversarial)
-        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
-        SecretScrubber.scrub(begin + "\nQUJD" * 60000 + "\n-")
-        SecretScrubber.scrub(begin + ("\n" + "QUJD" * 16) * 10000)
         elapsed = time.monotonic() - t0
         self.assertEqual(out, adversarial)
         self.assertLess(elapsed, 0.5, f"SecretScrubber took {elapsed:.3f}s on adversarial input")
+
+    def test_a_cut_private_key_is_matched_in_linear_time(self):
+        import time
+
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        short_lines = begin + "\nQUJD" * 60000 + "\n-"
+        blank = begin + "\n" + (" " * 64 + "\n") * 8 + "-"
+        header = begin + ("\nComment:" + " " * 200) * 8 + "\n-"
+        for text, expected in (
+            (short_lines, short_lines),
+            (begin + ("\n" + "QUJD" * 16) * 10000, "[REDACTED_PRIVATE_KEY]"),
+            (begin + "\n" + "QUJD" * 60000 + "-", begin + "\n" + "QUJD" * 60000 + "-"),
+            (blank * 200, blank * 200),
+            (header * 100, header * 100),
+        ):
+            with self.subTest(text=text[:60], size=len(text)):
+                t0 = time.monotonic()
+                out = SecretScrubber._scrub_pem_private_keys(text)
+                elapsed = time.monotonic() - t0
+                self.assertEqual(out, expected)
+                self.assertLess(elapsed, 0.5, f"took {elapsed:.3f}s")
 
 
 class TestAdvisoryOutputSafety(unittest.TestCase):
