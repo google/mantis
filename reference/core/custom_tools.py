@@ -344,7 +344,8 @@ def _build_executable(name: str, cfg: Dict[str, Any]) -> Callable[..., Any]:
                 getattr(result, "stdout", "") or getattr(result, "output", "") or ""
             )
             err_text = str(getattr(result, "stderr", "") or "")
-            raw = "\n".join(t for t in (out_text, err_text) if t)
+            sep = "\n" if out_text and err_text and not out_text.endswith("\n") else ""
+            raw = f"{out_text}{sep}{err_text}"
         else:
             raw = str(result)
         return wrap_untrusted_content(

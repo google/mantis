@@ -9064,6 +9064,23 @@ class TestCustomToolRuntimeBehaviour(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(secret, out, "A stderr credential leaked via repr fallback.")
         self.assertIn("say", out, "stderr was dropped instead of being read directly.")
 
+    async def test_stdout_stderr_join_avoids_extra_newline(self):
+        """Joining stdout and stderr adds a separator newline only when needed."""
+        from google.adk.environment import ExecutionResult
+
+        for stdout, stderr in (("line1\n", "err1"), ("line1", "err1")):
+            with self.subTest(stdout=stdout, stderr=stderr):
+
+                class _Sandbox:
+                    backend_name = "gce"
+
+                    async def execute(self, command, _out=stdout, _err=stderr):
+                        return ExecutionResult(stdout=_out, stderr=_err, exit_code=1)
+
+                out = await self._run_tool_with(_Sandbox())
+                self.assertIn("line1\nerr1", out)
+                self.assertNotIn("line1\n\nerr1", out)
+
     async def test_exception_message_is_scrubbed(self):
         key = "AKIA" + "ABCDEFGHIJKLMNOP"
 
