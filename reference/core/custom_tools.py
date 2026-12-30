@@ -323,16 +323,30 @@ def _build_executable(name: str, cfg: Dict[str, Any]) -> Callable[..., Any]:
         try:
             result = await sandbox.execute(rendered)
         except Exception as exc:
-            return f"ERROR: {name} failed: {exc}"
+            # An exception message can embed command output or env values; it reaches
+            # the model, so it is scrubbed like `sandbox_tools` scrubs `str(e)`.
+            from core.llm_gateway import SecretScrubber as _Scrubber
+
+            return f"ERROR: {name} failed: {_Scrubber.scrub(str(exc))}"
         # Scrubbed and fenced exactly as `run_sandbox` treats guest output. A
         # third-party binary's stdout is the least trustworthy string in the system: it
         # is unreviewed code reporting on hostile input. Returning it unmarked would
         # make this the one execution path whose output skipped both controls.
         from core.llm_gateway import SecretScrubber, wrap_untrusted_content
 
-        raw = str(
-            getattr(result, "stdout", "") or getattr(result, "output", "") or result
-        )
+        # Read the string attributes directly. `str(result)` on an ExecutionResult is a
+        # repr, which escapes quotes inside stderr, so a `password='...'` assignment no
+        # longer matches SecretScrubber's quoted-credential pattern and leaks. Only a
+        # plain result (e.g. a bare string) with no such attributes falls back to str().
+        _attrs = ("stdout", "output", "stderr")
+        if any(hasattr(result, a) for a in _attrs):
+            out_text = str(
+                getattr(result, "stdout", "") or getattr(result, "output", "") or ""
+            )
+            err_text = str(getattr(result, "stderr", "") or "")
+            raw = "\n".join(t for t in (out_text, err_text) if t)
+        else:
+            raw = str(result)
         return wrap_untrusted_content(
             SecretScrubber.scrub(raw), filename=f"{name}_output"
         )
