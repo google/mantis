@@ -379,6 +379,9 @@ def get_findings(state: MantisState, filepath: str = "", status: str = "") -> Di
     roots_map = run_target_roots(state.db_path)
     repo_root = str(state.repo)
     rel = state.rel(filepath) if filepath else ""
+    if filepath and not rel:
+        # An empty filter means every file, so a refused path must not become one.
+        return {"findings": [], "total": 0, "error": f"filepath {filepath!r} is not a path inside the repository."}
     out = []
     for f in rows:
         if not run_belongs_to_active_target(
