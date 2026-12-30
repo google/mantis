@@ -1539,7 +1539,7 @@ class TestPausedRunRestatesItsScope(unittest.TestCase):
     def test_the_resume_command_keeps_what_the_run_was_limited_to(self):
         import shlex
 
-        from core.budget import BudgetExceededError
+        from core.budget import BudgetConfig, BudgetExceededError
         from core.database import init_db
 
         tmp = tempfile.TemporaryDirectory(prefix="mantis_test_pause_")
@@ -1559,6 +1559,9 @@ class TestPausedRunRestatesItsScope(unittest.TestCase):
             ({"scan_mode_override": "changed", "changed_files_override": ["app.py"]}, ["--changed-files=app.py"]),
             ({"scan_mode_override": "whole", "cache_discount_override": 0.1}, ["--cache-discount", "0.1"]),
             ({"scan_mode_override": "whole", "cache_discount_override": 0.0}, ["--cache-discount", "0"]),
+            ({"scan_mode_override": "whole", "max_campaign_tokens": 200_000}, ["--max-campaign-tokens", "200000"]),
+            ({"scan_mode_override": "whole", "budget_config": BudgetConfig(max_graph_steps=700, max_node_visits=7)},
+             ["--max-steps", "700", "--max-node-visits", "7"]),
         ):
             _rc, out, err = self._run(repo / "svc", db, _campaign, **kwargs)
             line = next((l for l in out.splitlines() if "--resume" in l and "--max-time" in l), "")
