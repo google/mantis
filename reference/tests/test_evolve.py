@@ -281,13 +281,21 @@ class SurfaceTest(unittest.TestCase):
 
 class AdapterTest(unittest.TestCase):
     def test_targets_with_the_same_directory_name_are_separate_tasks(self):
-        args = unittest.mock.Mock(eval_seeds=None, out="out", domain="d",
-                                  target=["repo_a/src", "repo_b/src", "repo_a/src", "lib"])
-        with unittest.mock.patch.object(ev_run, "MantisRepoAdapter") as adapter, \
-                unittest.mock.patch.object(ev_run, "RunSettings"):
-            ev_run._make_adapter(args)
-        targets = adapter.call_args.kwargs["targets"]
-        self.assertEqual(list(targets.values()), [Path("repo_a/src"), Path("repo_b/src"), Path("lib")])
+        for given, expected in (
+            (["repo_a/src", "repo_b/src", "repo_a/src", "lib"],
+             {"src": "repo_a/src", "src-2": "repo_b/src", "lib": "lib"}),
+            # the repeated one is the target that got a suffix
+            (["repo_a/src", "repo_b/src", "repo_b/src"], {"src": "repo_a/src", "src-2": "repo_b/src"}),
+            (["repo_a/src", "repo_b/src", "src-2", "src-2"],
+             {"src": "repo_a/src", "src-2": "repo_b/src", "src-2-2": "src-2"}),
+            (["src", "src-2", "repo_b/src"], {"src": "src", "src-2": "src-2", "src-3": "repo_b/src"}),
+        ):
+            args = unittest.mock.Mock(eval_seeds=None, out="out", domain="d", target=given)
+            with self.subTest(given=given), \
+                    unittest.mock.patch.object(ev_run, "MantisRepoAdapter") as adapter, \
+                    unittest.mock.patch.object(ev_run, "RunSettings"):
+                ev_run._make_adapter(args)
+                self.assertEqual(adapter.call_args.kwargs["targets"], {k: Path(v) for k, v in expected.items()})
 
     def test_stdout_parses_into_events_and_renders_with_truncation(self):
         events = ad.parse_stdout_to_events(
