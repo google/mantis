@@ -1618,6 +1618,35 @@ class TestLaterPassOutcomeIsReported(unittest.TestCase):
         self.assertEqual([c["status"] for c in campaigns.values()], ["done", "paused"], out + err)
         self.assertIn("examined 1 of 2 whole target(s) (50.0%); 1 never opened", out)
 
+    def test_a_campaign_guard_in_the_first_pass_does_not_stop_the_second(self):
+        """Two passes over one target are two campaigns: a guard ends its own."""
+        import main as mantis_main
+        from core.budget import BudgetExceededError
+        from core.database import init_db
+
+        tmp = tempfile.TemporaryDirectory(prefix="mantis_test_guard_")
+        self.addCleanup(tmp.cleanup)
+        repo = Path(os.path.realpath(tmp.name)) / "repo"
+        (repo / "svc").mkdir(parents=True)
+        (repo / "svc" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        self.addCleanup(mantis_main._SPEND_REPORT.clear)
+        for passes, statuses in ((2, ["failed", "done"]), (1, ["paused"])):
+            db = str(repo.parent / f"knowledge{passes}.db")
+            init_db(db)
+            ran = []
+
+            async def _campaign(*_args, **kwargs):
+                ran.append(1)
+                if len(ran) == 1:
+                    raise BudgetExceededError("graph_steps", 2, 1, "r", "steps")
+                kwargs["budget_controller"].audit_code_reads += 1
+                return False
+
+            mantis_main._SPEND_REPORT.clear()
+            _rc, out, err = self._run(repo, db, _campaign, scan_mode_override="whole", passes=passes)
+            campaigns = mantis_main._SPEND_REPORT["campaigns"]
+            self.assertEqual([c["status"] for c in campaigns.values()], statuses, out + err)
+
 
 class TestSteeringTrustSplit(unittest.IsolatedAsyncioTestCase):
     """Operator steering: focus is TRUSTED instruction (unfenced, control-stripped,

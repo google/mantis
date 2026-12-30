@@ -6499,7 +6499,7 @@ async def pipeline(
                 # the sweep goes on; a single-campaign run still pauses, since
                 # there is nothing to go on to.
                 campaign_guard = str(be.trigger or "") in _CAMPAIGN_GUARDS
-                if campaign_guard and len(targets_to_scan) > 1:
+                if campaign_guard and len(campaign_groups) > 1:
                     failures += 1
                     print(
                         f"\n⚠️  Campaign {scan_item} stopped by its own guard ({be.trigger}: {be.details}); "
