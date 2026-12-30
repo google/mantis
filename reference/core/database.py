@@ -1030,6 +1030,8 @@ def resolve_ancestor_lineage(
     incoming_start_line = kwargs.get("grounded_start_line")
     current_run_id = str(kwargs.get("current_run_id") or "").strip()
     current_pass_index = int(kwargs.get("current_pass_index") or 1)
+    # The row being rewritten, when the report names one by id.
+    current_finding_id = int(kwargs.get("current_finding_id") or 0)
 
     def _same_target(cand_run_id: Any) -> bool:
         if not active_root:
@@ -1094,25 +1096,42 @@ def resolve_ancestor_lineage(
             return []
         return [x for x in values if isinstance(x, int) and not isinstance(x, bool)]
 
+    incoming_lines = _lines(line_numbers)
+
+    def _gap(raw: Any) -> float:
+        return min((abs(a - b) for a in incoming_lines for b in _lines(raw)), default=float("inf"))
+
+    def _lineage_taken_in_this_pass(lineage_id: str) -> bool:
+        """True when this pass already reported `lineage_id` in this file, and
+        only more than 8 lines away: those are two defects (as in write_findings).
+        The row being rewritten does not count against itself."""
+        if not incoming_lines or not current_run_id:
+            return False
+        try:
+            rows = cursor.execute(
+                "SELECT line_numbers FROM findings WHERE lineage_id = ? AND filepath = ? "
+                "AND run_id = ? AND COALESCE(pass_index, 1) = ? AND id != ?",
+                (lineage_id, norm_fp, current_run_id, current_pass_index, current_finding_id),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return False
+        located = [r[0] for r in rows if _lines(r[0])]
+        return bool(located) and all(_gap(raw) > 8 for raw in located)
+
     def _nearest_lineage(matches: List[tuple]) -> str:
-        """The matching lineage nearest to the incoming lines; `matches` holds
-        (lineage, run_id, pass_index, line_numbers), newest first. Two reports of
-        one pass more than 8 lines apart are two defects (as in write_findings),
-        so the lineage of the other one is not a candidate."""
-        incoming = _lines(line_numbers)
+        """The free matching lineage nearest to the incoming lines, or the one the
+        row being rewritten already has; `matches` holds (lineage, line_numbers,
+        id), newest first. A lineage is where its newest located row is."""
         distance: Dict[str, float] = {}
-        taken = set()
-        for lineage, cand_run_id, cand_pass, cand_raw in matches:
-            cand = _lines(cand_raw)
-            gap = min((abs(a - b) for a in incoming for b in cand), default=float("inf"))
-            if (
-                incoming and cand and gap > 8
-                and current_run_id and str(cand_run_id or "") == current_run_id
-                and cand_pass == current_pass_index
-            ):
-                taken.add(lineage)
-            distance[lineage] = min(gap, distance.get(lineage, gap))
-        free = [lin for lin in distance if lin not in taken]
+        own = ""
+        for lineage, cand_raw, cand_id in matches:
+            if distance.get(lineage, float("inf")) == float("inf"):
+                distance[lineage] = _gap(cand_raw)
+            if cand_id == current_finding_id:
+                own = lineage
+        free = [lin for lin in distance if not _lineage_taken_in_this_pass(lin)]
+        if own in free:
+            return own
         return min(free, key=lambda lin: distance[lin]) if free else ""
 
     # 1. Exact Stable Content Signature Match (< 1ms, 0 tokens)
@@ -1122,7 +1141,7 @@ def resolve_ancestor_lineage(
             cursor.execute("""
                 SELECT lineage_id, run_id, signature, target_symbol, symbol_source,
                        qualified_symbol, COALESCE(pass_index, 1), line_numbers,
-                       COALESCE(prose_signature, '')
+                       COALESCE(prose_signature, ''), id
                 FROM findings
                 WHERE (
                     signature = ?
@@ -1168,7 +1187,7 @@ def resolve_ancestor_lineage(
                 or (bare_sig and row_sig == bare_sig and not row_qual)
                 or (prose_sig and (row_prose_sig == prose_sig or row_sig == prose_sig))
             ):
-                matches.append((str(row[0]), row[1], row_pass, row_lines))
+                matches.append((str(row[0]), row_lines, row[9]))
         nearest = _nearest_lineage(matches)
         if nearest:
             return nearest
@@ -1179,7 +1198,7 @@ def resolve_ancestor_lineage(
         try:
             cursor.execute("""
                 SELECT lineage_id, run_id, target_symbol, symbol_source,
-                       qualified_symbol, COALESCE(pass_index, 1), line_numbers
+                       qualified_symbol, COALESCE(pass_index, 1), line_numbers, id
                 FROM findings
                 WHERE filepath = ?
                   AND (cwe = ? OR cwe = '')
@@ -1210,7 +1229,7 @@ def resolve_ancestor_lineage(
             if _lineage_has_conflicting_qualified_symbol(str(cand[0])):
                 continue
             if cand_sym and cand_sym == norm_sym:
-                matches.append((str(cand[0]), cand[1], cand_pass, cand_lines))
+                matches.append((str(cand[0]), cand_lines, cand[7]))
         nearest = _nearest_lineage(matches)
         if nearest:
             return nearest
@@ -1236,7 +1255,11 @@ def resolve_ancestor_lineage(
                     cand_lines_raw = cand[1]
                     try:
                         cand_lines = json.loads(cand_lines_raw) if isinstance(cand_lines_raw, str) else cand_lines_raw
-                        if cand_lines and any(abs(c - a) <= 3 for c in curr_lines for a in cand_lines):
+                        if (
+                            cand_lines
+                            and any(abs(c - a) <= 3 for c in curr_lines for a in cand_lines)
+                            and not _lineage_taken_in_this_pass(str(cand[2]))
+                        ):
                             return cand[2]
                     except Exception:
                         pass
@@ -1831,6 +1854,7 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
                     grounded_start_line=grounded_start_line,
                     current_run_id=run_id,
                     current_pass_index=eff_pass_index,
+                    current_finding_id=matched_id_row[0] if matched_id_row else None,
                 )
 
             triage_reasoning = str(finding.get("reasoning") or finding.get("triage_reasoning") or finding.get("critic_reasoning") or "")
