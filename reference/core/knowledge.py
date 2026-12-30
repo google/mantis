@@ -290,14 +290,55 @@ def _keeps_over_later(kept: Dict[str, Any], later: Dict[str, Any]) -> bool:
     return kept_rank >= 4 and kept_rank > finding_assurance_rank(later.get("status"))
 
 
-def _path_in_repo(raw: str, run_id: Any, repo_root: str, roots_map: Dict[str, str]) -> str:
-    """`raw`, a path of a run that recorded its root, relative to `repo_root`, or ''
-    when it is outside. A `:line` suffix is kept."""
-    from core.database import _strip_line_suffix, resolve_finding_path_for_root
+# A URL, a call chain or a Windows path: never one file of this repository.
+_NOT_ONE_FILE_RE = re.compile(r"://|->|=>|\u2192|^[A-Za-z]:[\\/]")
 
-    path = _strip_line_suffix(raw)
-    rel = resolve_finding_path_for_root(path, run_id, repo_root, roots_map)[1]
-    return rel + raw.strip()[len(path):] if rel else ""
+
+def _code_path_in_repo(raw: str, filepath: str, run_root: str, repo_root: str) -> str:
+    """`raw`, a `code_paths` entry of a run over `run_root`, relative to `repo_root`.
+
+    `filepath` is the finding's own path in the repository. An entry that is not
+    one file reference (a symbol, a route, prose) comes back as it is, and a file
+    outside the repository as ''. A `:line` or `:symbol` locator is kept.
+    """
+    from core.database import _strip_leading_dotslash
+
+    def resolve(path: str) -> str:
+        if not os.path.isabs(path):  # by name, like a finding's own path: links are not followed
+            path = os.path.normpath(os.path.join(run_root, _strip_leading_dotslash(path)))
+            root = os.path.realpath(repo_root)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+        else:
+            rel = _relativize(path, repo_root)
+        return "" if rel == "." or rel.split("/")[0] == ".." else rel
+
+    def known(path: str) -> bool:
+        return bool(path) and (resolve(path) == filepath or os.path.isfile(os.path.join(run_root, path)))
+
+    s = raw.strip()
+    if not s or _NOT_ONE_FILE_RE.search(s):
+        return raw
+    # A file name can hold a colon itself, so the longest known file wins.
+    colons = [i for i, c in enumerate(s) if c == ":"]
+    end = next((i for i in [len(s), *reversed(colons)] if known(s[:i])), -1)
+    is_known = end >= 0
+    if not is_known:
+        end = colons[0] if colons else len(s)
+    path, locator = s[:end], s[end:]
+    if not path or re.search(r"\s", locator):
+        return raw
+    if os.path.isabs(path):
+        # Outside both roots it may be a route (`/api/users`), not a file.
+        return resolve(path) + locator if resolve(path) else "" if _relativize(path, run_root) else raw
+    if not is_known:
+        if re.match(r":[:/]|:$", locator) or re.search(r"\s/|/\s|/$", path):
+            return raw  # `Auth::run`, `GET /users`, `users/:id`
+        if not locator and ("/" not in path or re.search(r"\s", path)):
+            return raw  # a bare symbol, or prose
+        if re.search(r"\s", path) and not re.search(r"/|\.\w+$", path):
+            return raw
+    rel = resolve(path)
+    return rel + locator if rel else ""
 
 
 def _export_findings(
@@ -308,17 +349,28 @@ def _export_findings(
     """Latest row per lineage (or per signature, or per location+title when the
     row predates both), as the export's view of each finding. Each carries
     the model of the run that wrote it, when the database knows it."""
+    from core.database import _finding_run_root, resolve_finding_path_for_root
+
     models = _run_models(conn)
     rmap = _conn_run_roots(conn) if (repo_root and roots_map is None) else (roots_map or {})
     try:
         rows = conn.execute("SELECT * FROM findings ORDER BY id ASC").fetchall()
     except sqlite3.Error:
         return []
-    latest: Dict[Tuple[str, str], sqlite3.Row] = {}
+    latest: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for row in rows:
         r = dict(row)
         if not _run_ok_for_export(r.get("run_id"), repo_root, rmap):
             continue
+        # Before the dedup below: a row outside the repository must not replace one
+        # inside it. The run may have scanned a sub-directory (or a parent).
+        raw_fp = str(r.get("filepath") or "")
+        if repo_root and (os.path.isabs(raw_fp) or _finding_run_root(r.get("run_id"), rmap)):
+            rel_fp = (_relativize(raw_fp, repo_root) if os.path.isabs(raw_fp)
+                      else resolve_finding_path_for_root(raw_fp, r.get("run_id"), repo_root, rmap)[1])
+            if not rel_fp or rel_fp == ".":
+                continue
+            r["filepath"] = rel_fp
         if r.get("lineage_id"):
             key = ("lineage", str(r["lineage_id"]))
         elif r.get("signature"):
@@ -328,26 +380,15 @@ def _export_findings(
         kept = latest.get(key)
         # Later rows win, except that a dismissal or weaker report never replaces a
         # machine-verified row, as in the posture report (INV-5).
-        if kept is not None and _keeps_over_later(dict(kept), r):
+        if kept is not None and _keeps_over_later(kept, r):
             continue
-        latest[key] = row  # ORDER BY id ASC
+        latest[key] = r  # ORDER BY id ASC
     out: List[Dict[str, Any]] = []
-    for row in latest.values():
-        r = dict(row)
-        if repo_root and rmap.get(str(r.get("run_id") or "").strip()):
-            # The run may have scanned a sub-directory (or a parent) of the repository.
-            r["filepath"] = _path_in_repo(str(r.get("filepath") or ""), r["run_id"], repo_root, rmap)
-            if not r["filepath"]:
-                continue
-            r["code_paths"] = [_path_in_repo(x, r["run_id"], repo_root, rmap) or x
-                               for x in _parse_list(r.get("code_paths")) if isinstance(x, str)]
-        raw_fp = str(r.get("filepath") or "")
-        if os.path.isabs(raw_fp):
-            if repo_root:
-                rel_fp = _relativize(raw_fp, repo_root)
-                if not rel_fp or rel_fp == ".":
-                    continue
-                r["filepath"] = rel_fp
+    for r in latest.values():
+        run_root = _finding_run_root(r.get("run_id"), rmap)
+        if repo_root and run_root:
+            r["code_paths"] = [p for p in (_code_path_in_repo(x, r["filepath"], run_root, repo_root)
+                                           for x in _parse_list(r.get("code_paths")) if isinstance(x, str)) if p]
         rec: Dict[str, Any] = {}
         for f in FINDING_FIELDS:
             v = models.get(str(r.get("run_id") or ""), "") if f == "model" else r.get(f)
