@@ -1057,7 +1057,7 @@ def _import_coverage(db_path: str, path: Path, repo_root: str, targets: List[str
     stamps every scanned path as covered in the spend ledger (zero tokens, so
     it never counts as a cost observation). Returns (runs, paths)."""
     from core.cost import record_spend
-    from core.memory import load_coverage, record_coverage
+    from core.memory import _coverage_stream, record_coverage
 
     raw = _read_bounded(path)
     if raw is None:
@@ -1069,16 +1069,28 @@ def _import_coverage(db_path: str, path: Path, repo_root: str, targets: List[str
     if not isinstance(data, dict):
         return 0, 0
     root = os.path.realpath(repo_root)
-    # What each target's ledger already holds, so replaying the same export
+    # What each target's ledger has ever held, so replaying the same export
     # twice (every per-file scan of a pull request imports it) adds nothing.
+    # The latest row keeps only the newest runs; the earlier rows have the rest.
     present: Dict[str, set] = {}
     for target in targets:
+        present[target] = set()
         try:
-            present[target] = {(str(r.get("run_id") or ""), tuple(sorted(r.get("examined") or [])))
-                               for r in (load_coverage(db_path, target).get("runs") or [])
-                               if isinstance(r, dict)}
-        except Exception:
-            present[target] = set()
+            conn = _connect(db_path)
+            try:
+                rows = conn.execute("SELECT content FROM campaign_artifacts WHERE artifact_type = ?",
+                                    (_coverage_stream(target),)).fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            rows = []
+        for (content,) in rows:
+            try:
+                present[target].update(
+                    (str(r.get("run_id") or ""), tuple(sorted(r.get("examined") or [])))
+                    for r in json.loads(content)["runs"] if isinstance(r, dict))
+            except (ValueError, TypeError, KeyError):
+                continue
     runs = 0
     for entry in _as_list(data.get("runs"))[:1000]:
         if not isinstance(entry, dict):

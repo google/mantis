@@ -372,6 +372,24 @@ class TestImport(unittest.TestCase):
         self.assertEqual(after[victim["id"]]["severity"], "HIGH")
         self.assertEqual(after[victim["id"]]["filepath"], victim["filepath"])
 
+    def test_reimport_keeps_the_newest_coverage_runs(self):
+        from core.memory import load_coverage, record_coverage
+
+        def ledger():
+            return [r["run_id"] for r in load_coverage(self.db, self.repo)["runs"]]
+
+        path = Path(self.export, K.COVERAGE)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["runs"] = [{"run_id": f"run-{i}", "snapshot_id": "", "examined": ["src/app.py"]} for i in range(25)]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        K.import_knowledge(self.db, self.export, run_id="r1", repo_root=self.repo)
+        self.assertEqual(ledger(), [f"run-{i}" for i in range(5, 25)])
+        K.import_knowledge(self.db, self.export, run_id="r2", repo_root=self.repo)
+        self.assertEqual(ledger(), [f"run-{i}" for i in range(5, 25)])
+        record_coverage(self.db, "local", self.repo, ["src/app.py"])
+        K.import_knowledge(self.db, self.export, run_id="r3", repo_root=self.repo)
+        self.assertEqual(ledger(), [f"run-{i}" for i in range(6, 25)] + ["local"])
+
     def test_import_is_idempotent_and_defers_to_the_database(self):
         K.import_knowledge(self.db, self.export, run_id="r1", repo_root=self.repo)
         again = K.import_knowledge(self.db, self.export, run_id="r2", repo_root=self.repo)
