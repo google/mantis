@@ -1175,7 +1175,30 @@ def resolve_ancestor_lineage(
             if _lineage_has_conflicting_qualified_symbol(str(cand[0])):
                 continue
             if cand_sym and cand_sym == norm_sym:
-                return str(cand[0])
+                # Two distant defects of the same class in one file must stay
+                # apart: require line proximity like step 3, otherwise a
+                # finding at line 10 and one at line 500 with the same symbol
+                # would be stored as a single defect.
+                cand_lines_raw = cand_lines
+                try:
+                    cand_lines_list = (
+                        json.loads(cand_lines_raw)
+                        if isinstance(cand_lines_raw, str)
+                        else cand_lines_raw
+                    )
+                    curr_lines_list = (
+                        json.loads(line_numbers)
+                        if isinstance(line_numbers, str)
+                        else line_numbers
+                    )
+                    if cand_lines_list and curr_lines_list and any(
+                        abs(c - a) <= 3
+                        for c in curr_lines_list
+                        for a in cand_lines_list
+                    ):
+                        return str(cand[0])
+                except Exception:
+                    pass
 
     # 3. Strict Line Proximity Match on exact filepath if and only if symbol is empty
     if not norm_sym and norm_fp and line_numbers and line_numbers != "[]":
