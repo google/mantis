@@ -127,5 +127,65 @@ class RepeatedStreamErrorRetryLoopTest(unittest.TestCase):
         self.assertEqual(calls, 3)
 
 
+class _FakeHttp500(Exception):
+    status_code = 500
+
+
+class _FakeAPIConnectionError(Exception):
+    status_code = 500
+
+    def __init__(self, message: str = "", response=None):
+        super().__init__(message)
+        self.response = response
+
+
+_FakeAPIConnectionError.__name__ = "APIConnectionError"
+
+
+class _FakeMidStreamFallbackError(Exception):
+    status_code = 500
+
+    def __init__(self, message: str = "", response=None):
+        super().__init__(message)
+        self.response = response
+
+
+_FakeMidStreamFallbackError.__name__ = "MidStreamFallbackError"
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+
+
+class Synthetic500WrapperCircuitKeyTest(unittest.TestCase):
+    def test_synthetic_500_wrapper_returns_circuit_key(self):
+        for exc in (
+            _FakeAPIConnectionError("Tool 'report_findings' arguments violate 'type'"),
+            _FakeMidStreamFallbackError("wrapped sse error", response=_FakeResponse(200)),
+        ):
+            err = C.MantisStreamInterruptedError(
+                "Stream from 'openai/model' failed after 3549 chunk(s) (OpenAIException - invalid tool args)",
+                original_exception=exc,
+            )
+            key = C._stream_interrupted_circuit_key(err)
+            self.assertIsNotNone(key, type(exc).__name__)
+            self.assertIn("after <N> chunk(s)", key)
+
+    def test_wrapper_with_real_http_500_response_returns_none(self):
+        err = C.MantisStreamInterruptedError(
+            "Stream failed after 12 chunk(s)",
+            original_exception=_FakeAPIConnectionError("server error", response=_FakeResponse(500)),
+        )
+        self.assertIsNone(C._stream_interrupted_circuit_key(err))
+
+    def test_real_internal_server_error_500_returns_none(self):
+        err = C.MantisStreamInterruptedError(
+            "Stream failed after 12 chunk(s)",
+            original_exception=_FakeHttp500("upstream 500"),
+        )
+        self.assertIsNone(C._stream_interrupted_circuit_key(err))
+
+
 if __name__ == "__main__":
     unittest.main()

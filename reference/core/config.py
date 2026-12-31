@@ -1376,6 +1376,11 @@ _TRANSIENT_STREAM_EXC_NAMES = frozenset({
     "IncompleteRead",
 })
 
+_SYNTHETIC_500_WRAPPER_EXC_NAMES = frozenset({
+    "APIConnectionError",
+    "MidStreamFallbackError",
+})
+
 _STREAM_CHUNK_COUNT_RE = re.compile(r"\bafter \d+ chunk\(s\)")
 
 
@@ -1400,8 +1405,24 @@ def _stream_interrupted_circuit_key(e: Exception) -> Optional[str]:
         if isinstance(curr, Exception):
             if is_rate_limit_error(curr) or _is_timeout_error(curr):
                 return None
-            if _http_status_of(curr) in (408, 429, 500, 502, 503, 504, 529):
-                return None
+            status = _http_status_of(curr)
+            if status in (408, 429, 500, 502, 503, 504, 529):
+                # litellm.APIConnectionError / MidStreamFallbackError default to
+                # a synthetic status_code=500 even when wrapping a post-200 SSE
+                # error. Ignore that synthetic 500 unless an actual HTTP
+                # response reports 500.
+                if (
+                    status == 500
+                    and type(curr).__name__ in _SYNTHETIC_500_WRAPPER_EXC_NAMES
+                ):
+                    resp = getattr(curr, "response", None)
+                    resp_status = getattr(resp, "status_code", None)
+                    if resp_status is None:
+                        resp_status = getattr(resp, "status", None)
+                    if resp_status == 500:
+                        return None
+                else:
+                    return None
         for nxt in (
             getattr(curr, "original_exception", None),
             getattr(curr, "__cause__", None),
