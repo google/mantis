@@ -1,0 +1,41 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Minimal whole-harness sandbox image for the Antigravity adapter.
+# Build from the repository root with reference/ as context (never reference/sandbox/):
+#   docker build -f reference/sandbox/Dockerfile.antigravity -t mantis-agy:local reference/
+# Do not bake configuration under /state; runtime --tmpfs mounts hide it.
+ARG BASE_IMAGE=mantis-sandbox:latest
+FROM ${BASE_IMAGE}
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ripgrep patch tar \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN if ! getent group 1000 >/dev/null; then groupadd --gid 1000 mantis; fi \
+ && if ! getent passwd 1000 >/dev/null; then \
+      useradd --uid 1000 --gid 1000 --no-create-home --home-dir /state --shell /bin/sh mantis; \
+    fi \
+ && install -d -o 1000 -g 1000 -m 0755 /target \
+ && install -d -o 1000 -g 1000 -m 0700 /state /out \
+ && install -d -o 0 -g 0 -m 0755 /in /run/mantis /opt/mantis
+
+COPY requirements-antigravity.txt /opt/mantis/requirements-antigravity.txt
+RUN python3 -m venv /opt/mantis/venv \
+ && /opt/mantis/venv/bin/pip install --require-hashes --no-cache-dir \
+      -r /opt/mantis/requirements-antigravity.txt \
+ && chmod 0644 /opt/mantis/requirements-antigravity.txt \
+ && chmod -R a+rX /opt/mantis/venv
+
+WORKDIR /target

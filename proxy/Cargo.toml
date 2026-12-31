@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["gatekeeper_core", "gatekeeper_transport"]
+members = ["gatekeeper_core", "gatekeeper_transport", "mantis-bridge"]
 exclude = ["fuzz"]
 
 [profile.release]

@@ -1496,6 +1496,194 @@ MUTANTS = {
          "        if not route.retryable_401 or is_retry:\n"
          "            pass  # MUTATED: drop auth_failed latch on final 401\n"),
     ],
+    # ---- Whole-harness PR 2 ----
+    "wh_pr2_cred_env_deny_removed": [
+        ("core/environments/_gvisor_policy.py",
+         "    return upper.startswith(_DENIED_CRED_PREFIXES) or upper.endswith(_DENIED_CRED_SUFFIXES)\n",
+         "    return False  # MUTATED: allow denied credential env keys\n"),
+    ],
+    "wh_pr2_image_env_proxy_strip_removed": [
+        ("core/environments/_gvisor_policy.py",
+         "        if key.upper().endswith(\"_PROXY\"):\n"
+         "            continue\n",
+         "        if False:  # MUTATED: keep *_PROXY from image Config.Env\n"
+         "            continue\n"),
+    ],
+    "wh_pr2_inspect_runtime_check_removed": [
+        ("core/environments/_gvisor_inspect.py",
+         "    if not isinstance(actual_runtime, str) or actual_runtime != expected_runtime:\n",
+         "    if False:  # MUTATED: ignore container runtime mismatch\n"),
+    ],
+    "wh_pr2_inspect_mount_check_removed": [
+        ("core/environments/_gvisor_inspect.py",
+         "        if norm_type != \"tmpfs\":\n",
+         "        if False:  # MUTATED: allow non-tmpfs mounts\n"),
+    ],
+    "wh_pr2_inspect_proxy_check_removed": [
+        ("core/environments/_gvisor_inspect.py",
+         "            elif val != \"\":\n"
+         "                raise GvisorLaunchError(\n"
+         "                    f\"Container Config.Env contains non-empty proxy variable '{key}'.\"\n"
+         "                )\n",
+         "            elif False:  # MUTATED: allow non-empty *_PROXY in container inspect\n"
+         "                pass\n"),
+    ],
+    "wh_pr2_remove_verified_no_such_removed": [
+        ("core/environments/gvisor_launch.py",
+         "        and _is_inspect_absent(ins_res.stdout, ins_res.stderr)\n",
+         "        and True  # MUTATED: trust any inspect failure\n"),
+    ],
+    "wh_pr2_owner_label_mismatch_deleted": [
+        ("core/environments/gvisor_launch.py",
+         "    if not _owner_token_matches(got_owner, owner_token):\n",
+         "    if False:  # MUTATED: delete container despite ownership label mismatch\n"),
+    ],
+    "wh_pr2_extra_env_allowlist_bypassed": [
+        ("core/environments/gvisor_launch.py",
+         "        if val != _EXTRA_ENV_EXACT_VALUES[key]:\n",
+         "        if False:  # MUTATED: allow non-dummy extra_env values\n"),
+    ],
+    "wh_pr2_inspect_network_mode_optional": [
+        ("core/environments/_gvisor_inspect.py",
+         "    if host_cfg.get(\"NetworkMode\") != \"none\":\n",
+         "    if \"NetworkMode\" in host_cfg and host_cfg[\"NetworkMode\"] != \"none\":  # MUTATED: allow missing NetworkMode\n"),
+    ],
+    "wh_pr2_podman_tmpcopyup_allowed": [
+        ("core/environments/_gvisor_inspect.py",
+         "    if tool == \"podman\" and \"tmpcopyup\" in opts:\n",
+         "    if False:  # MUTATED: allow tmpcopyup on Podman tmpfs\n"),
+    ],
+    "wh_pr2_podman_network_none_flag_removed": [
+        ("core/environments/gvisor_launch.py",
+         "        \"--runtime-flag=network=none\",\n",
+         "        # MUTATED: omit runsc --network=none runtime flag on podman start\n"),
+    ],
+    "wh_pr2_rootless_podman_cgroup_check_removed": [
+        ("core/environments/harness.py",
+         "            if rootless_podman:\n"
+         "                await self._verify_rootless_cgroup(cid)\n",
+         "            if False:  # MUTATED: skip host cgroup check after ignore-cgroups\n"
+         "                await self._verify_rootless_cgroup(cid)\n"),
+    ],
+    "wh_pr2_docker_runtime_args_ignored": [
+        ("core/environments/_gvisor_runtime.py",
+         "            if not has_eq or val.lower() != \"false\":\n",
+         "            if False:  # MUTATED: allow dangerous boolean Docker runtimeArgs\n"),
+    ],
+    "wh_pr2_proc_mounts_allowlist_removed": [
+        ("core/environments/_gvisor_inspect.py",
+         "        if not _is_allowed_proc_mount(mnt, fstype, expected):\n",
+         "        if False:  # MUTATED: allow unexpected mounts in /proc/mounts\n"),
+    ],
+    "wh_pr2_inspect_privileged_allowed": [
+        ("core/environments/_gvisor_inspect.py",
+         "    if priv is not None and priv is not False:\n",
+         "    if False:  # MUTATED: allow privileged container\n"),
+    ],
+    "wh_pr2_patch_fallback_rc_unrestricted": [
+        ("core/environments/gvisor_env.py",
+         "    return rc in (126, 127) or (rc == 125 and \"executable file not found\" in out.lower())\n",
+         "    return rc in (126, 127) or \"executable file not found\" in out.lower()  # MUTATED: ignore rc\n"),
+    ],
+    "wh_pr2_bridge_parent_pipe_close_removed": [
+        ("core/environments/harness.py",
+         "                for fd in open_fds:\n"
+         "                    try:\n"
+         "                        os.close(fd)\n",
+         "                for fd in open_fds:\n"
+         "                    try:\n"
+         "                        pass  # MUTATED: leak parent pipe ends\n"),
+    ],
+    "wh_pr2_quiesce_scan_error_treated_empty": [
+        ("core/environments/harness.py",
+         "        if res.timed_out or res.returncode not in (0, 10):\n",
+         "        if res.returncode == 1:\n"
+         "            return 0  # MUTATED: confuse scan-uid error with empty\n"
+         "        if res.timed_out or res.returncode not in (0, 10):\n"),
+    ],
+    "wh_pr2_stage_poc_tar_id_check_removed": [
+        ("core/environments/gvisor_env.py",
+         "        if not isinstance(guest_id, str) or not GUEST_ID_RE.fullmatch(guest_id):\n",
+         "        if False:  # MUTATED: allow arbitrary guest_id in stage_poc_tar\n"),
+    ],
+    "wh_pr2_pids_limit_pop_removed": [
+        ("core/environments/__init__.py",
+         "    if kind != \"gvisor\":\n"
+         "        kwargs.pop(\"pids_limit\", None)\n",
+         "    if False:  # MUTATED: leak pids_limit to non-gvisor backends\n"
+         "        kwargs.pop(\"pids_limit\", None)\n"),
+    ],
+    "wh_pr2_snapshot_hardlink_fstat_removed": [
+        ("core/environments/_transfer_snapshot.py",
+         "            if fst.st_nlink != 1:\n"
+         "                raise QuarantineError(\n"
+         "                    f\"File '{_safe_label(rel)}' has unexpected link count ({fst.st_nlink}).\"\n"
+         "                )\n",
+         "            if False:  # MUTATED: skip post-open hardlink check\n"
+         "                pass\n"),
+    ],
+    "wh_pr2_snapshot_backslash_check_removed": [
+        ("core/environments/_transfer_policy.py",
+         "    if \"/\" in name or \"\\\\\" in name or os.path.isabs(name):\n",
+         "    if \"/\" in name or os.path.isabs(name):  # MUTATED: allow backslash in component\n"),
+    ],
+    "wh_pr2_extract_poc_segment_check_removed": [
+        ("core/environments/_transfer_policy.py",
+         "    if not isinstance(name, str) or not POC_SEGMENT_RE.fullmatch(name):\n",
+         "    if False:  # MUTATED: allow dotfiles and unsafe PoC path segments\n"),
+    ],
+    "wh_pr2_extract_bare_git_check_removed": [
+        ("core/environments/_transfer_out.py",
+         "                if _has_bare_git_layout(kids):\n",
+         "                if False:  # MUTATED: allow embedded bare Git layout in PoC\n"),
+    ],
+    "wh_pr2_extract_magic_check_removed": [
+        ("core/environments/_transfer_out.py",
+         "    if len(stream_bytes) < magic_len or stream_bytes[:magic_len] != OUT_BUNDLE_MAGIC:\n",
+         "    if len(stream_bytes) < magic_len:  # MUTATED: skip MOUT magic/version check\n"),
+    ],
+    "wh_pr2_extract_flags_check_removed": [
+        ("core/environments/_transfer_out.py",
+         "        if flags not in (0, OUT_FLAG_EXEC):\n",
+         "        if False:  # MUTATED: allow unknown file record flags\n"),
+    ],
+    "wh_pr2_extract_end_trailer_check_removed": [
+        ("core/environments/_transfer_out.py",
+         "    if end_records != record_count or end_bytes != stream_file_bytes:\n",
+         "    if False:  # MUTATED: ignore end trailer count mismatch\n"),
+    ],
+    "wh_pr2_extract_missing_end_allowed": [
+        ("core/environments/_transfer_out.py",
+         "        if not saw_end:\n",
+         "        if False:  # MUTATED: accept stream without TAG_END trailer\n"),
+    ],
+    "wh_pr2_extract_dup_path_check_removed": [
+        ("core/environments/_transfer_out.py",
+         "        if norm in seen_paths:\n",
+         "        if False:  # MUTATED: allow duplicate output bundle paths\n"),
+    ],
+    "wh_pr2_extract_file_mode_preserved": [
+        ("core/environments/_transfer_out.py",
+         "            os.fchmod(ffd, 0o600)\n",
+         "            os.fchmod(ffd, 0o755)  # MUTATED: preserve exec mode on host\n"),
+    ],
+    "wh_pr2_bundle_json_dup_key_allowed": [
+        ("core/environments/_transfer_policy.py",
+         "            if key in obj:\n"
+         "                raise QuarantineError(\"Bundle JSON contains a duplicate object key.\")\n",
+         "            if False:  # MUTATED: accept duplicate JSON keys\n"
+         "                pass\n"),
+    ],
+    "wh_pr2_snapshot_member_cap_removed": [
+        ("core/environments/_transfer_snapshot.py",
+         "        if member_count > effective_max_members:\n",
+         "        if False:  # MUTATED: allow unbounded emitted snapshot members\n"),
+    ],
+    "wh_pr2_bundle_json_surrogate_allowed": [
+        ("core/environments/_transfer_policy.py",
+         "    _reject_lone_surrogates(parsed)\n",
+         "    pass  # MUTATED: allow escaped lone UTF-16 surrogates\n"),
+    ],
 }
 
 
@@ -1726,6 +1914,40 @@ KILLER_TESTS: dict[str, str] = {
     "wh_pr1a_fwd_error_log_unscrubbed": "tests.test_llm_forwarder.TestLlmForwarderProtocol.test_error_log_scrubs_secrets_controls_caps_and_refuses_symlink",
     "wh_pr1a_fwd_error_log_follows_symlink": "tests.test_llm_forwarder.TestLlmForwarderProtocol.test_error_log_scrubs_secrets_controls_caps_and_refuses_symlink",
     "wh_pr1a_fwd_final_401_skips_auth_latch": "tests.test_llm_forwarder.TestLlmForwarderProtocol.test_401_non_retryable_retry_and_refresh_failure_latch_auth_failed",
+    # ---- Whole-harness PR 2 ----
+    "wh_pr2_cred_env_deny_removed": "tests.test_harness_sandbox.TestGvisorLaunch.test_filter_image_env_rejects_denied_creds_without_leaking_values",
+    "wh_pr2_image_env_proxy_strip_removed": "tests.test_harness_sandbox.TestGvisorLaunch.test_filter_image_env_strips_proxies_and_preserves_toolchain",
+    "wh_pr2_inspect_runtime_check_removed": "tests.test_harness_sandbox.TestGvisorLaunch.test_validate_container_inspect_rejects_runtime_mismatch",
+    "wh_pr2_inspect_mount_check_removed": "tests.test_harness_sandbox.TestGvisorLaunch.test_validate_container_inspect_rejects_volumes_mounts_healthcheck_entrypoint",
+    "wh_pr2_inspect_proxy_check_removed": "tests.test_harness_sandbox.TestGvisorLaunch.test_validate_container_inspect_rejects_proxy_and_unexpected_env_unlogged",
+    "wh_pr2_remove_verified_no_such_removed": "tests.test_harness_sandbox.TestGvisorLaunch.test_remove_container_verified",
+    "wh_pr2_owner_label_mismatch_deleted": "tests.test_harness_sandbox.TestGvisorLaunch.test_remove_container_if_owned_conflict_and_missing_socket",
+    "wh_pr2_extra_env_allowlist_bypassed": "tests.test_harness_sandbox.TestGvisorLaunch.test_build_hardened_exec_argv_enforces_extra_env_allowlist",
+    "wh_pr2_inspect_network_mode_optional": "tests.test_harness_sandbox.TestGvisorLaunch.test_validate_container_inspect_rejects_missing_isolation_and_mounts",
+    "wh_pr2_podman_tmpcopyup_allowed": "tests.test_harness_sandbox.TestGvisorLaunch.test_validate_container_inspect_tmpfs_options_and_podman_shm",
+    "wh_pr2_podman_network_none_flag_removed": "tests.test_harness_sandbox.TestGvisorLaunch.test_build_hardened_start_argv_and_rootless_probe",
+    "wh_pr2_rootless_podman_cgroup_check_removed": "tests.test_harness_sandbox.TestGvisorHarnessSandbox.test_start_podman_rootful_and_rootless_cgroup_and_chown",
+    "wh_pr2_docker_runtime_args_ignored": "tests.test_harness_sandbox.TestGvisorLaunch.test_probe_gvisor_runtime_identity_and_args",
+    "wh_pr2_proc_mounts_allowlist_removed": "tests.test_harness_sandbox.TestGvisorLaunch.test_validate_container_inspect_privileges_and_proc_mounts_allowlist",
+    "wh_pr2_inspect_privileged_allowed": "tests.test_harness_sandbox.TestGvisorLaunch.test_validate_container_inspect_privileges_and_proc_mounts_allowlist",
+    "wh_pr2_patch_fallback_rc_unrestricted": "tests.test_harness_sandbox.TestGvisorEnvironmentHardening.test_apply_patch_dry_run_fallback_gate_and_cancellable_tar",
+    "wh_pr2_bridge_parent_pipe_close_removed": "tests.test_harness_sandbox.TestGvisorHarnessSandbox.test_open_proxy_bridge_closes_parent_pipe_fds_and_waits_ready",
+    "wh_pr2_quiesce_scan_error_treated_empty": "tests.test_harness_sandbox.TestGvisorHarnessSandbox.test_quiesce_uid_clean_orphan_and_fail_closed",
+    "wh_pr2_stage_poc_tar_id_check_removed": "tests.test_harness_sandbox.TestGvisorEnvironmentHardening.test_stage_poc_tar_validates_id_and_targets_out_pocs",
+    "wh_pr2_pids_limit_pop_removed": "tests.test_harness_sandbox.TestGvisorEnvironmentHardening.test_build_environment_pops_pids_limit_for_non_gvisor",
+    "wh_pr2_snapshot_hardlink_fstat_removed": "tests.test_harness_transfer.TestVettedSnapshot.test_snapshot_rejects_toctou_symlink_and_hardlink_swap",
+    "wh_pr2_snapshot_backslash_check_removed": "tests.test_harness_transfer.TestVettedSnapshot.test_snapshot_rejects_backslash_and_control_names",
+    "wh_pr2_extract_poc_segment_check_removed": "tests.test_harness_transfer.TestExtractOutBundle.test_extract_aborts_on_unsafe_paths_dotfiles_and_out_of_layout",
+    "wh_pr2_extract_bare_git_check_removed": "tests.test_harness_transfer.TestExtractOutBundle.test_extract_aborts_on_unsafe_paths_dotfiles_and_out_of_layout",
+    "wh_pr2_extract_magic_check_removed": "tests.test_harness_transfer.TestExtractOutBundle.test_extract_aborts_on_bad_framing_flags_trailer_and_tar",
+    "wh_pr2_extract_flags_check_removed": "tests.test_harness_transfer.TestExtractOutBundle.test_extract_aborts_on_bad_framing_flags_trailer_and_tar",
+    "wh_pr2_extract_end_trailer_check_removed": "tests.test_harness_transfer.TestExtractOutBundle.test_extract_aborts_on_bad_framing_flags_trailer_and_tar",
+    "wh_pr2_extract_missing_end_allowed": "tests.test_harness_transfer.TestExtractOutBundle.test_extract_aborts_on_bad_framing_flags_trailer_and_tar",
+    "wh_pr2_extract_dup_path_check_removed": "tests.test_harness_transfer.TestExtractOutBundle.test_extract_aborts_on_duplicate_paths_and_collisions",
+    "wh_pr2_extract_file_mode_preserved": "tests.test_harness_transfer.TestExtractOutBundle.test_extract_valid_bundle_writes_0600_and_tracks_exec_files",
+    "wh_pr2_bundle_json_dup_key_allowed": "tests.test_harness_transfer.TestStrictBundleJson.test_rejects_duplicate_keys_and_non_finite_numbers",
+    "wh_pr2_snapshot_member_cap_removed": "tests.test_harness_transfer.TestVettedSnapshot.test_snapshot_bounds_dirs_fanout_long_paths_and_archive_bytes",
+    "wh_pr2_bundle_json_surrogate_allowed": "tests.test_harness_transfer.TestStrictBundleJson.test_rejects_escaped_lone_surrogates_and_keeps_valid_pair",
 }
 
 
@@ -1740,6 +1962,9 @@ _ALL_MUTATION_SUITES = (
     "tests.test_prefix_reuse",
     # ---- Whole-harness PR 1a ----
     "tests.test_llm_forwarder",
+    # ---- Whole-harness PR 2 ----
+    "tests.test_harness_sandbox",
+    "tests.test_harness_transfer",
 )
 
 _PINNED_TEST_FILES = frozenset({
@@ -1753,6 +1978,9 @@ _PINNED_TEST_FILES = frozenset({
     "tests/test_prefix_reuse.py",
     # ---- Whole-harness PR 1a ----
     "tests/test_llm_forwarder.py",
+    # ---- Whole-harness PR 2 ----
+    "tests/test_harness_sandbox.py",
+    "tests/test_harness_transfer.py",
 })
 
 _META_SELF_CHECK_METHODS = frozenset({

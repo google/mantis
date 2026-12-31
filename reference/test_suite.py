@@ -977,9 +977,12 @@ class TestMantisReferenceSuite(unittest.IsolatedAsyncioTestCase):
             gv._run_cmd.side_effect = [
                 (0, "container_id"),
                 (0, ""),
-                (0, "patch applied\n"),
                 (0, ""),
             ]
+            gv._run_bounded_cmd = MagicMock(side_effect=[
+                (0, "checking file\n"),
+                (0, "patch applied\n"),
+            ])
             with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="hello gvisor\n", stderr="")):
                 out_exec = await gv.execute("echo hello")
                 self.assertEqual(out_exec.exit_code, 0)
