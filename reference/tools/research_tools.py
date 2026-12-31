@@ -2376,6 +2376,12 @@ def record_exploit_chain(chain: ExploitChainInput) -> str:
         return f"ERROR SAVING EXPLOIT CHAIN: {e}"
 
 
+# A finding id is written "#7", "finding 7" or "finding_id=7", or is the whole text. Any
+# other number (a line in "app.py:7", "turn 7") is not one.
+_CITED_FINDING_RE = re.compile(
+    r"(?:#|\b(?:findings?|ids?)[\s_]*(?:ids?)?[\s:=#]*|^\s*(?=\d+\s*$))(\d+)", re.IGNORECASE)
+
+
 def record_learning(learning: LearningInput) -> str:
     """Validates and persists a learning entry solely into the SQLite database."""
     from core.schemas import LearningEntry
@@ -2421,7 +2427,7 @@ def record_learning(learning: LearningInput) -> str:
         if conf == "high":
             has_confirmed_ref = False
             if ev_str and ctx.db_path and os.path.exists(ctx.db_path):
-                cited_ids = {int(m) for m in re.findall(r"#?(\d+)", ev_str)}
+                cited_ids = {int(m) for m in _CITED_FINDING_RE.findall(ev_str)}
                 if cited_ids:
                     rows = read_findings(ctx.db_path, run_id=ctx.run_id)
                     confirmed_ids = {
