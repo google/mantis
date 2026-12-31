@@ -1,0 +1,20 @@
+[package]
+name = "gatekeeper_transport"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "gatekeeper_transport"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mantis-gatekeeper"
+path = "src/main.rs"
+
+[dependencies]
+gatekeeper_core = { path = "../gatekeeper_core" }
+
+[lints.rust]
+unsafe_code = "forbid"

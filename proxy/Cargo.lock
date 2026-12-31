@@ -24,6 +24,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gatekeeper_transport"
+version = "0.1.0"
+dependencies = [
+ "gatekeeper_core",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
