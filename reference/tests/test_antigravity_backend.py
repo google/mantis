@@ -1624,7 +1624,9 @@ class AntigravityRealSdkTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(barrier._requires_all_predecessors)
 
-        # Vertex standard + flex + thinking
+        # Vertex service tiers use shared-request headers (never body serviceTier).
+        from google.antigravity.connections.local.local_connection import build_models_proto
+
         with tempfile.TemporaryDirectory() as tmp:
             clean_env = {
                 "VERTEX_FLEX": "1",
@@ -1645,12 +1647,49 @@ class AntigravityRealSdkTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cfg_v.model.name, "gemini-4-hydrogen")
                 self.assertIsInstance(cfg_v.model.endpoint, sdk_types.VertexEndpoint)
                 self.assertEqual(cfg_v.model.endpoint.options.thinking_level, sdk_types.ThinkingLevel.HIGH)
-                self.assertEqual(cfg_v.model.endpoint.options.service_tier, sdk_types.ServiceTier.FLEX)
+                self.assertIsNone(cfg_v.model.endpoint.options.service_tier)
+                expected_flex = {
+                    "X-Vertex-AI-LLM-Request-Type": "shared",
+                    "X-Vertex-AI-LLM-Shared-Request-Type": "flex",
+                }
+                self.assertEqual(cfg_v.model.endpoint.http_headers, expected_flex)
+                v_proto = build_models_proto([cfg_v.model], env={})[0].vertex_endpoint
+                self.assertEqual(dict(v_proto.http_headers), expected_flex)
+                self.assertEqual(v_proto.options.service_tier, "")
                 cfg_v.create_strategy(tool_runner=None, hook_runner=None)._validate_connection()
+
+            for env_tier, wf_cfg, expected_headers in (
+                (
+                    "priority",
+                    None,
+                    {
+                        "X-Vertex-AI-LLM-Request-Type": "shared",
+                        "X-Vertex-AI-LLM-Shared-Request-Type": "priority",
+                    },
+                ),
+                ("standard", None, None),
+                ("", {"service_tier": "standard"}, None),
+            ):
+                with self.subTest(vertex_env_tier=env_tier, wf_cfg=wf_cfg):
+                    tier_env = {"PATH": os.environ.get("PATH", "")}
+                    if env_tier:
+                        tier_env["VERTEXAI_SERVICE_TIER"] = env_tier
+                    with mock.patch.dict(os.environ, tier_env, clear=True):
+                        cfg_vt = agy_be.build_antigravity_sdk_config(
+                            route=agy_be.classify_antigravity_model("vertex_ai/gemini-4-hydrogen"),
+                            llm_kwargs={"vertex_project": "proj-1", "vertex_location": "global"},
+                            workflow_config=wf_cfg,
+                            app_data_dir=tmp,
+                            save_dir=tmp,
+                        )
+                        self.assertIsNone(cfg_vt.model.endpoint.options)
+                        self.assertEqual(cfg_vt.model.endpoint.http_headers, expected_headers)
+                        vt_proto = build_models_proto([cfg_vt.model], env={})[0].vertex_endpoint
+                        self.assertEqual(dict(vt_proto.http_headers), expected_headers or {})
+                        self.assertEqual(vt_proto.options.service_tier, "")
 
             # xhigh/max stay EXTRA_HIGH via get_llm_kwargs only on xhigh-capable Gemini models.
             from core.config import get_llm_kwargs
-            from google.antigravity.connections.local.local_connection import build_models_proto
 
             xhigh_env = {
                 "GOOGLE_CLOUD_PROJECT": "proj-1",
@@ -1701,8 +1740,8 @@ class AntigravityRealSdkTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(cfg_ve.model.endpoint.project)
                 cfg_ve.create_strategy(tool_runner=None, hook_runner=None)._validate_connection()
 
-            # Vertex with api_base only
-            with mock.patch.dict(os.environ, {}, clear=True):
+            # Vertex with api_base only (aligned image endpoint omits tier headers)
+            with mock.patch.dict(os.environ, {"VERTEX_FLEX": "1"}, clear=True):
                 cfg_vb = agy_be.build_antigravity_sdk_config(
                     route=agy_be.classify_antigravity_model(
                         "vertex_ai/gemini-3.8-flash", api_base="http://127.0.0.1:8080"
@@ -1711,6 +1750,17 @@ class AntigravityRealSdkTest(unittest.IsolatedAsyncioTestCase):
                     app_data_dir=tmp,
                     save_dir=tmp,
                 )
+                self.assertEqual(
+                    cfg_vb.model.endpoint.http_headers,
+                    {
+                        "X-Vertex-AI-LLM-Request-Type": "shared",
+                        "X-Vertex-AI-LLM-Shared-Request-Type": "flex",
+                    },
+                )
+                for m_target in cfg_vb.models:
+                    t_types = set(m_target.types or ())
+                    if sdk_types.ModelType.IMAGE in t_types and sdk_types.ModelType.TEXT not in t_types:
+                        self.assertIsNone(m_target.endpoint.http_headers)
                 cfg_vb.create_strategy(tool_runner=None, hook_runner=None)._validate_connection()
 
             # Gemini Developer API with GOOGLE_API_KEY even when GOOGLE_GENAI_USE_VERTEXAI=1
@@ -1722,12 +1772,15 @@ class AntigravityRealSdkTest(unittest.IsolatedAsyncioTestCase):
                 cfg_g = agy_be.build_antigravity_sdk_config(
                     route=agy_be.classify_antigravity_model("gemini/gemini-3.8-flash"),
                     llm_kwargs={"reasoning_effort": "low"},
+                    workflow_config={"service_tier": "flex"},
                     app_data_dir=tmp,
                     save_dir=tmp,
                 )
                 self.assertIsInstance(cfg_g.model.endpoint, sdk_types.GeminiAPIEndpoint)
                 self.assertEqual(cfg_g.model.endpoint.api_key, "dev-test-key")
                 self.assertEqual(cfg_g.model.endpoint.options.thinking_level, sdk_types.ThinkingLevel.LOW)
+                self.assertEqual(cfg_g.model.endpoint.options.service_tier, sdk_types.ServiceTier.FLEX)
+                self.assertIsNone(cfg_g.model.endpoint.http_headers)
                 cfg_g.create_strategy(tool_runner=None, hook_runner=None)._validate_connection()
 
             # Gemini Developer API with api_base only

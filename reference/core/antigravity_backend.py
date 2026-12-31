@@ -1533,7 +1533,15 @@ def build_antigravity_sdk_config(
         model_id=route.raw_model or route.model_name,
     )
     tier_name = _resolve_service_tier_name(route.kind, llm_kwargs, workflow_config)
-    service_tier = _map_service_tier(tier_name, agy_types.ServiceTier)
+    # Vertex AI v1beta1 rejects Gemini Developer API serviceTier strings in the
+    # request body (emitted by localharness from GeminiModelOptions.service_tier).
+    # Route Vertex flex/priority via VertexEndpoint.http_headers and omit
+    # standard (the default); keep options.service_tier for gemini_api only.
+    service_tier = (
+        _map_service_tier(tier_name, agy_types.ServiceTier)
+        if route.kind == "gemini_api"
+        else None
+    )
     options_kwargs: dict[str, Any] = {}
     if thinking_level is not None:
         options_kwargs["thinking_level"] = thinking_level
@@ -1563,7 +1571,19 @@ def build_antigravity_sdk_config(
                 shorthand["location"] = eff_loc
         if route.api_base:
             ep_kwargs["base_url"] = route.api_base
-        endpoint = agy_types.VertexEndpoint(**ep_kwargs, options=options)
+        vertex_headers = (
+            {
+                "X-Vertex-AI-LLM-Request-Type": "shared",
+                "X-Vertex-AI-LLM-Shared-Request-Type": tier_name,
+            }
+            if tier_name in ("flex", "priority")
+            else None
+        )
+        endpoint = agy_types.VertexEndpoint(
+            **ep_kwargs,
+            **({"http_headers": vertex_headers} if vertex_headers else {}),
+            options=options,
+        )
         target = agy_types.ModelTarget(name=route.model_name, endpoint=endpoint)
         cfg = mods.agy.LocalAgentConfig(model=target, **shorthand, **common)
         if route.api_base:
