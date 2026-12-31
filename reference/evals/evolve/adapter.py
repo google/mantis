@@ -479,7 +479,10 @@ def _read_findings(db_path: Path, run_id: str) -> List[Dict[str, Any]]:
         from core.database import read_findings
         rows = read_findings(str(db_path), run_id=run_id or None)
         return [dict(r) for r in rows]
-    except Exception:
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("Failed to read findings from %s: %s", db_path, exc)
         return []
 
 

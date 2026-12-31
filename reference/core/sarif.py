@@ -202,14 +202,15 @@ def _rule_id(finding: Dict[str, Any]) -> str:
 def _message_text(finding: Dict[str, Any]) -> str:
     # Title and description are model-written from target content: the one
     # egress path that skipped the sanitizer every other export applies.
-    # sanitize_egress_text strips terminal control sequences and scrubs
-    # credentials the model quoted; the bracket rewrite keeps a description
+    # sanitize_markdown_text strips terminal control sequences, scrubs
+    # credentials the model quoted, escapes Markdown image openers, and
+    # neutralizes raw HTML tags; the bracket rewrite keeps a description
     # from forging the verification note that follows it.
     from core.database import is_untriaged
-    from core.llm_gateway import sanitize_egress_text
+    from core.llm_gateway import sanitize_markdown_text
 
-    title = sanitize_egress_text(str(finding.get("title") or "Unnamed finding")).strip()
-    description = sanitize_egress_text(str(finding.get("description") or "")).strip()
+    title = sanitize_markdown_text(str(finding.get("title") or "Unnamed finding")).strip()
+    description = sanitize_markdown_text(str(finding.get("description") or "")).strip()
     title = _MANTIS_NOTE_LOOKALIKE.sub("(", title)
     description = _MANTIS_NOTE_LOOKALIKE.sub("(", description)
 
@@ -355,6 +356,17 @@ def build_sarif(
         }
         if untriaged_entry:
             props["mantis/triage"] = "untriaged"
+        raw_origin = finding.get("evidence_origin")
+        if not (isinstance(raw_origin, str) and raw_origin.strip()) and isinstance(
+            run_properties, dict
+        ):
+            raw_origin = run_properties.get("mantis/evidence_origin")
+        if (
+            isinstance(raw_origin, str)
+            and raw_origin.strip()
+            and status.strip().lower() in ("dynamic_confirmed", "patch_verified")
+        ):
+            props["mantis-evidence-origin"] = str(raw_origin).strip()
 
         result: Dict[str, Any] = {
             "ruleId": rid,

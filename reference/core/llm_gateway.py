@@ -22,6 +22,7 @@ Provides:
 
 from __future__ import annotations
 
+import html
 import os
 import re
 from typing import Any, Dict, List, Pattern, Set, Tuple, Union
@@ -281,14 +282,80 @@ def strip_terminal_control(text: str) -> str:
     return _CONTROL_CHAR_RE.sub("", _ANSI_ESCAPE_RE.sub("", str(text)))
 
 
+_MARKDOWN_IMAGE_RE = re.compile(r"(?<!\\)((?:\\\\)*)!\[")
+_MD_SCHEME_TAIL = (
+    r"([A-Za-z&][A-Za-z0-9&#;\t\n\r]*?)"
+    r"([ ]*\\?(?::|&(?:#(?:0*58|[xX]0*3[aA])|colon);?))"
+)
+_MD_INLINE_DANGEROUS_LINK_RE = re.compile(
+    r"(\]\(\s*(?:<\s*)?)" + _MD_SCHEME_TAIL,
+    flags=re.IGNORECASE,
+)
+_MD_REF_DANGEROUS_LINK_RE = re.compile(
+    r"(^[ \t]*(?:>[ \t]*|(?:[+\-*]|[0-9]{1,9}[.)])[ \t]+)*\[[^\]\n]+\]:\s*(?:<\s*)?)"
+    + _MD_SCHEME_TAIL,
+    flags=re.IGNORECASE | re.MULTILINE,
+)
+_DANGEROUS_HTML_TAG_RE = re.compile(
+    r"</?(?:script|iframe|object|embed|img|style|link|meta|form|base"
+    r"|svg|video|audio|source|picture"
+    r"|image|input|track|math|body|table|td|th|details|marquee|frame|frameset|portal)"
+    r"(?=[\s/>\x00]|$)[^>]*>?",
+    flags=re.IGNORECASE,
+)
+_DANGEROUS_AUTOLINK_RE = re.compile(
+    r"<\s*(?:javascript|data)\s*:(?!:)[^>]*>?",
+    flags=re.IGNORECASE,
+)
+_RAW_HTML_OPEN_TAG_RE = re.compile(
+    r"""<[a-z][\w:-]*(?=[\s/])(?:"[^"]*"|'[^']*'|[^>"']+)*(?:["'][^>]*)?>?""",
+    flags=re.IGNORECASE,
+)
+_DANGEROUS_HTML_ATTR_RE = re.compile(
+    r"[\s/'\"`](?:on[a-z]+|style|background)\s*=",
+    flags=re.IGNORECASE,
+)
+_HTML_URI_ATTR_RE = re.compile(
+    r"""(?<=[\s/'\"`])(?:href|src|xlink:href|action|formaction|data|poster|cite)"""
+    r"""\s*=\s*(?:"([^"]*)"?|'([^']*)'?|([^\s>"']*))""",
+    flags=re.IGNORECASE,
+)
+_URI_TAB_NL_RE = re.compile(r"[\t\n\r]+")
+_DANGEROUS_URI_SCHEME_RE = re.compile(
+    r"^[\x00-\x20]*(?:javascript|data)\s*:",
+    flags=re.IGNORECASE,
+)
+
+
+def _has_dangerous_uri_scheme(raw_value: str) -> bool:
+    """Returns True if ``raw_value`` resolves to a ``javascript:`` or ``data:`` URI."""
+    try:
+        decoded = html.unescape(raw_value)
+    except ValueError:
+        return True
+    cleaned = _URI_TAB_NL_RE.sub("", decoded)
+    return _DANGEROUS_URI_SCHEME_RE.match(cleaned) is not None
+
+
+def _replace_dangerous_md_link(match: re.Match[str]) -> str:
+    if _has_dangerous_uri_scheme(match.group(2) + ":"):
+        return f"{match.group(1)}blocked{match.group(3)}"
+    return match.group(0)
+
+
 def sanitize_markdown_text(text: str) -> str:
     """Sanitizes markdown and HTML text for safe rendering in PR comments and SARIF."""
     if not text:
         return ""
     stripped = strip_terminal_control(text)
     scrubbed = SecretScrubber.scrub(stripped)
+    # Escape unescaped Markdown image openers (inline, reference, shortcut, and
+    # protocol-relative) idempotently to block render-time image exfiltration.
+    escaped = _MARKDOWN_IMAGE_RE.sub(r"\1\\![", scrubbed)
+    escaped = _MD_INLINE_DANGEROUS_LINK_RE.sub(_replace_dangerous_md_link, escaped)
+    escaped = _MD_REF_DANGEROUS_LINK_RE.sub(_replace_dangerous_md_link, escaped)
     # Neutralize dangerous raw HTML elements by entity-encoding them
-    return _neutralize_raw_html(scrubbed)
+    return _neutralize_raw_html(escaped)
 
 
 def safe_markdown_fence(content: str, lang: str = "") -> str:
@@ -329,12 +396,19 @@ def _neutralize_raw_html(text: str) -> str:
         raw = match.group(0)
         return raw.replace("<", "&lt;").replace(">", "&gt;")
 
-    return re.sub(
-        r"</?\s*(?:script|iframe|object|embed|img|style|link|meta|form|base)[^>]*>",
-        _entity_replace,
-        text,
-        flags=re.IGNORECASE,
-    )
+    def _attr_replace(match):
+        raw = match.group(0)
+        if _DANGEROUS_HTML_ATTR_RE.search(raw) is not None:
+            return raw.replace("<", "&lt;").replace(">", "&gt;")
+        for uri_match in _HTML_URI_ATTR_RE.finditer(raw):
+            val = uri_match.group(1) or uri_match.group(2) or uri_match.group(3) or ""
+            if _has_dangerous_uri_scheme(val):
+                return raw.replace("<", "&lt;").replace(">", "&gt;")
+        return raw
+
+    out = _DANGEROUS_HTML_TAG_RE.sub(_entity_replace, text)
+    out = _DANGEROUS_AUTOLINK_RE.sub(_entity_replace, out)
+    return _RAW_HTML_OPEN_TAG_RE.sub(_attr_replace, out)
 
 
 def safe_markdown_span(text: str) -> str:

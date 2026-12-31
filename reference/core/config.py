@@ -27,6 +27,14 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Optional, Tuple, Union
 
+from core.tail_budget_gate import (
+    TailBudgetGate,
+    _check_tail_retry_remaining,
+    _meter_aborted_continuation_usage,
+    current_tail_budget_gate,
+    use_tail_budget_gate,
+)
+
 # Suppress ADK warning regarding Gemini via LiteLLM to maintain unified error handling and backoff
 os.environ.setdefault("ADK_SUPPRESS_GEMINI_LITELLM_WARNINGS", "true")
 # Keep LiteLLM 100% hermetic at import/call time (no live GitHub HTTP fetches or implicit CWD .env loads)
@@ -3157,6 +3165,7 @@ class _ContinuationSplicer:
         self.chunks_yielded = 0
         self.usage_total: Optional[dict] = None
         self._last_usage_template: Any = None
+        self._usage_metered = False
         self.segments = 1
 
     async def deliver(self, first_chunk: Any, stream_iter: Any, stream_response: Any = None):
@@ -3209,6 +3218,13 @@ class _ContinuationSplicer:
                         if (has_terminal and segment_has_usage)
                         else chunk_timeout
                     )
+                    tail_gate = current_tail_budget_gate.get()
+                    if tail_gate is not None:
+                        try:
+                            wait_timeout = min(wait_timeout, tail_gate._check_deadline())
+                        except Exception:
+                            await _close_stream_quietly(stream_iter, stream_response)
+                            raise
                     timeout_cm = asyncio.timeout(wait_timeout)
                     try:
                         async with timeout_cm:
@@ -3222,6 +3238,8 @@ class _ContinuationSplicer:
                         break
                     except Exception as e:
                         await _close_stream_quietly(stream_iter, stream_response)
+                        if type(e).__name__ == "BudgetExceededError":
+                            raise
                         if isinstance(e, TimeoutError) and timeout_cm.expired():
                             if has_terminal:
                                 _observe("stream_eof_stalls_preserved")
@@ -3232,6 +3250,8 @@ class _ContinuationSplicer:
                                     flush=True,
                                 )
                                 break
+                            if tail_gate is not None:
+                                tail_gate._check_deadline()
                             e = TimeoutError(
                                 f"Stream from '{self.model}' timed out after {wait_timeout:g}s "
                                 "waiting for the next chunk"
@@ -3279,6 +3299,8 @@ class _ContinuationSplicer:
                         )
                         last_chunk_t = time.monotonic()
                     except Exception as e:
+                        if type(e).__name__ == "BudgetExceededError":
+                            raise
                         raise MantisStreamInterruptedError(
                             f"Continuation of a turn from '{self.model}' could not be opened after "
                             f"{self.chunks_yielded} chunk(s) were delivered ({type(e).__name__}: {e}).",
@@ -3314,11 +3336,21 @@ class _ContinuationSplicer:
                     except Exception:
                         pass
                 for h in held:
-                    if getattr(h, "usage", None) is not None and self.segments > 1:
-                        _apply_usage(h.usage, self.usage_total)
+                    if getattr(h, "usage", None) is not None:
+                        if self.segments > 1:
+                            _apply_usage(h.usage, self.usage_total)
+                        self._usage_metered = True
                     yield h
                     self.chunks_yielded += 1
                 break
+        except Exception as exc:
+            if type(exc).__name__ == "BudgetExceededError" and not self._usage_metered:
+                self._usage_metered = True
+                _meter_aborted_continuation_usage(
+                    self.usage_total,
+                    original_trigger=str(getattr(exc, "trigger", "") or ""),
+                )
+            raise
         finally:
             try:
                 self.client._last_max_chunk_gap_s = max_gap_s
@@ -3904,12 +3936,14 @@ class ResilientLiteLLMClient(LiteLLMClient):
         attempt = 0
         auth_refreshed = False
         while True:
+            tail_gate = current_tail_budget_gate.get()
+            call_kwargs = tail_gate.before_attempt(kwargs) if tail_gate is not None else kwargs
             try:
                 response = await litellm.acompletion(
                     model=model,
                     messages=messages,
                     tools=tools,
-                    **kwargs,
+                    **call_kwargs,
                 )
                 _observe_context_edits(response)
                 if no_continue:
@@ -3931,7 +3965,7 @@ class ResilientLiteLLMClient(LiteLLMClient):
                 if not is_retryable_llm_error(e) or elapsed >= max_patience:
                     raise
 
-                remaining = max_patience - elapsed
+                remaining, tail_rem = _check_tail_retry_remaining(max_patience - elapsed)
                 retry_after = extract_retry_after(e)
                 delay = compute_full_jitter_delay(
                     attempt=attempt,
@@ -3942,6 +3976,8 @@ class ResilientLiteLLMClient(LiteLLMClient):
                     retry_after=retry_after,
                     max_remaining=remaining,
                 )
+                if tail_rem is not None:
+                    delay = min(delay, tail_rem)
 
                 attempt += 1
                 model_name = str(model)
@@ -3993,7 +4029,15 @@ class ResilientLiteLLMClient(LiteLLMClient):
             )
             inner = with_continuation_token(kwargs, token)
             inner["_mantis_no_continue"] = True
-            continued = await self.acompletion(model, messages, tools, stream=False, **inner)
+            try:
+                continued = await self.acompletion(model, messages, tools, stream=False, **inner)
+            except Exception as exc:
+                if type(exc).__name__ == "BudgetExceededError":
+                    _meter_aborted_continuation_usage(
+                        turn_usage,
+                        original_trigger=str(getattr(exc, "trigger", "") or ""),
+                    )
+                raise
             segment_usage = getattr(continued, "usage", None)
             turn_usage = _add_usage(turn_usage, segment_usage)
             response = merge_continued_response(response, continued)
@@ -4076,6 +4120,10 @@ class ResilientLiteLLMClient(LiteLLMClient):
                     attempt_kwargs["timeout"] = attempt_timeout
                     if "stream_timeout" in attempt_kwargs:
                         attempt_kwargs["stream_timeout"] = attempt_timeout
+            tail_gate = current_tail_budget_gate.get()
+            if tail_gate is not None:
+                attempt_kwargs = tail_gate.before_attempt(attempt_kwargs)
+                attempt_timeout = min(attempt_timeout, float(attempt_kwargs["timeout"]))
             attempt_t0 = time.monotonic()
             try:
                 empty_stream = False
@@ -4133,7 +4181,7 @@ class ResilientLiteLLMClient(LiteLLMClient):
                     timeout_retries += 1
                 elif not is_retryable_llm_error(e) or elapsed >= max_patience:
                     raise
-                remaining = max_patience - elapsed
+                remaining, tail_rem = _check_tail_retry_remaining(max_patience - elapsed)
                 retry_after = extract_retry_after(e)
                 delay = compute_full_jitter_delay(
                     attempt=attempt,
@@ -4144,6 +4192,8 @@ class ResilientLiteLLMClient(LiteLLMClient):
                     retry_after=retry_after,
                     max_remaining=remaining,
                 )
+                if tail_rem is not None:
+                    delay = min(delay, tail_rem)
                 attempt += 1
                 model_name = str(model)
                 _observe("retries")
@@ -4192,13 +4242,15 @@ class ResilientLiteLLMClient(LiteLLMClient):
         attempt = 0
         auth_refreshed = False
         while True:
+            tail_gate = current_tail_budget_gate.get()
+            call_kwargs = tail_gate.before_attempt(kwargs) if tail_gate is not None else kwargs
             try:
                 return litellm.completion(
                     model=model,
                     messages=messages,
                     tools=tools,
                     stream=stream,
-                    **kwargs,
+                    **call_kwargs,
                 )
             except Exception as e:
                 if is_auth_error(e):
@@ -4215,7 +4267,7 @@ class ResilientLiteLLMClient(LiteLLMClient):
                 if not is_retryable_llm_error(e) or elapsed >= max_patience:
                     raise
 
-                remaining = max_patience - elapsed
+                remaining, tail_rem = _check_tail_retry_remaining(max_patience - elapsed)
                 retry_after = extract_retry_after(e)
                 delay = compute_full_jitter_delay(
                     attempt=attempt,
@@ -4226,6 +4278,8 @@ class ResilientLiteLLMClient(LiteLLMClient):
                     retry_after=retry_after,
                     max_remaining=remaining,
                 )
+                if tail_rem is not None:
+                    delay = min(delay, tail_rem)
 
                 attempt += 1
                 model_name = str(model)
@@ -4263,13 +4317,15 @@ class ResilientLiteLLMClient(LiteLLMClient):
         attempt = 0
         auth_refreshed = False
         while True:
+            tail_gate = current_tail_budget_gate.get()
+            call_kwargs = tail_gate.before_attempt(kwargs) if tail_gate is not None else kwargs
             try:
                 response = litellm.completion(
                     model=model,
                     messages=messages,
                     tools=tools,
                     stream=True,
-                    **kwargs,
+                    **call_kwargs,
                 )
                 stream_iter = iter(response)
                 try:
@@ -4292,7 +4348,7 @@ class ResilientLiteLLMClient(LiteLLMClient):
                 if not is_retryable_llm_error(e) or elapsed >= max_patience:
                     raise
 
-                remaining = max_patience - elapsed
+                remaining, tail_rem = _check_tail_retry_remaining(max_patience - elapsed)
                 retry_after = extract_retry_after(e)
                 delay = compute_full_jitter_delay(
                     attempt=attempt,
@@ -4303,6 +4359,8 @@ class ResilientLiteLLMClient(LiteLLMClient):
                     retry_after=retry_after,
                     max_remaining=remaining,
                 )
+                if tail_rem is not None:
+                    delay = min(delay, tail_rem)
 
                 attempt += 1
                 model_name = str(model)
@@ -4328,11 +4386,26 @@ class ResilientLiteLLMClient(LiteLLMClient):
         yield first_chunk
         chunks_yielded = 1
         while True:
+            tail_gate = current_tail_budget_gate.get()
+            if tail_gate is not None:
+                try:
+                    tail_gate._check_deadline()
+                except Exception:
+                    for obj in (stream_iter, response):
+                        close_fn = getattr(obj, "close", None)
+                        if callable(close_fn):
+                            try:
+                                close_fn()
+                            except Exception:
+                                pass
+                    raise
             try:
                 chunk = next(stream_iter)
             except StopIteration:
                 return
             except Exception as e:
+                if type(e).__name__ == "BudgetExceededError":
+                    raise
                 raise MantisStreamInterruptedError(
                     f"Stream from '{model}' failed after {chunks_yielded} chunk(s) were already delivered "
                     f"({type(e).__name__}: {e}). A transparent retry would re-sample the model and splice "
@@ -5229,6 +5302,9 @@ class ResilientLiteLlm(LiteLlm):
     async def generate_content_async(
         self, llm_request: Any, stream: bool = False
     ) -> Any:
+        tail_gate = current_tail_budget_gate.get()
+        if tail_gate is not None:
+            tail_gate.before_call()
         if not self._preserve_system_prefix:
             self._inject_stage_turn_reminder(llm_request)
             self._inject_active_findings_state(llm_request)
@@ -5572,7 +5648,7 @@ class ResilientLiteLlm(LiteLlm):
                 elapsed = time.time() - start_time
                 if elapsed >= max_patience:
                     raise
-                remaining = max_patience - elapsed
+                remaining, tail_rem = _check_tail_retry_remaining(max_patience - elapsed)
                 retry_after = extract_retry_after(e)
                 delay = compute_full_jitter_delay(
                     attempt=attempt,
@@ -5583,6 +5659,8 @@ class ResilientLiteLlm(LiteLlm):
                     retry_after=retry_after,
                     max_remaining=remaining,
                 )
+                if tail_rem is not None:
+                    delay = min(delay, tail_rem)
                 attempt += 1
                 model_name = str(getattr(self, "model", getattr(llm_request, "model", "llm")))
                 err_detail = f"{type(e).__name__}: {e}"
@@ -5594,6 +5672,8 @@ class ResilientLiteLlm(LiteLlm):
                 )
                 await asyncio.sleep(delay)
             except Exception as e:
+                if type(e).__name__ == "BudgetExceededError":
+                    raise
                 if (
                     used_cache_entry is not None
                     and not yielded_any
@@ -5721,7 +5801,7 @@ class ResilientLiteLlm(LiteLlm):
                 if not is_retryable_llm_error(e) or elapsed >= max_patience:
                     raise
 
-                remaining = max_patience - elapsed
+                remaining, tail_rem = _check_tail_retry_remaining(max_patience - elapsed)
                 retry_after = extract_retry_after(e)
                 delay = compute_full_jitter_delay(
                     attempt=attempt,
@@ -5732,6 +5812,8 @@ class ResilientLiteLlm(LiteLlm):
                     retry_after=retry_after,
                     max_remaining=remaining,
                 )
+                if tail_rem is not None:
+                    delay = min(delay, tail_rem)
 
                 attempt += 1
                 model_name = str(getattr(self, "model", llm_request.model if hasattr(llm_request, "model") else "llm"))

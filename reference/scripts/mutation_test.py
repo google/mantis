@@ -1684,6 +1684,268 @@ MUTANTS = {
          "    _reject_lone_surrogates(parsed)\n",
          "    pass  # MUTATED: allow escaped lone UTF-16 surrogates\n"),
     ],
+    # ---- Whole-harness PR 3 ----
+    "wh_pr3_db_insert_only_ignores_explicit_id": [
+        ("core/database.py",
+         "            if explicit_id is not None and not insert_only:",
+         "            if explicit_id is not None:  # MUTATED: insert_only rewrites by id"),
+    ],
+    "wh_pr3_db_insert_only_skips_composite_dup": [
+        ("core/database.py",
+         "            if insert_only:\n"
+         "                cursor.execute(\n"
+         '                    """\n'
+         "                    SELECT id FROM findings",
+         "            if False:  # MUTATED: skip composite-key pre-check\n"
+         "                cursor.execute(\n"
+         '                    """\n'
+         "                    SELECT id FROM findings"),
+        ("core/database.py",
+         '                insert_verb = "INSERT OR IGNORE" if insert_only else "INSERT OR REPLACE"',
+         '                insert_verb = "INSERT OR REPLACE"  # MUTATED: overwrite duplicate'),
+    ],
+    "wh_pr3_db_insert_only_skips_closed": [
+        ("core/database.py",
+         "                    if existing_status in CLOSED_STATUSES:\n"
+         "                        result_ids.append(None)\n"
+         "                        continue",
+         "                    if False:  # MUTATED: resurrect closed finding\n"
+         "                        result_ids.append(None)\n"
+         "                        continue"),
+    ],
+    "wh_pr3_db_insert_only_no_positive_inherit": [
+        ("core/database.py",
+         "            if insert_only:\n"
+         '                closed_placeholders = ",".join("?" for _ in CLOSED_STATUSES)',
+         "            if False:  # MUTATED: include non-closed rows in insert_only lookup\n"
+         '                closed_placeholders = ",".join("?" for _ in CLOSED_STATUSES)'),
+        ("core/database.py",
+         "                if insert_only:\n"
+         "                    if existing_status in CLOSED_STATUSES:",
+         "                if False:  # MUTATED: inherit prior positive status\n"
+         "                    if existing_status in CLOSED_STATUSES:"),
+    ],
+    "wh_pr3_db_update_allowed_from_statuses": [
+        ("core/database.py",
+         "    if allowed_from_statuses is not None:",
+         "    if False:  # MUTATED: ignore atomic S1 source-status guard"),
+    ],
+    "wh_pr3_db_patch_expected_status": [
+        ("core/database.py",
+         '    norm_expected = str(expected_status).strip().lower() if expected_status else ""',
+         '    norm_expected = ""  # MUTATED: ignore atomic S2 expected_status guard'),
+    ],
+    "wh_pr3_db_patch_skips_okf_elevation": [
+        ("core/database.py",
+         '            if finding_fp and not os.path.isdir(finding_fp) and effective_origin != "guest_authored_poc":',
+         "            if finding_fp and not os.path.isdir(finding_fp):  # MUTATED: elevate okf_concepts"),
+    ],
+    "wh_pr3_db_ack_never_clears_incomplete": [
+        ("core/database.py",
+         "                \"WHERE run_id = ? AND attempt_id = ? AND state = 'pending'\",",
+         '                "WHERE run_id = ? AND attempt_id = ?",  # MUTATED: clear ledger_incomplete'),
+    ],
+    "wh_pr3_budget_controller_charged_zero_count": [
+        ("core/budget.py",
+         "        if count <= 0 and charged <= 0:",
+         "        if count <= 0:  # MUTATED: drop charged_tokens when count is 0"),
+    ],
+    "wh_pr3_budget_controller_charged_floor": [
+        ("core/budget.py",
+         "            self.accumulated_tokens += max(raw, charged)",
+         "            self.accumulated_tokens += raw  # MUTATED: ignore uncached charged_tokens"),
+    ],
+    "wh_pr3_budget_scope_charged_zero_count": [
+        ("core/budget.py",
+         "        if count > 0 or charged > 0:",
+         "        if count > 0:  # MUTATED: drop scope charged_tokens when count is 0"),
+    ],
+    "wh_pr3_budget_scope_charged_cached_floor": [
+        ("core/budget.py",
+         "                effective = max(int(uncached + cached_count * cache_discount), charged)",
+         "                effective = int(uncached + cached_count * cache_discount)  # MUTATED"),
+    ],
+    "wh_pr3_tail_gate_before_call_limit": [
+        ("core/tail_budget_gate.py",
+         "            if used_calls >= self._max_llm_calls:",
+         "            if False:  # MUTATED: disable tail call limit"),
+    ],
+    "wh_pr3_tail_gate_before_attempt_limit": [
+        ("core/tail_budget_gate.py",
+         "            if used_attempts >= self._max_attempts:",
+         "            if False:  # MUTATED: disable tail attempt limit"),
+    ],
+    "wh_pr3_tail_gate_forces_zero_retries": [
+        ("core/tail_budget_gate.py",
+         '        out["max_retries"] = 0\n'
+         '        out["num_retries"] = 0',
+         "        pass  # MUTATED: preserve caller/provider retries"),
+    ],
+    "wh_pr3_tail_gate_hook_generate_content": [
+        ("core/config.py",
+         "        if tail_gate is not None:\n"
+         "            tail_gate.before_call()",
+         "        if False:  # MUTATED: skip before_call hook\n"
+         "            tail_gate.before_call()"),
+    ],
+    "wh_pr3_tail_gate_hook_acompletion": [
+        ("core/config.py",
+         "            call_kwargs = tail_gate.before_attempt(kwargs) if tail_gate is not None else kwargs\n"
+         "            try:\n"
+         "                response = await litellm.acompletion(",
+         "            call_kwargs = kwargs  # MUTATED: skip before_attempt hook\n"
+         "            try:\n"
+         "                response = await litellm.acompletion("),
+    ],
+    "wh_pr3_graph_handoff_reraises_budget": [
+        ("core/graph_loader.py",
+         "        if isinstance(exc, BudgetExceededError):\n"
+         '            _latch_active_budget_paused(getattr(exc, "trigger", ""))\n'
+         "            raise\n"
+         '        print(f"[CONTEXT CEILING] {node_id}: handoff call failed',
+         "        if False:  # MUTATED: swallow handoff BudgetExceededError\n"
+         '            _latch_active_budget_paused(getattr(exc, "trigger", ""))\n'
+         "            raise\n"
+         '        print(f"[CONTEXT CEILING] {node_id}: handoff call failed'),
+    ],
+    "wh_pr3_graph_handoff_meter_reraises_budget": [
+        ("core/graph_loader.py",
+         "                    if isinstance(exc, BudgetExceededError):\n"
+         '                        _latch_budget_paused(bc, getattr(exc, "trigger", ""))\n'
+         "                        if handoff:\n"
+         "                            _store_handoff(node_id, handoff, continuations + 1)\n"
+         "                        raise\n"
+         "            number = continuations + 1",
+         "                    if False:  # MUTATED: swallow handoff metering BudgetExceededError\n"
+         '                        _latch_budget_paused(bc, getattr(exc, "trigger", ""))\n'
+         "                        if handoff:\n"
+         "                            _store_handoff(node_id, handoff, continuations + 1)\n"
+         "                        raise\n"
+         "            number = continuations + 1"),
+    ],
+    "wh_pr3_sandbox_tools_exposes_truncated": [
+        ("tools/sandbox_tools.py",
+         '        "truncated": bool(is_truncation_marker_present(output)),',
+         '        "truncated": False,  # MUTATED: hide clipped output flag'),
+    ],
+    "wh_pr3_markdown_image_escape": [
+        ("core/llm_gateway.py",
+         '    escaped = _MARKDOWN_IMAGE_RE.sub(r"\\1\\\\![", scrubbed)',
+         "    escaped = scrubbed  # MUTATED: leave Markdown images unescaped"),
+    ],
+    "wh_pr3_html_media_tags_neutralized": [
+        ("core/llm_gateway.py",
+         "|svg|video|audio|source|picture",
+         ""),
+    ],
+    "wh_pr3_sarif_message_uses_markdown_sanitizer": [
+        ("core/sarif.py",
+         "    from core.llm_gateway import sanitize_markdown_text\n\n"
+         '    title = sanitize_markdown_text(str(finding.get("title") or "Unnamed finding")).strip()\n'
+         '    description = sanitize_markdown_text(str(finding.get("description") or "")).strip()',
+         "    from core.llm_gateway import sanitize_egress_text\n\n"
+         '    title = sanitize_egress_text(str(finding.get("title") or "Unnamed finding")).strip()\n'
+         '    description = sanitize_egress_text(str(finding.get("description") or "")).strip()'),
+    ],
+    "wh_pr3_sarif_evidence_origin_prop": [
+        ("core/sarif.py",
+         '            props["mantis-evidence-origin"] = str(raw_origin).strip()',
+         "            pass  # MUTATED: omit guest_authored_poc SARIF label"),
+    ],
+    "wh_pr3_bundle_import_insert_only": [
+        ("core/harness_bundle/importer.py",
+         "            insert_only=True,",
+         "            insert_only=False,  # MUTATED: allow updating prior rows"),
+    ],
+    "wh_pr3_bundle_diff_rejects_traversal": [
+        ("core/harness_bundle/diff.py",
+         '        if part == "..":\n'
+         '            raise BundleValidationError(f"path traversal (\'..\') in {header} diff header")',
+         "        if False:  # MUTATED: allow .. in diff header path\n"
+         '            raise BundleValidationError(f"path traversal (\'..\') in {header} diff header")'),
+    ],
+    "wh_pr3_bundle_diff_rejects_symlink_mode": [
+        ("core/harness_bundle/diff.py",
+         '    if mode == "120000" or mode.lstrip("0") == "120000":\n'
+         '        raise BundleValidationError(f"symlink mode 120000 is not allowed in {header} header")\n'
+         "    if mode not in _ALLOWED_GIT_FILE_MODES:",
+         "    if False:  # MUTATED: allow symlink mode 120000\n"
+         '        raise BundleValidationError(f"symlink mode 120000 is not allowed in {header} header")\n'
+         '    if mode not in (_ALLOWED_GIT_FILE_MODES | {"120000"}):'),
+    ],
+    "wh_pr3_bundle_clean_replay_checks_truncated": [
+        ("core/harness_bundle/replay.py",
+         '    if bool(result.get("truncated", False)):\n'
+         "        return False",
+         "    if False:  # MUTATED: accept truncated replay result\n"
+         "        return False"),
+    ],
+    "wh_pr3_bundle_s1_empty_db_context": [
+        ("core/harness_bundle/replay.py",
+         '        db_path="",\n'
+         '        run_id="",\n'
+         "        sandbox=s1_env,",
+         "        db_path=cfg.db_path,  # MUTATED: leak DB into S1 context\n"
+         "        run_id=cfg.run_id,\n"
+         "        sandbox=s1_env,"),
+    ],
+    "wh_pr3_bundle_s1_requires_clean": [
+        ("core/harness_bundle/replay.py",
+         "    if s1_clean and s1_reproduced:",
+         "    if s1_reproduced:  # MUTATED: promote unclean S1 reproduction"),
+    ],
+    "wh_pr3_bundle_patch_redacted_blocks_verified": [
+        ("core/harness_bundle/replay.py",
+         "    elif s2_clean and not s2_bypassed and not patch_redacted and ev_ready:",
+         "    elif s2_clean and not s2_bypassed and ev_ready:  # MUTATED: verify redacted patch"),
+    ],
+    "wh_pr3_bundle_s2_validates_diff_headers": [
+        ("core/harness_bundle/replay.py",
+         "        validate_patch_diff_headers(raw_diff)",
+         "        pass  # MUTATED: skip host-side diff header validation"),
+    ],
+    "wh_pr3_tail_gate_continuation_reraises_budget": [
+        ("core/config.py",
+         '                        if type(e).__name__ == "BudgetExceededError":\n'
+         "                            raise\n"
+         "                        raise MantisStreamInterruptedError(",
+         "                        if False:  # MUTATED: wrap continuation BudgetExceededError\n"
+         "                            raise\n"
+         "                        raise MantisStreamInterruptedError("),
+    ],
+    "wh_pr3_bundle_rejects_lone_surrogates": [
+        ("core/harness_bundle/importer.py",
+         "            raw = parse_strict_bundle_json(raw_bytes)",
+         "            raw = json.loads(raw_bytes)  # MUTATED: bypass strict bundle JSON parser"),
+    ],
+    "wh_pr3_bundle_diff_strict_allowlist": [
+        ("core/harness_bundle/diff.py",
+         '        raise BundleValidationError("unrecognized non-hunk line in patch diff")',
+         "        i += 1  # MUTATED: skip unrecognized non-hunk line"),
+    ],
+    "wh_pr3_bundle_s2_revalidates_scrubbed_diff": [
+        ("core/harness_bundle/replay.py",
+         "        except BundleValidationError:\n"
+         '            persist_diff = ""',
+         "        except BundleValidationError:\n"
+         "            pass  # MUTATED: persist invalid scrubbed diff"),
+    ],
+    "wh_pr3_bundle_citations_validate_rsplit": [
+        ("core/harness_bundle/citations.py",
+         "        if split_parts is None or rsplit_parts is None:",
+         "        if split_parts is None:  # MUTATED: skip rsplit code_paths check"),
+    ],
+    "wh_pr3_bundle_replay_reraises_gvisor_launch_error": [
+        ("core/harness_bundle/replay.py",
+         "        except GvisorLaunchError:\n"
+         "            raise\n"
+         "        except TimeoutError as exc:\n"
+         "            if s1_timeout_cm.expired():",
+         "        except GvisorLaunchError as exc:\n"
+         '            s1_reason = _clean_reason(f"S1 replay failed: {exc}")  # MUTATED\n'
+         "        except TimeoutError as exc:\n"
+         "            if s1_timeout_cm.expired():"),
+    ],
 }
 
 
@@ -1948,6 +2210,45 @@ KILLER_TESTS: dict[str, str] = {
     "wh_pr2_bundle_json_dup_key_allowed": "tests.test_harness_transfer.TestStrictBundleJson.test_rejects_duplicate_keys_and_non_finite_numbers",
     "wh_pr2_snapshot_member_cap_removed": "tests.test_harness_transfer.TestVettedSnapshot.test_snapshot_bounds_dirs_fanout_long_paths_and_archive_bytes",
     "wh_pr2_bundle_json_surrogate_allowed": "tests.test_harness_transfer.TestStrictBundleJson.test_rejects_escaped_lone_surrogates_and_keeps_valid_pair",
+    # ---- Whole-harness PR 3 ----
+    "wh_pr3_db_insert_only_ignores_explicit_id": "tests.test_harness_bundle.TestDatabaseInsertOnlyAndGuards.test_insert_only_ignores_explicit_id_and_never_updates_prior_row",
+    "wh_pr3_db_insert_only_skips_composite_dup": "tests.test_harness_bundle.TestDatabaseInsertOnlyAndGuards.test_insert_only_skips_composite_duplicate_without_modifying_row",
+    "wh_pr3_db_insert_only_skips_closed": "tests.test_harness_bundle.TestDatabaseInsertOnlyAndGuards.test_insert_only_skips_all_closed_statuses",
+    "wh_pr3_db_insert_only_no_positive_inherit": "tests.test_harness_bundle.TestDatabaseInsertOnlyAndGuards.test_insert_only_does_not_inherit_positive_status",
+    "wh_pr3_db_update_allowed_from_statuses": "tests.test_harness_bundle.TestDatabaseInsertOnlyAndGuards.test_update_finding_status_by_id_allowed_from_statuses",
+    "wh_pr3_db_patch_expected_status": "tests.test_harness_bundle.TestDatabaseInsertOnlyAndGuards.test_record_finding_patch_expected_status_blocks_mismatch_with_zero_writes",
+    "wh_pr3_db_patch_skips_okf_elevation": "tests.test_harness_bundle.TestDatabaseInsertOnlyAndGuards.test_record_finding_patch_skips_okf_elevation_for_guest_poc",
+    "wh_pr3_db_ack_never_clears_incomplete": "tests.test_harness_bundle.TestHarnessAttempts.test_acknowledge_never_clears_ledger_incomplete",
+    "wh_pr3_budget_controller_charged_zero_count": "tests.test_tail_budget_gate.TestChargedTokens.test_controller_zero_count_positive_charged",
+    "wh_pr3_budget_controller_charged_floor": "tests.test_tail_budget_gate.TestChargedTokens.test_controller_uncached_charged_floor",
+    "wh_pr3_budget_scope_charged_zero_count": "tests.test_tail_budget_gate.TestChargedTokens.test_scope_zero_count_positive_charged_mirrors_parent",
+    "wh_pr3_budget_scope_charged_cached_floor": "tests.test_tail_budget_gate.TestChargedTokens.test_scope_cached_and_uncached_charged_floor",
+    "wh_pr3_tail_gate_before_call_limit": "tests.test_tail_budget_gate.TestTailBudgetGate.test_before_call_enforces_call_limit_and_max_with_controller",
+    "wh_pr3_tail_gate_before_attempt_limit": "tests.test_tail_budget_gate.TestTailBudgetGate.test_before_attempt_enforces_attempt_limit_and_clamps_kwargs",
+    "wh_pr3_tail_gate_forces_zero_retries": "tests.test_tail_budget_gate.TestTailBudgetGate.test_before_attempt_enforces_attempt_limit_and_clamps_kwargs",
+    "wh_pr3_tail_gate_hook_generate_content": "tests.test_tail_budget_gate.TestTailBudgetGateHooks.test_generate_content_async_one_call_left_then_blocked",
+    "wh_pr3_tail_gate_hook_acompletion": "tests.test_tail_budget_gate.TestTailBudgetGateHooks.test_acompletion_blocks_retry_past_attempt_limit_and_forces_zero_retries",
+    "wh_pr3_graph_handoff_reraises_budget": "tests.test_tail_budget_gate.TestTailWorkflowAndHandoff.test_write_handoff_reraises_budget_exceeded",
+    "wh_pr3_graph_handoff_meter_reraises_budget": "tests.test_tail_budget_gate.TestTailWorkflowAndHandoff.test_context_ceiling_callback_reraises_budget_exceeded_on_record_tokens",
+    "wh_pr3_sandbox_tools_exposes_truncated": "tests.test_harness_bundle.TestCleanReplayAndSandboxFlags.test_run_sandbox_with_evidence_exposes_timed_out_and_truncated",
+    "wh_pr3_markdown_image_escape": "tests.test_harness_bundle.TestMarkdownAndSarifSanitization.test_markdown_image_escaping_and_idempotency",
+    "wh_pr3_html_media_tags_neutralized": "tests.test_harness_bundle.TestMarkdownAndSarifSanitization.test_neutralize_raw_html_five_new_media_tags",
+    "wh_pr3_sarif_message_uses_markdown_sanitizer": "tests.test_harness_bundle.TestMarkdownAndSarifSanitization.test_sarif_message_sanitizes_images_and_media_tags",
+    "wh_pr3_sarif_evidence_origin_prop": "tests.test_harness_bundle.TestMarkdownAndSarifSanitization.test_sarif_evidence_origin_only_on_promoted_statuses",
+    "wh_pr3_bundle_import_insert_only": "tests.test_harness_bundle.TestBundleImport.test_import_bundle_insert_only_does_not_overwrite_existing",
+    "wh_pr3_bundle_diff_rejects_traversal": "tests.test_harness_bundle.TestPatchDiffHeaderValidation.test_rejects_traversal_and_unsafe_paths",
+    "wh_pr3_bundle_diff_rejects_symlink_mode": "tests.test_harness_bundle.TestPatchDiffHeaderValidation.test_rejects_binary_and_symlink_modes",
+    "wh_pr3_bundle_clean_replay_checks_truncated": "tests.test_harness_bundle.TestCleanReplayAndSandboxFlags.test_is_clean_replay_result_rejects_unclean_flags",
+    "wh_pr3_bundle_s1_empty_db_context": "tests.test_harness_bundle.TestReplayBundle.test_clean_s1_s2_promotes_without_artifacts_or_okf_elevation",
+    "wh_pr3_bundle_s1_requires_clean": "tests.test_harness_bundle.TestReplayBundle.test_s1_positive_with_truncated_output_or_timeout_or_error_blocked",
+    "wh_pr3_bundle_patch_redacted_blocks_verified": "tests.test_harness_bundle.TestReplayBundle.test_s2_patch_redacted_blocks_patch_verified_and_stores_scrubbed",
+    "wh_pr3_bundle_s2_validates_diff_headers": "tests.test_harness_bundle.TestReplayBundle.test_s2_invalid_diff_header_rejected_before_sandbox_launch",
+    "wh_pr3_tail_gate_continuation_reraises_budget": "tests.test_tail_budget_gate.TestTailBudgetGateHooks.test_async_stream_continuation_reraises_budget_exceeded",
+    "wh_pr3_bundle_rejects_lone_surrogates": "tests.test_harness_bundle.TestBundleImport.test_import_bundle_rejects_lone_utf16_surrogates",
+    "wh_pr3_bundle_diff_strict_allowlist": "tests.test_harness_bundle.TestPatchDiffHeaderValidation.test_strict_allowlist_vcs_dirs_and_bounded_hunks",
+    "wh_pr3_bundle_s2_revalidates_scrubbed_diff": "tests.test_harness_bundle.TestReplayBundle.test_s2_patch_redacted_invalid_scrubbed_diff_persists_empty",
+    "wh_pr3_bundle_citations_validate_rsplit": "tests.test_harness_bundle.TestBundleImport.test_code_paths_url_rsplit_single_file_and_oversized_lines",
+    "wh_pr3_bundle_replay_reraises_gvisor_launch_error": "tests.test_harness_bundle.TestReplayBundle.test_gvisor_launch_error_propagates_after_close_and_timeout_semantics",
 }
 
 
@@ -1965,6 +2266,9 @@ _ALL_MUTATION_SUITES = (
     # ---- Whole-harness PR 2 ----
     "tests.test_harness_sandbox",
     "tests.test_harness_transfer",
+    # ---- Whole-harness PR 3 ----
+    "tests.test_harness_bundle",
+    "tests.test_tail_budget_gate",
 )
 
 _PINNED_TEST_FILES = frozenset({
@@ -1981,6 +2285,9 @@ _PINNED_TEST_FILES = frozenset({
     # ---- Whole-harness PR 2 ----
     "tests/test_harness_sandbox.py",
     "tests/test_harness_transfer.py",
+    # ---- Whole-harness PR 3 ----
+    "tests/test_harness_bundle.py",
+    "tests/test_tail_budget_gate.py",
 })
 
 _META_SELF_CHECK_METHODS = frozenset({

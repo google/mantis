@@ -14,6 +14,7 @@
 
 import hashlib
 import logging
+import math
 import os
 from pathlib import Path
 import posixpath
@@ -93,6 +94,14 @@ def connect(db_path: str, timeout: Optional[float] = None,
         # hot rollback journal or live writer. `immutable=1` is used ONLY when
         # explicitly requested via `immutable_snapshot=True` for an offline
         # read-only snapshot with zero sidecar files (-wal, -journal, -shm).
+        if db_path == ":memory:":
+            conn = sqlite3.connect(":memory:", timeout=wait)
+            try:
+                conn.execute("PRAGMA query_only = ON")
+                return conn
+            except sqlite3.Error:
+                conn.close()
+                raise
         from urllib.parse import quote
 
         qpath = quote(str(db_path))
@@ -215,7 +224,8 @@ def _db(db_path: str, check_version: bool = True, readonly: bool = False,
     # SECURITY (INV-4): every knowledge-database operation funnels through here, so this
     # is where the path is anchored to the installation and refused if it is (or traverses)
     # a symlink. See core.paths.resolve_db_path.
-    db_path = resolve_db_path(db_path)
+    if db_path != ":memory:":
+        db_path = resolve_db_path(db_path)
     conn = connect(db_path, readonly=readonly, immutable_snapshot=immutable_snapshot)
     conn.row_factory = sqlite3.Row
     try:
@@ -412,21 +422,50 @@ def _drop_artifact_uniqueness(cursor) -> None:
     cursor.execute("ALTER TABLE campaign_artifacts__rebuilt RENAME TO campaign_artifacts")
 
 
-def _widen_findings_uniqueness_for_passes(cursor) -> None:
-    """Rebuilds findings when its composite UNIQUE index omits pass_index."""
-    try:
-        idx_rows = cursor.execute("PRAGMA index_list(findings)").fetchall()
-    except sqlite3.Error:
-        return
-    needs_rebuild = False
+_FINDINGS_ADDITIVE_COLUMNS: tuple[tuple[str, str, Any], ...] = (
+    ("rca_summary", "TEXT", None),
+    ("embedding", "BLOB", None),
+    ("code_paths", "TEXT DEFAULT '[]'", None),
+    ("campaign", "TEXT", None),
+    ("pass_index", "INTEGER NOT NULL DEFAULT 1", 1),
+    ("merged_into_id", "INTEGER DEFAULT NULL", None),
+    ("target_symbol", "TEXT DEFAULT NULL", None),
+    ("symbol_source", "TEXT DEFAULT NULL", None),
+    ("prose_signature", "TEXT DEFAULT NULL", None),
+    ("qualified_symbol", "TEXT DEFAULT NULL", None),
+    ("evidence_origin", "TEXT DEFAULT ''", ""),
+)
+
+_FINDINGS_ADDITIVE_INDEXES: tuple[tuple[str, str], ...] = (
+    ("idx_findings_filepath", "CREATE INDEX IF NOT EXISTS idx_findings_filepath ON findings(filepath)"),
+    ("idx_findings_lineage", "CREATE INDEX IF NOT EXISTS idx_findings_lineage ON findings(lineage_id)"),
+    ("idx_findings_signature", "CREATE INDEX IF NOT EXISTS idx_findings_signature ON findings(signature)"),
+    ("idx_findings_status", "CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status)"),
+    ("idx_findings_run_pass", "CREATE INDEX IF NOT EXISTS idx_findings_run_pass ON findings(run_id, pass_index)"),
+)
+
+
+def _findings_uniqueness_needs_rebuild(
+    cursor, idx_rows: Optional[Sequence[Any]] = None
+) -> bool:
+    """True when findings has a composite UNIQUE index omitting pass_index."""
+    if idx_rows is None:
+        try:
+            idx_rows = cursor.execute("PRAGMA index_list(findings)").fetchall()
+        except sqlite3.Error:
+            return False
     for row in idx_rows:
         if row[2] == 1 and row[3] != "pk":
             idx_name = str(row[1]).replace('"', '""')
             cols = [r[2] for r in cursor.execute(f'PRAGMA index_info("{idx_name}")').fetchall()]
             if "filepath" in cols and "run_id" in cols and "pass_index" not in cols:
-                needs_rebuild = True
-                break
-    if not needs_rebuild:
+                return True
+    return False
+
+
+def _widen_findings_uniqueness_for_passes(cursor) -> None:
+    """Rebuilds findings when its composite UNIQUE index omits pass_index."""
+    if not _findings_uniqueness_needs_rebuild(cursor):
         return
     cursor.execute("DROP TABLE IF EXISTS findings__rebuilt")
     cursor.execute("""
@@ -461,6 +500,7 @@ def _widen_findings_uniqueness_for_passes(cursor) -> None:
             symbol_source TEXT DEFAULT NULL,
             prose_signature TEXT DEFAULT NULL,
             qualified_symbol TEXT DEFAULT NULL,
+            evidence_origin TEXT DEFAULT '',
             UNIQUE(filepath, title, description, line_numbers, run_id, pass_index)
         )
     """)
@@ -471,7 +511,7 @@ def _widen_findings_uniqueness_for_passes(cursor) -> None:
             priority, signature, lineage_id, cwe, triage_reasoning, patch_diff,
             patch_status, rca_summary, embedding, code_paths, campaign,
             pass_index, merged_into_id, target_symbol, symbol_source, prose_signature,
-            qualified_symbol
+            qualified_symbol, evidence_origin
         )
         SELECT
             id, run_id, timestamp, filepath, title, severity, description,
@@ -480,61 +520,101 @@ def _widen_findings_uniqueness_for_passes(cursor) -> None:
             priority, signature, lineage_id, cwe, triage_reasoning, patch_diff,
             patch_status, rca_summary, embedding, COALESCE(code_paths, '[]'), campaign,
             COALESCE(pass_index, 1), merged_into_id, target_symbol, symbol_source, prose_signature,
-            qualified_symbol
+            qualified_symbol, COALESCE(evidence_origin, '')
         FROM findings
     """)
     cursor.execute("DROP TABLE findings")
     cursor.execute("ALTER TABLE findings__rebuilt RENAME TO findings")
 
 
-def _ensure_findings_additive_schema(cursor) -> None:
-    """Idempotently reconciles additive columns and pass-scoped uniqueness on findings."""
+def _inspect_findings_additive_schema(
+    cursor,
+) -> Optional[tuple[list[tuple[str, str]], bool, list[str], bool]]:
+    """Read-only check of pending additive schema upgrades on findings.
+
+    Uses ``fetchall()`` on every statement so no active cursor holds a read
+    snapshot open before ``BEGIN IMMEDIATE``.
+    """
     try:
         cursor.execute("PRAGMA table_info(findings)")
         existing_cols = {col[1] for col in cursor.fetchall()}
     except sqlite3.Error:
-        return
+        return None
     if not existing_cols:
+        return None
+    missing_cols = [
+        (name, ddl)
+        for name, ddl, _ in _FINDINGS_ADDITIVE_COLUMNS
+        if name not in existing_cols
+    ]
+    idx_rows = cursor.execute("PRAGMA index_list(findings)").fetchall()
+    needs_rebuild = _findings_uniqueness_needs_rebuild(cursor, idx_rows)
+    existing_indexes = {str(row[1]) for row in idx_rows}
+    missing_indexes = [
+        sql for name, sql in _FINDINGS_ADDITIVE_INDEXES if name not in existing_indexes
+    ]
+    has_resolutions = bool(
+        cursor.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='finding_resolutions' LIMIT 1"
+        ).fetchall()
+    )
+    return missing_cols, needs_rebuild, missing_indexes, has_resolutions
+
+
+def _ensure_findings_additive_schema(cursor) -> None:
+    """Idempotently reconciles additive columns and pass-scoped uniqueness on findings."""
+    state = _inspect_findings_additive_schema(cursor)
+    if state is None:
         return
-    if "rca_summary" not in existing_cols:
-        cursor.execute("ALTER TABLE findings ADD COLUMN rca_summary TEXT")
-    if "embedding" not in existing_cols:
-        cursor.execute("ALTER TABLE findings ADD COLUMN embedding BLOB")
-    if "code_paths" not in existing_cols:
-        cursor.execute("ALTER TABLE findings ADD COLUMN code_paths TEXT DEFAULT '[]'")
-    if "campaign" not in existing_cols:
-        cursor.execute("ALTER TABLE findings ADD COLUMN campaign TEXT")
-    if "pass_index" not in existing_cols:
-        cursor.execute("ALTER TABLE findings ADD COLUMN pass_index INTEGER NOT NULL DEFAULT 1")
-    if "merged_into_id" not in existing_cols:
-        cursor.execute("ALTER TABLE findings ADD COLUMN merged_into_id INTEGER DEFAULT NULL")
-    if "target_symbol" not in existing_cols:
-        cursor.execute("ALTER TABLE findings ADD COLUMN target_symbol TEXT DEFAULT NULL")
-    if "symbol_source" not in existing_cols:
-        cursor.execute("ALTER TABLE findings ADD COLUMN symbol_source TEXT DEFAULT NULL")
-    if "prose_signature" not in existing_cols:
-        cursor.execute("ALTER TABLE findings ADD COLUMN prose_signature TEXT DEFAULT NULL")
-    if "qualified_symbol" not in existing_cols:
-        cursor.execute("ALTER TABLE findings ADD COLUMN qualified_symbol TEXT DEFAULT NULL")
-    _widen_findings_uniqueness_for_passes(cursor)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_findings_filepath ON findings(filepath)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_findings_lineage ON findings(lineage_id)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_findings_signature ON findings(signature)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_findings_run_pass ON findings(run_id, pass_index)")
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS finding_resolutions (
-            lineage_id TEXT NOT NULL,
-            target_root TEXT NOT NULL DEFAULT '',
-            filepath TEXT NOT NULL DEFAULT '',
-            resolution TEXT NOT NULL,
-            reason TEXT NOT NULL,
-            resolved_file_sha256 TEXT NOT NULL DEFAULT '',
-            resolved_at REAL NOT NULL,
-            finding_id INTEGER,
-            PRIMARY KEY (lineage_id, target_root)
-        )
-    """)
+    missing_cols, needs_rebuild, missing_indexes, has_resolutions = state
+    if not missing_cols and not needs_rebuild and not missing_indexes and has_resolutions:
+        return
+
+    # Keep the already-migrated fast path read-only; acquire the write lock and
+    # re-inspect only when an upgrade is needed so concurrent first-use writers
+    # do not collide on duplicate ALTER TABLE or table-rebuild DDL.
+    conn = cursor.connection
+    started_tx = not conn.in_transaction
+    if started_tx:
+        cursor.execute("BEGIN IMMEDIATE")
+    try:
+        if started_tx:
+            state = _inspect_findings_additive_schema(cursor)
+        if state is not None:
+            missing_cols, needs_rebuild, missing_indexes, has_resolutions = state
+            for col_name, col_ddl in missing_cols:
+                cursor.execute(f"ALTER TABLE findings ADD COLUMN {col_name} {col_ddl}")
+            if needs_rebuild:
+                _widen_findings_uniqueness_for_passes(cursor)
+                # Rebuilding findings drops its secondary indexes; recreate all.
+                for _, idx_sql in _FINDINGS_ADDITIVE_INDEXES:
+                    cursor.execute(idx_sql)
+            else:
+                for idx_sql in missing_indexes:
+                    cursor.execute(idx_sql)
+            if not has_resolutions:
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS finding_resolutions (
+                        lineage_id TEXT NOT NULL,
+                        target_root TEXT NOT NULL DEFAULT '',
+                        filepath TEXT NOT NULL DEFAULT '',
+                        resolution TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        resolved_file_sha256 TEXT NOT NULL DEFAULT '',
+                        resolved_at REAL NOT NULL,
+                        finding_id INTEGER,
+                        PRIMARY KEY (lineage_id, target_root)
+                    )
+                """)
+        if started_tx:
+            cursor.execute("COMMIT")
+    except BaseException:
+        if started_tx and conn.in_transaction:
+            try:
+                cursor.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+        raise
 
 
 def init_db(db_path: str):
@@ -592,12 +672,11 @@ def init_db(db_path: str):
                 symbol_source TEXT DEFAULT NULL,
                 prose_signature TEXT DEFAULT NULL,
                 qualified_symbol TEXT DEFAULT NULL,
+                evidence_origin TEXT DEFAULT '',
                 UNIQUE(filepath, title, description, line_numbers, run_id, pass_index)
             )
         """)
         _ensure_findings_additive_schema(cursor)
-        if resolved_target_db != ":memory:":
-            _migrated_additive_dbs.add(resolved_target_db)
 
         # Which model a run used. Every record the pipeline writes already
         # carries its run id, so provenance is a join away without touching
@@ -718,7 +797,10 @@ def init_db(db_path: str):
             )
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_hypothesis_chains_status ON hypothesis_chains(status)")
+        _ensure_harness_attempts_table(conn)
         cursor.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+    if resolved_target_db != ":memory:":
+        _migrated_additive_dbs.add(resolved_target_db)
 
 
 CWE_KEYWORDS = [
@@ -1180,7 +1262,7 @@ def resolve_ancestor_lineage(
     # 3. Strict Line Proximity Match on exact filepath if and only if symbol is empty
     if not norm_sym and norm_fp and line_numbers and line_numbers != "[]":
         try:
-            curr_lines = json.loads(line_numbers)
+            curr_lines = _parse_sorted_line_ints(line_numbers)
             if curr_lines:
                 cursor.execute("""
                     SELECT id, line_numbers, lineage_id, run_id FROM findings
@@ -1197,8 +1279,8 @@ def resolve_ancestor_lineage(
                         continue
                     cand_lines_raw = cand[1]
                     try:
-                        cand_lines = json.loads(cand_lines_raw) if isinstance(cand_lines_raw, str) else cand_lines_raw
-                        if cand_lines and any(abs(c - a) <= 3 for c in curr_lines for a in cand_lines):
+                        cand_lines = _parse_sorted_line_ints(cand_lines_raw)
+                        if cand_lines and _lines_within_distance(curr_lines, cand_lines, 3):
                             return cand[2]
                     except Exception:
                         pass
@@ -1300,7 +1382,13 @@ def campaign_key(target: Any) -> str:
     return "" if key in (".", "/") else key
 
 
-def _ownership_clause(scope_path: Optional[str], campaign: Optional[str]) -> "tuple[str, List[str]]":
+def _ownership_clause(
+    scope_path: Optional[str],
+    campaign: Optional[str],
+    *,
+    has_code_paths: bool = True,
+    has_campaign: bool = True,
+) -> "tuple[str, List[str]]":
     """SQL predicate for what a campaign may read and stamp: the findings it
     reported (`campaign`) OR the findings in its path (`scope_path`, see
     _campaign_scope_clause). Either alone when only one is given; ("", [])
@@ -1320,7 +1408,9 @@ def _ownership_clause(scope_path: Optional[str], campaign: Optional[str]) -> "tu
     if scope_path:
         norm_scope = canonical_filepath(scope_path, target_file=scope_path)
         if norm_scope and norm_scope not in (".", "/"):
-            clause, scope_params = _campaign_scope_clause(norm_scope)
+            clause, scope_params = _campaign_scope_clause(
+                norm_scope, has_code_paths=has_code_paths
+            )
             parts.append(clause)
             params.extend(scope_params)
         elif campaign:
@@ -1328,8 +1418,12 @@ def _ownership_clause(scope_path: Optional[str], campaign: Optional[str]) -> "tu
             return "", []
     key = campaign_key(campaign)
     if key:
-        parts.append("campaign = ?")
-        params.append(key)
+        if has_campaign:
+            parts.append("campaign = ?")
+            params.append(key)
+        else:
+            # Pre-migration rows have no campaign column (equivalent to NULL).
+            parts.append("1=0")
     if not parts:
         return "", []
     return "(" + " OR ".join(parts) + ")", params
@@ -1453,7 +1547,7 @@ def run_target_roots(db_path: str) -> Dict[str, str]:
     if not db_path or not os.path.exists(db_path):
         return {}
     try:
-        with _db(db_path) as conn:
+        with _db(db_path, readonly=True) as conn:
             rows = conn.execute("SELECT run_id, metadata_json FROM runs").fetchall()
         out: Dict[str, str] = {}
         for r in rows:
@@ -1518,11 +1612,50 @@ def run_belongs_to_active_target(
     return run_targets_compatible(eff_active, recorded)
 
 
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def _parse_sorted_line_ints(raw: Any) -> list[int]:
+    """Parses a JSON string or collection of line numbers into sorted unique ints."""
+    parsed = json.loads(raw) if isinstance(raw, str) else (raw or [])
+    if not isinstance(parsed, (list, tuple, set)):
+        return []
+    out: set[int] = set()
+    for x in parsed:
+        if isinstance(x, bool):
+            continue
+        if isinstance(x, int):
+            out.add(x)
+        elif isinstance(x, float) and math.isfinite(x):
+            out.add(int(x))
+    return sorted(out)
+
+
+def _lines_within_distance(
+    left: Sequence[int], right: Sequence[int], max_dist: int = 8
+) -> bool:
+    """Returns True if any pair across two sorted int sequences is within ``max_dist``."""
+    i = 0
+    j = 0
+    n = len(left)
+    m = len(right)
+    while i < n and j < m:
+        diff = left[i] - right[j]
+        if -max_dist <= diff <= max_dist:
+            return True
+        if diff < 0:
+            i += 1
+        else:
+            j += 1
+    return False
+
+
 def write_findings(db_path: str, filepath: str, findings: list, run_id: str = "", status: str = "",
                    verified_evidence: Optional[bool] = None,
                    finding_evidence: Optional[Dict[str, dict]] = None,
                    pass_index: Optional[int] = None,
-                   trusted_identity: bool = True):
+                   trusted_identity: bool = True,
+                   insert_only: bool = False) -> list[Optional[int]]:
     """Write structured findings to the database contextually associated with their canonical filepaths, stable signatures, lineages, and RCA summaries.
 
     `verified_evidence` is the harness's own record of whether this run has
@@ -1553,6 +1686,7 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
         except Exception:
             eff_pass_index = 1
 
+    result_ids: list[Optional[int]] = []
     with _db(db_path) as conn:
         cursor = conn.cursor()
         _ensure_findings_additive_schema(cursor)
@@ -1595,7 +1729,10 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
 
             if (not raw_fp or is_dir_or_root) and code_paths:
                 for cp in code_paths:
-                    parts = str(cp).strip().rsplit(":", 1)
+                    cp_text = str(cp).strip()
+                    if not cp_text or _URL_SCHEME_RE.match(cp_text):
+                        continue
+                    parts = cp_text.rsplit(":", 1)
                     cand_p = parts[0].strip()
                     if ":" in cand_p:
                         maybe_p, maybe_line = cand_p.rsplit(":", 1)
@@ -1617,14 +1754,17 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
                 for cp in code_paths:
                     # path:line, path:line:column or path:line:symbol
                     entry = str(cp).strip()
-                    m = re.search(r":(\d+)(?::|$)", entry)
+                    m = re.search(r":(\d+)(?::|$)", entry, re.ASCII)
                     if not m:
                         continue
                     cited = canonical_filepath(entry[:m.start()])
                     if cited and cited == line_file:
-                        extracted_lines.append(int(m.group(1)))
+                        try:
+                            extracted_lines.append(int(m.group(1)))
+                        except ValueError:
+                            continue
                 if extracted_lines:
-                    raw_lines = extracted_lines
+                    raw_lines = sorted(set(extracted_lines))
 
             if raw_lines and isinstance(raw_lines, (list, tuple, set)):
                 try:
@@ -1643,7 +1783,7 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
 
             matched_id_row = None
             id_own_clause, id_own_params = _ownership_clause(filepath, filepath)
-            if explicit_id is not None:
+            if explicit_id is not None and not insert_only:
                 # Scoped to this run and campaign: an id is a small integer a
                 # model can guess, and rows of other runs or sibling campaigns
                 # are not this campaign's to rewrite.
@@ -1821,22 +1961,47 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
             else:
                 code_paths_str = "[]"
 
+            if insert_only:
+                cursor.execute(
+                    """
+                    SELECT id FROM findings
+                    WHERE run_id = ? AND filepath = ? AND title = ? AND description = ? AND line_numbers = ?
+                      AND COALESCE(pass_index, 1) = ?
+                    LIMIT 1
+                    """,
+                    (run_id, finding_filepath, raw_title, raw_desc, line_numbers, eff_pass_index),
+                )
+                if cursor.fetchone() is not None:
+                    result_ids.append(None)
+                    continue
+
             # Monotonic status protection during re-report (C3).
             # Guarded against cross-location / cross-symbol collisions so two distinct
             # findings in the same file never inherit each other's status at insert time.
+            if insert_only:
+                closed_placeholders = ",".join("?" for _ in CLOSED_STATUSES)
+                status_filter_sql = f"AND LOWER(COALESCE(status, '')) IN ({closed_placeholders}) "
+                status_filter_params: tuple[Any, ...] = tuple(CLOSED_STATUSES)
+                limit_sql = ""
+            else:
+                status_filter_sql = ""
+                status_filter_params = ()
+                limit_sql = " LIMIT 10"
             cursor.execute(
                 "SELECT id, status, line_numbers, qualified_symbol, target_symbol, symbol_source "
                 "FROM findings WHERE run_id = ? AND COALESCE(pass_index, 1) = ? "
                 "AND (signature = ? OR lineage_id = ?) "
-                "ORDER BY CASE WHEN LOWER(COALESCE(status, '')) = 'duplicate_merged' THEN 1 ELSE 0 END ASC, id DESC LIMIT 10",
-                (run_id, eff_pass_index, signature, lineage_id),
+                f"{status_filter_sql}"
+                "ORDER BY CASE WHEN LOWER(COALESCE(status, '')) = 'duplicate_merged' THEN 1 ELSE 0 END ASC, id DESC"
+                f"{limit_sql}",
+                (run_id, eff_pass_index, signature, lineage_id, *status_filter_params),
             )
             existing_row = None
             try:
-                incoming_lines_parsed = [
+                incoming_lines_parsed = sorted({
                     int(x) for x in (json.loads(line_numbers) if isinstance(line_numbers, str) else (line_numbers or []))
                     if isinstance(x, (int, float)) and not isinstance(x, bool)
-                ]
+                })
             except Exception:
                 incoming_lines_parsed = []
             for cand_existing in cursor.fetchall():
@@ -1852,16 +2017,16 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
                     if target_symbol and ex_sym and target_symbol.lower() != ex_sym:
                         continue
                 try:
-                    ex_lines = [
+                    ex_lines = sorted({
                         int(x) for x in json.loads(str(cand_existing[2] or "[]"))
                         if isinstance(x, (int, float)) and not isinstance(x, bool)
-                    ]
+                    })
                 except Exception:
                     ex_lines = []
                 if (
                     incoming_lines_parsed
                     and ex_lines
-                    and not any(abs(a - b) <= 8 for a in incoming_lines_parsed for b in ex_lines)
+                    and not _lines_within_distance(incoming_lines_parsed, ex_lines, 8)
                 ):
                     continue
                 existing_row = cand_existing
@@ -1870,7 +2035,12 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
                 # Case-folded: a legacy row dismissed as FALSE_POSITIVE must not be
                 # resurrected to `reported` just because its case predates the fold.
                 existing_status = (existing_row[1] or "").strip().lower()
-                if existing_status in ("dynamic_confirmed", "patch_verified") and finding_status in ("reported", "confirmed", "viable", "static_confirmed"):
+                if insert_only:
+                    if existing_status in CLOSED_STATUSES:
+                        result_ids.append(None)
+                        continue
+                    # Never inherit positive statuses on insert_only import.
+                elif existing_status in ("dynamic_confirmed", "patch_verified") and finding_status in ("reported", "confirmed", "viable", "static_confirmed"):
                     finding_status = existing_status
                 elif existing_status in ("false_positive", "duplicate_merged", "non_viable", "sample_or_test") and finding_status in ("reported", "confirmed", "viable", "static_confirmed"):
                     finding_status = existing_status
@@ -1901,7 +2071,7 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
             # Check if updating an existing record by explicit ID or exact composite key
             target_id = matched_id_row[0] if matched_id_row else None
 
-            if not target_id:
+            if not target_id and not insert_only:
                 cursor.execute(
                     """
                     SELECT id FROM findings
@@ -1988,6 +2158,7 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
                     qualified_symbol or None,
                     target_id,
                 ))
+                result_ids.append(int(target_id))
             else:
                 raw_risk_score = (
                     finding.get("mantis_risk_score")
@@ -1995,8 +2166,9 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
                     else finding.get("score")
                 )
                 normalized_risk_score = normalize_mantis_risk_score(raw_risk_score, min_score=0.0)
-                cursor.execute("""
-                    INSERT OR REPLACE INTO findings (
+                insert_verb = "INSERT OR IGNORE" if insert_only else "INSERT OR REPLACE"
+                cursor.execute(f"""
+                    {insert_verb} INTO findings (
                         run_id, filepath, title, severity, description, line_numbers,
                         remediation, status, mantis_risk_score, impact_score, likelihood_score,
                         priority, signature, lineage_id, cwe, triage_reasoning, patch_diff, patch_status,
@@ -2033,6 +2205,11 @@ def write_findings(db_path: str, filepath: str, findings: list, run_id: str = ""
                     prose_signature or None,
                     qualified_symbol or None,
                 ))
+                if cursor.rowcount == 1 and cursor.lastrowid is not None:
+                    result_ids.append(int(cursor.lastrowid))
+                else:
+                    result_ids.append(None)
+    return result_ids
 
 def update_finding_calibration(
     db_path: str,
@@ -2101,7 +2278,9 @@ def _terminal_clause_for(status: str) -> str:
     return "AND LOWER(status) NOT IN ('duplicate_merged', 'false_positive', 'non_viable', 'sample_or_test', 'mitigated', 'accepted_risk')"
 
 
-def _campaign_scope_clause(norm_path: str) -> "tuple[str, List[str]]":
+def _campaign_scope_clause(
+    norm_path: str, *, has_code_paths: bool = True
+) -> "tuple[str, List[str]]":
     """SQL predicate matching findings in a campaign's scope.
 
     Scope is the exact path, its subtree, and findings whose code_paths cite
@@ -2115,6 +2294,12 @@ def _campaign_scope_clause(norm_path: str) -> "tuple[str, List[str]]":
     base = norm_path.rstrip("/") or norm_path
     # instr and substr compare bytes as written: LIKE ignores ASCII case, which
     # let a campaign on xt_DSCP.c read and stamp the findings of xt_dscp.c.
+    if not has_code_paths:
+        return "(filepath = ? OR substr(filepath, 1, ?) = ?)", [
+            base,
+            len(base) + 1,
+            base + "/",
+        ]
     clause = (
         "(filepath = ? OR substr(filepath, 1, ?) = ?"
         " OR instr(code_paths, ?) > 0"
@@ -2299,7 +2484,9 @@ def update_finding_status_by_id(
     campaign: Optional[str] = None,
     pass_index: Optional[int] = None,
     note: str = "",
-):
+    allowed_from_statuses: Optional[Sequence[str]] = None,
+    evidence_origin: str = "",
+) -> bool:
     """Update one finding's status by primary key, with the same monotonic
     guard as update_status.
 
@@ -2312,12 +2499,26 @@ def update_finding_status_by_id(
     try:
         fid = int(finding_id)
     except (TypeError, ValueError):
-        return
+        return False
+    allowed_sql = ""
+    allowed_params: List[str] = []
+    if allowed_from_statuses is not None:
+        raw_allowed = (
+            [allowed_from_statuses]
+            if isinstance(allowed_from_statuses, str)
+            else list(allowed_from_statuses)
+        )
+        allowed = [str(s).strip().lower() for s in raw_allowed if str(s or "").strip()]
+        if not allowed:
+            return False
+        allowed_sql = f" AND LOWER(COALESCE(status, '')) IN ({','.join('?' for _ in allowed)})"
+        allowed_params = allowed
     own_clause, own_params = _ownership_clause(scope_path, campaign)
     own_sql = f" AND {own_clause}" if own_clause else ""
     pass_sql = " AND COALESCE(pass_index, 1) = ?" if pass_index is not None else ""
     pass_params = [int(pass_index)] if pass_index is not None else []
     clean_note = str(note or "").strip()[:2000]
+    clean_origin = str(evidence_origin or "").strip()
     with _db(db_path) as conn:
         cursor = conn.cursor()
         terminal_clause = _terminal_clause_for(status)
@@ -2325,17 +2526,20 @@ def update_finding_status_by_id(
             cursor.execute(f"""
                 UPDATE findings
                 SET status = ?,
-                    triage_reasoning = TRIM(COALESCE(triage_reasoning, '') || CHAR(10) || ?)
-                WHERE id = ? AND run_id = ?{own_sql}{pass_sql}
+                    triage_reasoning = TRIM(COALESCE(triage_reasoning, '') || CHAR(10) || ?),
+                    evidence_origin = COALESCE(NULLIF(?, ''), COALESCE(evidence_origin, ''))
+                WHERE id = ? AND run_id = ?{own_sql}{pass_sql}{allowed_sql}
                   {terminal_clause}
-            """, (status, clean_note, fid, run_id, *own_params, *pass_params))
+            """, (status, clean_note, clean_origin, fid, run_id, *own_params, *pass_params, *allowed_params))
         else:
             cursor.execute(f"""
                 UPDATE findings
-                SET status = ?
-                WHERE id = ? AND run_id = ?{own_sql}{pass_sql}
+                SET status = ?,
+                    evidence_origin = COALESCE(NULLIF(?, ''), COALESCE(evidence_origin, ''))
+                WHERE id = ? AND run_id = ?{own_sql}{pass_sql}{allowed_sql}
                   {terminal_clause}
-            """, (status, fid, run_id, *own_params, *pass_params))
+            """, (status, clean_origin, fid, run_id, *own_params, *pass_params, *allowed_params))
+        return cursor.rowcount == 1
 
 
 def record_finding_patch(
@@ -2349,6 +2553,8 @@ def record_finding_patch(
     finding_evidence: Optional[Dict[str, dict]] = None,
     scope_path: Optional[str] = None,
     campaign: Optional[str] = None,
+    expected_status: Optional[str] = None,
+    evidence_origin: str = "",
 ) -> Optional[Dict[str, Any]]:
     """Persists a finding's patch diff and deterministically gates VERIFIED_SECURE / patch_verified.
 
@@ -2367,11 +2573,15 @@ def record_finding_patch(
     own_sql = f" AND {own_clause}" if own_clause else ""
     norm_reattack = str(reattack_status or "").strip().lower()
     clean_diff = str(patch_diff or "")
+    clean_origin = str(evidence_origin or "").strip()
+    norm_expected = str(expected_status).strip().lower() if expected_status else ""
+    expected_sql = " AND LOWER(status) = ?" if norm_expected else ""
+    expected_params = [norm_expected] if norm_expected else []
 
     with _db(db_path) as conn:
         cursor = conn.cursor()
         cursor.execute(
-            f"SELECT id, filepath, status, patch_status, patch_diff, remediation "
+            f"SELECT id, filepath, status, patch_status, patch_diff, remediation, evidence_origin "
             f"FROM findings WHERE id = ? AND run_id = ?{own_sql} LIMIT 1",
             (fid, run_id, *own_params),
         )
@@ -2383,6 +2593,7 @@ def record_finding_patch(
         prev_patch_status = str(row[3] or "")
         prev_patch_diff = str(row[4] or "")
         effective_remediation = str(remediation).strip() if str(remediation or "").strip() else row[5]
+        effective_origin = clean_origin or str(row[6] or "").strip()
 
         own_ev = (finding_evidence or {}).get(str(fid)) if isinstance(finding_evidence, dict) else None
         ev_verified = bool(
@@ -2420,11 +2631,14 @@ def record_finding_patch(
             UPDATE findings
             SET patch_diff = ?,
                 patch_status = ?,
-                remediation = ?
-            WHERE id = ? AND run_id = ?{own_sql}
+                remediation = ?,
+                evidence_origin = COALESCE(NULLIF(?, ''), COALESCE(evidence_origin, ''))
+            WHERE id = ? AND run_id = ?{own_sql}{expected_sql}
             """,
-            (clean_diff, computed_patch_status, effective_remediation, fid, run_id, *own_params),
+            (clean_diff, computed_patch_status, effective_remediation, clean_origin, fid, run_id, *own_params, *expected_params),
         )
+        if expected_sql and cursor.rowcount == 0:
+            return None
 
         if is_verified:
             terminal_clause = _terminal_clause_for("patch_verified")
@@ -2437,7 +2651,7 @@ def record_finding_patch(
                 """,
                 (fid, run_id, *own_params),
             )
-            if finding_fp and not os.path.isdir(finding_fp):
+            if finding_fp and not os.path.isdir(finding_fp) and effective_origin != "guest_authored_poc":
                 from datetime import datetime, timezone
 
                 now_iso = datetime.now(timezone.utc).isoformat()
@@ -2481,6 +2695,178 @@ def record_finding_patch(
         if rejected_unverified_diff:
             result_payload["rejected_unverified_diff"] = True
         return result_payload
+
+
+# --- Sandboxed harness attempt markers (crash-safe ledger acknowledgment) ----------
+
+
+def _ensure_harness_attempts_table(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS harness_attempts (
+            run_id TEXT NOT NULL,
+            attempt_id TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('pending', 'acknowledged', 'ledger_incomplete')),
+            reason TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (run_id, attempt_id)
+        )
+    """)
+
+
+def mark_harness_attempt_pending(db_path: str, run_id: str, attempt_id: str) -> None:
+    """Inserts (run_id, attempt_id, 'pending'). Raises on duplicate or DB error."""
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ValueError("run_id must be a non-empty string")
+    if not isinstance(attempt_id, str) or not attempt_id.strip():
+        raise ValueError("attempt_id must be a non-empty string")
+    from datetime import datetime, timezone
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _db(db_path) as conn:
+        _ensure_harness_attempts_table(conn)
+        conn.execute(
+            "INSERT INTO harness_attempts "
+            "(run_id, attempt_id, state, reason, created_at, updated_at) "
+            "VALUES (?, ?, 'pending', '', ?, ?)",
+            (run_id, attempt_id, now_iso, now_iso),
+        )
+
+
+def mark_harness_attempt_acknowledged(db_path: str, run_id: str, attempt_id: str) -> bool:
+    """Transitions 'pending' -> 'acknowledged' only (never clears 'ledger_incomplete').
+    Returns True iff rowcount == 1 (or already 'acknowledged'). Never raises."""
+    try:
+        if not str(run_id or "").strip() or not str(attempt_id or "").strip():
+            return False
+        resolved = resolve_db_path(db_path)
+        if not os.path.exists(resolved):
+            return False
+        from datetime import datetime, timezone
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        rid = str(run_id)
+        aid = str(attempt_id)
+        ok = False
+        with _db(resolved) as conn:
+            _ensure_harness_attempts_table(conn)
+            cur = conn.execute(
+                "UPDATE harness_attempts "
+                "SET state = 'acknowledged', updated_at = ? "
+                "WHERE run_id = ? AND attempt_id = ? AND state = 'pending'",
+                (now_iso, rid, aid),
+            )
+            if cur.rowcount == 1:
+                ok = True
+            else:
+                row = conn.execute(
+                    "SELECT state FROM harness_attempts WHERE run_id = ? AND attempt_id = ?",
+                    (rid, aid),
+                ).fetchone()
+                ok = bool(row is not None and row[0] == "acknowledged")
+        return ok
+    except Exception as exc:
+        logger.warning(
+            "Failed to acknowledge harness attempt (%r, %r): %s",
+            run_id,
+            attempt_id,
+            exc,
+        )
+        return False
+
+
+def mark_harness_attempt_incomplete(
+    db_path: str, run_id: str, attempt_id: str, reason: str = ""
+) -> bool:
+    """Upserts state='ledger_incomplete' with truncated reason (<= 500 chars).
+    Returns True on commit, False on error. Never raises."""
+    try:
+        if not str(run_id or "").strip() or not str(attempt_id or "").strip():
+            return False
+        from datetime import datetime, timezone
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        clean_reason = str(reason or "")[:500]
+        with _db(db_path) as conn:
+            _ensure_harness_attempts_table(conn)
+            conn.execute(
+                "INSERT INTO harness_attempts "
+                "(run_id, attempt_id, state, reason, created_at, updated_at) "
+                "VALUES (?, ?, 'ledger_incomplete', ?, ?, ?) "
+                "ON CONFLICT(run_id, attempt_id) DO UPDATE SET "
+                "state = 'ledger_incomplete', "
+                "reason = excluded.reason, "
+                "updated_at = excluded.updated_at",
+                (str(run_id), str(attempt_id), clean_reason, now_iso, now_iso),
+            )
+        return True
+    except Exception as exc:
+        logger.warning(
+            "Failed to mark harness attempt incomplete (%r, %r): %s",
+            run_id,
+            attempt_id,
+            exc,
+        )
+        return False
+
+
+def get_blocking_harness_attempts(db_path: str, run_id: str) -> list[dict[str, str]]:
+    """Returns rows (run_id, attempt_id, state, reason, created_at, updated_at) where
+    state IN ('pending', 'ledger_incomplete'). If db_path does not exist or table is
+    absent, returns [] without creating the file."""
+    resolved = resolve_db_path(db_path)
+    try:
+        os.lstat(resolved)
+    except FileNotFoundError:
+        return []
+    with _db(resolved, readonly=True) as conn:
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='harness_attempts'"
+        ).fetchone()
+        if has_table is None:
+            return []
+        rows = conn.execute(
+            "SELECT run_id, attempt_id, state, reason, created_at, updated_at "
+            "FROM harness_attempts "
+            "WHERE run_id = ? AND state IN ('pending', 'ledger_incomplete') "
+            "ORDER BY created_at ASC, attempt_id ASC",
+            (str(run_id),),
+        ).fetchall()
+        return [
+            {
+                "run_id": str(row["run_id"]),
+                "attempt_id": str(row["attempt_id"]),
+                "state": str(row["state"]),
+                "reason": str(row["reason"] or ""),
+                "created_at": str(row["created_at"]),
+                "updated_at": str(row["updated_at"]),
+            }
+            for row in rows
+        ]
+
+
+def has_harness_attempts(db_path: str, run_id: str) -> bool:
+    """Returns True if ``harness_attempts`` has any row for ``run_id`` in any state.
+
+    If ``db_path`` does not exist or the table is absent, returns False without
+    creating the file. Non-``FileNotFoundError`` ``OSError``s propagate.
+    """
+    resolved = resolve_db_path(db_path)
+    try:
+        os.lstat(resolved)
+    except FileNotFoundError:
+        return False
+    with _db(resolved, readonly=True) as conn:
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='harness_attempts'"
+        ).fetchone()
+        if has_table is None:
+            return False
+        row = conn.execute(
+            "SELECT 1 FROM harness_attempts WHERE run_id = ? LIMIT 1",
+            (str(run_id),),
+        ).fetchone()
+        return row is not None
 
 
 # --- Regression checks: what a later run decided about an earlier finding ---------
@@ -2547,7 +2933,7 @@ def read_regression_checks(db_path: str, run_id: Optional[str] = None,
     """The checks recorded, newest first; filtered by the checking run and/or
     the prior finding. [] when the table does not exist. Never raises."""
     try:
-        with _db(db_path) as conn:
+        with _db(db_path, readonly=True) as conn:
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'regression_checks'").fetchone():
                 return []
             q = "SELECT * FROM regression_checks WHERE 1=1"
@@ -2560,7 +2946,14 @@ def read_regression_checks(db_path: str, run_id: Optional[str] = None,
                 params.append(int(prior_finding_id))
             q += " ORDER BY id DESC"
             return [dict(r) for r in conn.execute(q, params).fetchall()]
-    except (sqlite3.Error, OSError, TypeError, ValueError):
+    except (sqlite3.Error, OSError, TypeError, ValueError) as exc:
+        if isinstance(exc, (sqlite3.Error, OSError)) and db_path != ":memory:":
+            try:
+                exists = os.path.lexists(resolve_db_path(db_path))
+            except (OSError, ValueError):
+                exists = True
+            if exists:
+                logger.warning("Failed to read regression checks from %s: %s", db_path, exc)
         return []
 
 
@@ -2967,7 +3360,7 @@ def unsettled_prior_findings_summary(
     if not db_path or not id_list or not os.path.exists(db_path):
         return empty
     try:
-        with _db(db_path) as conn:
+        with _db(db_path, readonly=True) as conn:
             placeholders = ",".join("?" for _ in id_list)
             rows = [
                 dict(r)
@@ -3579,8 +3972,13 @@ def read_findings(
     (the campaign's target) adds the findings that campaign reported,
     wherever they sit: ownership OR location (see _ownership_clause).
     """
-    with _db(db_path) as conn:
+    with _db(db_path, readonly=True) as conn:
         cursor = conn.cursor()
+        existing_cols: set[str] = set()
+        if scope_path or campaign or pass_index is not None:
+            existing_cols = {
+                col[1] for col in cursor.execute("PRAGMA table_info(findings)").fetchall()
+            }
         query = "SELECT * FROM findings WHERE 1=1"
         params = []
         if filepath and not os.path.isdir(filepath):
@@ -3593,7 +3991,12 @@ def read_findings(
             # the shared clause keeps those visible here and promotable
             # by update_status. The campaign's own reports are visible
             # wherever they sit.
-            clause, own_params = _ownership_clause(scope_path, campaign)
+            clause, own_params = _ownership_clause(
+                scope_path,
+                campaign,
+                has_code_paths="code_paths" in existing_cols,
+                has_campaign="campaign" in existing_cols,
+            )
             if clause:
                 query += " AND " + clause
                 params.extend(own_params)
@@ -3604,13 +4007,25 @@ def read_findings(
             query += " AND status = ?"
             params.append(status)
         if pass_index is not None:
-            query += " AND COALESCE(pass_index, 1) = ?"
-            params.append(int(pass_index))
+            want_pass = int(pass_index)
+            if "pass_index" in existing_cols:
+                query += " AND COALESCE(pass_index, 1) = ?"
+                params.append(want_pass)
+            elif want_pass != 1:
+                query += " AND 1=0"
         query += " ORDER BY id ASC"
         cursor.execute(query, params)
+        returned_cols = {d[0] for d in (cursor.description or ())}
+        missing_defaults = [
+            (name, default)
+            for name, _, default in _FINDINGS_ADDITIVE_COLUMNS
+            if name not in returned_cols
+        ]
         rows = []
         for r in cursor.fetchall():
             row_dict = dict(r)
+            for name, default in missing_defaults:
+                row_dict.setdefault(name, default)
             if row_dict.get("line_numbers"):
                 try:
                     parsed = json.loads(row_dict["line_numbers"])
@@ -3657,7 +4072,7 @@ def record_calibration(db_path: str, filepath: str, score: float, reasoning: str
 
 def read_risk_scores(db_path: str, filepath: Optional[str] = None, run_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Read risk scores from the database, optionally filtered by filepath and run_id."""
-    with _db(db_path) as conn:
+    with _db(db_path, readonly=True) as conn:
         cursor = conn.cursor()
         query = "SELECT * FROM risk_scores WHERE 1=1"
         params = []
@@ -3857,7 +4272,7 @@ def read_okf_concepts(
     include_repo_wide: bool = False,
 ) -> List[Dict[str, Any]]:
     """Queries OKF concepts from the database by resource, type, tag, trust_tier, or run_id."""
-    with _db(db_path) as conn:
+    with _db(db_path, readonly=True) as conn:
         cursor = conn.cursor()
         query = "SELECT * FROM okf_concepts WHERE 1=1"
         params = []
@@ -4274,7 +4689,7 @@ def read_artifacts_like(db_path: str, run_id: str, pattern: str, artifact_type: 
     `pattern` (backslash escapes), newest row per filepath, as
     `{filepath, content, metadata_json}` sorted by filepath. For gathering
     a family of files (a PoC and its companions) rather than one."""
-    with _db(db_path) as conn:
+    with _db(db_path, readonly=True) as conn:
         cursor = conn.cursor()
         query = ("SELECT id, filepath, content, metadata_json FROM campaign_artifacts "
                  "WHERE run_id = ? AND filepath LIKE ? ESCAPE '\\'")
@@ -4304,7 +4719,7 @@ def read_artifact_record(db_path: str, filepath: str = "", artifact_type: str = 
     planner wrote last, and read_file("workspace/notes.md") returned a
     sibling campaign's agent-written text. None keeps the old behaviour for
     callers outside a campaign (imports, cross-run reads)."""
-    with _db(db_path) as conn:
+    with _db(db_path, readonly=True) as conn:
         cursor = conn.cursor()
         query = "SELECT content, metadata_json FROM campaign_artifacts WHERE 1=1"
         params = []
@@ -4427,7 +4842,7 @@ def run_models(db_path: str) -> Dict[str, str]:
     if not db_path or not os.path.exists(db_path):
         return {}
     try:
-        with _db(db_path) as conn:
+        with _db(db_path, readonly=True) as conn:
             rows = conn.execute("SELECT run_id, model FROM runs").fetchall()
         return {str(r[0]): str(r[1] or "") for r in rows if r[0]}
     except (sqlite3.Error, OSError):
@@ -4459,7 +4874,7 @@ def record_learning(db_path: str, run_id: str, category: str, learning: str, tag
 
 def read_learnings(db_path: str, run_id: Optional[str] = None, category: Optional[str] = None) -> List[Dict[str, Any]]:
     """Retrieve recorded learnings from the database."""
-    with _db(db_path) as conn:
+    with _db(db_path, readonly=True) as conn:
         cursor = conn.cursor()
         query = "SELECT * FROM learnings WHERE 1=1"
         params = []
@@ -4738,7 +5153,7 @@ def query_historical_lineage(
     """Retrieves all historical occurrences and lifecycle states of a finding lineage across runs."""
     eff_root = active_target_root(filepath) if target_root is None else target_root
     roots_map = run_target_roots(db_path) if eff_root else {}
-    with _db(db_path) as conn:
+    with _db(db_path, readonly=True) as conn:
         cursor = conn.cursor()
         query = "SELECT * FROM findings WHERE 1=1"
         params = []
@@ -4898,7 +5313,7 @@ def query_security_guidance(
             db_path, row_run_id, active_root=eff_root, roots_map=roots_map
         )
 
-    with _db(db_path) as conn:
+    with _db(db_path, readonly=True) as conn:
         cursor = conn.cursor()
         norm_fp = _canonical_query_filepath(filepath, eff_root, roots_map)
 
@@ -5179,11 +5594,20 @@ def query_security_guidance(
                     guidance_lines.append(f"  - **Patch Status**: `{safe_markdown_span(c.get('patch_status'))}`")
                 if c.get("patch_diff"):
                     diff_content = c.get("patch_diff", "").strip()
-                    patch_label = (
-                        "Verified Patch Diff (Few-Shot Pattern)"
-                        if str(c.get("patch_status") or "").strip().upper() == "VERIFIED_SECURE"
-                        else "Candidate Patch Diff (Unverified)"
-                    )
+                    is_verified_patch = str(c.get("patch_status") or "").strip().upper() == "VERIFIED_SECURE"
+                    is_guest_poc = str(c.get("evidence_origin") or "").strip() == "guest_authored_poc"
+                    if is_verified_patch:
+                        patch_label = (
+                            "Verified Patch Diff (Few-Shot Pattern; evidence_origin=guest_authored_poc)"
+                            if is_guest_poc
+                            else "Verified Patch Diff (Few-Shot Pattern)"
+                        )
+                    else:
+                        patch_label = (
+                            "Candidate Patch Diff (Unverified; evidence_origin=guest_authored_poc)"
+                            if is_guest_poc
+                            else "Candidate Patch Diff (Unverified)"
+                        )
                     if not full and diff_content.count("\n") > 12:
                         diff_lines = diff_content.splitlines()[:12]
                         diff_truncated = "\n".join(diff_lines) + "\n... (truncated; use --full to view entire patch diff)"
@@ -5285,7 +5709,7 @@ def read_finding_resolutions(
         return {}
     root_norm = os.path.realpath(str(target_root)).rstrip("/") if target_root else ""
     try:
-        with _db(db_path) as conn:
+        with _db(db_path, readonly=True) as conn:
             cur = conn.cursor()
             cur.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='finding_resolutions'"
