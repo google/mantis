@@ -49,6 +49,8 @@ from google.genai import types as genai_types  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 from core import antigravity_backend as agy_be  # noqa: E402
+from core.antigravity_backend import budget as agy_budget  # noqa: E402
+from core.antigravity_backend import storage as agy_storage  # noqa: E402
 from core import graph_loader as gl  # noqa: E402
 from core.budget import (  # noqa: E402
     BudgetConfig,
@@ -165,11 +167,13 @@ class LazyImportAndAvailabilityTest(unittest.TestCase):
             self.assertIn(agy_be.ANTIGRAVITY_INSTALL_CMD, str(cm.exception))
 
     def test_backend_source_never_calls_eval_preset(self):
-        src = (_REF_ROOT / "core" / "antigravity_backend.py").read_text(encoding="utf-8")
-        tree = ast.parse(src)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                self.assertNotEqual(node.func.attr, "eval")
+        sources = sorted((_REF_ROOT / "core" / "antigravity_backend").rglob("*.py"))
+        self.assertTrue(sources)
+        for path in sources:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    self.assertNotEqual(node.func.attr, "eval", path.name)
 
 
 class ModelRoutingTest(unittest.TestCase):
@@ -343,18 +347,18 @@ class CompactionAndBudgetHelpersTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 agy_be.resolve_antigravity_compaction_threshold("vertex_ai/gemini-4-hydrogen", bad)
 
-        with mock.patch.object(agy_be, "_effective_context_window", return_value=1_000_000):
+        with mock.patch.object(agy_budget, "_effective_context_window", return_value=1_000_000):
             self.assertEqual(
                 agy_be.resolve_antigravity_compaction_threshold("vertex_ai/gemini-4-hydrogen"),
                 800_000,
             )
-        with mock.patch.object(agy_be, "_effective_context_window", return_value=1):
+        with mock.patch.object(agy_budget, "_effective_context_window", return_value=1):
             self.assertEqual(
                 agy_be.resolve_antigravity_compaction_threshold("vertex_ai/gemini-4-hydrogen"),
                 1,
             )
-        with mock.patch.object(agy_be, "_effective_context_window", return_value=None), \
-             mock.patch.object(agy_be, "resolve_input_token_cap", return_value=None):
+        with mock.patch.object(agy_budget, "_effective_context_window", return_value=None), \
+             mock.patch.object(agy_budget, "resolve_input_token_cap", return_value=None):
             self.assertEqual(
                 agy_be.resolve_antigravity_compaction_threshold("openai/unknown"),
                 200_000,
@@ -652,7 +656,7 @@ class IsolatedTurnDirsTest(unittest.TestCase):
                 run_id="r1",
             )
             with mock.patch("tempfile.gettempdir", return_value=str(jail)), \
-                 mock.patch.object(agy_be, "workspace_dir", return_value=jail):
+                 mock.patch.object(agy_storage, "workspace_dir", return_value=jail):
                 with self.assertRaises(PermissionError):
                     with agy_be.isolated_turn_dirs(rc, "researcher"):
                         pass
