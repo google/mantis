@@ -57,7 +57,24 @@ from core.budget import (
 )
 from core.database import init_db, read_findings, read_risk_scores, update_status
 from core.sandbox import build_sandbox
-from core.graph_loader import load_workflow_from_json, DEFAULT_SEED_PROMPT, prefix_reuse_applies
+from core.graph_loader import (
+    DEFAULT_SEED_PROMPT,
+    is_sandboxed_config,
+    load_workflow_from_json,
+    prefix_reuse_applies,
+)
+from core.harness_cli import (
+    check_resume_harness_state,
+    finalize_pending_attempt_entry,
+    register_pending_attempt_entry,
+    resolve_early_pipeline_harness_mode,
+    run_sandboxed_pipeline_preflight,
+    validate_normalized_sandboxed_scan_mode,
+    validate_resume_harness_mode,  # noqa: F401
+    validate_sandboxed_pipeline_budget,
+    validate_sandboxed_pipeline_config,
+    validate_sandboxed_resolved_plan,
+)
 from core.context import RunContext, current_run_context
 from core.transcript import TranscriptWriter, event_transcript_rows
 from core.paths import resolve_db_path
@@ -1903,8 +1920,9 @@ def _note_campaign_spend(scan_item: str, files: list, scope: Optional[BudgetCont
     except Exception as exc:
         print(f"[SPEND REPORT WARNING] campaign {scan_item}: {exc}", file=sys.stderr)
         return
-    if _SPEND_REPORT.get("path"):
-        write_spend_report(str(_SPEND_REPORT["path"]), None)
+    sr_path = str(_SPEND_REPORT.get("path") or "").strip()
+    if sr_path:
+        write_spend_report(sr_path, None)
 
 
 def write_spend_report(path: str, exit_code: Optional[int]) -> bool:
@@ -1915,6 +1933,7 @@ def write_spend_report(path: str, exit_code: Optional[int]) -> bool:
     nothing was spent, and the absence of a file should mean only "killed
     before it could say", not "nothing to say".
     """
+    path = str(path or "").strip()
     if not path:
         return False
     ctrl = _SPEND_REPORT.get("controller")
@@ -1931,6 +1950,10 @@ def write_spend_report(path: str, exit_code: Optional[int]) -> bool:
     report["exit_code"] = exit_code
     report["nodes"] = list(_SPEND_REPORT.get("nodes") or [])
     report["campaigns"] = list((_SPEND_REPORT.get("campaigns") or {}).values())
+    if _SPEND_REPORT.get("tool_calls") is not None:
+        report["tool_calls"] = int(_SPEND_REPORT["tool_calls"])
+    if _SPEND_REPORT.get("harness_dir"):
+        report["harness_dir"] = str(_SPEND_REPORT["harness_dir"])
     # The session store's size on disk, for the operator's pruning decision;
     # measured at exit so a paused run reports it too.
     try:
@@ -1943,11 +1966,55 @@ def write_spend_report(path: str, exit_code: Optional[int]) -> bool:
         tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(report, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
         return True
     except Exception as exc:
         print(f"[SPEND REPORT WARNING] could not write {path}: {exc}", file=sys.stderr)
         return False
+
+
+def validate_sandboxed_scan_mode(raw_mode: Any) -> Optional[str]:
+    """Returns an error if an explicit scan mode is disallowed in sandboxed v1.
+
+    Leaves ``auto`` (and empty/unset) to dynamic resolution at execution time.
+    """
+    return validate_normalized_sandboxed_scan_mode(
+        normalize_scan_mode(raw_mode or SCAN_MODE_AUTO)
+    )
+
+
+def check_sandboxed_llm_preflight(config: dict[str, Any]) -> tuple[bool, list[str]]:
+    """Validates sandboxed guest routes and actual host tail stages offline.
+
+    Never sends a live LLM probe; rejects ``MANTIS_PROBE_LLM`` up front.
+    """
+    from core.harness_runner import check_sandboxed_llm_preflight as _check_impl
+
+    return _check_impl(config)
+
+
+def register_pending_attempt_clear(
+    db_path: str, run_id: str, attempt_id: str, pending_path: str
+) -> None:
+    """Stores _SPEND_REPORT['pending_clear'] after clean ledger import AND record_spend() == True."""
+    register_pending_attempt_entry(
+        _SPEND_REPORT, db_path, run_id, attempt_id, pending_path
+    )
+
+
+def finalize_pending_attempt(*, spend_report_path: str, spend_written: bool) -> bool:
+    """Pops _SPEND_REPORT['pending_clear']. Returns True if nothing is registered.
+    If spend_report_path is non-empty and not spend_written: keeps both markers, returns False.
+    Otherwise calls mark_harness_attempt_acknowledged(db_path, run_id, attempt_id) FIRST;
+    if False, keeps pending file and returns False; then unlinks pending_path (ignoring
+    FileNotFoundError; returns False on other OSError) and returns True. Never raises."""
+    return finalize_pending_attempt_entry(
+        _SPEND_REPORT,
+        spend_report_path=spend_report_path,
+        spend_written=spend_written,
+    )
 
 
 def _count_unique_active_findings(active_findings: list[dict]) -> int:
@@ -4383,8 +4450,13 @@ async def pipeline(
     enable_fork: Optional[bool] = None,
     sdk_override: Optional[str] = None,
     stage_sdk_overrides: Optional[dict[str, str]] = None,
+    harness_override: Optional[dict[str, Any]] = None,
+    expected_harness_mode: Optional[str] = None,
 ):
     """Main pipeline loop compiled declaratively from JSON specification."""
+    _SPEND_REPORT.pop("tool_calls", None)
+    _SPEND_REPORT.pop("harness_dir", None)
+    _SPEND_REPORT.pop("pending_clear", None)
     if max_input_tokens is not None and max_input_tokens > 0:
         os.environ["MANTIS_MAX_INPUT_TOKENS"] = str(int(max_input_tokens))
     # SQLite serializes writers, and every parallel campaign writes findings
@@ -4426,6 +4498,13 @@ async def pipeline(
             f"{node_id}={stage_sdk}"
             for node_id, stage_sdk in sorted(stage_sdk_overrides.items())
         ]
+    if harness_override:
+        if harness_override.get("mode") is not None:
+            banner_resume_flags["--harness-mode"] = str(harness_override["mode"])
+        if harness_override.get("image") is not None:
+            banner_resume_flags["--harness-image"] = str(harness_override["image"])
+        if harness_override.get("verify") is not None:
+            banner_resume_flags["--harness-verify"] = str(harness_override["verify"])
     if api_base_override:
         banner_resume_flags["--api-base"] = api_base_override
     if sandbox_override and isinstance(sandbox_override, str):
@@ -4500,9 +4579,22 @@ async def pipeline(
     if changed_files_override:
         banner_resume_flags["--changed-files"] = list(changed_files_override)
 
+    is_recipe_wf, early_is_sandboxed, _early_harness_rc = (
+        resolve_early_pipeline_harness_mode(
+            workflow_path,
+            harness_override=harness_override,
+            load_local=load_local,
+            expected_harness_mode=expected_harness_mode,
+            objective=objective,
+        )
+    )
+    if _early_harness_rc is not None:
+        return _early_harness_rc
+
     effective_sandbox_override = sandbox_override
-    # Auto-resolve unconfigured placeholders if enabled
-    if auto_configure:
+    # Auto-resolve unconfigured placeholders if enabled (skipped for sandboxed
+    # runs so generic LLM auto-configuration and live probes never run).
+    if auto_configure and not early_is_sandboxed:
         try:
             from scripts.configure import ensure_configured_async
             overrides = {}
@@ -4535,7 +4627,7 @@ async def pipeline(
             print(f"[CONFIG WARNING] Auto-configuration check: {ce}", file=sys.stderr)
 
     try:
-        effective_load_local = False if (objective or "workflows/recipes" in str(workflow_path)) else load_local
+        effective_load_local = False if (objective or is_recipe_wf) else load_local
         workflow, config = load_workflow_from_json(
             workflow_path,
             model_override=model_override,
@@ -4550,6 +4642,7 @@ async def pipeline(
             enable_fork=enable_fork,
             sdk_override=sdk_override,
             stage_sdk_overrides=stage_sdk_overrides,
+            harness_override=harness_override,
         )
     except ConfigValidationError as e:
         print(f"Configuration Error: {e}", file=sys.stderr)
@@ -4558,14 +4651,40 @@ async def pipeline(
         print(f"Workflow Specification Error: {e}", file=sys.stderr)
         return 1
 
-    try:
-        from scripts.configure import run_preflight_checks_async
-        ok, msgs = await run_preflight_checks_async(config)
-        if not ok:
-            for m in msgs:
-                print(f"[PREFLIGHT WARNING] {m}", file=sys.stderr)
-    except Exception:
-        pass
+    is_sandboxed = is_sandboxed_config(config)
+    _sb_cfg_rc = validate_sandboxed_pipeline_config(
+        workflow_path=workflow_path,
+        config=config,
+        is_sandboxed=is_sandboxed,
+        expected_harness_mode=expected_harness_mode,
+        objective=objective,
+        no_budget=no_budget,
+        parallel=parallel,
+        total_passes=total_passes,
+    )
+    if _sb_cfg_rc is not None:
+        return _sb_cfg_rc
+    sandboxed_verify = (
+        str((config.get("harness") or {}).get("verify") or "replay+judge")
+        if is_sandboxed
+        else ""
+    )
+
+    if is_sandboxed:
+        _sb_pf_rc = await run_sandboxed_pipeline_preflight(
+            config, check_llm_preflight=check_sandboxed_llm_preflight
+        )
+        if _sb_pf_rc is not None:
+            return _sb_pf_rc
+    else:
+        try:
+            from scripts.configure import run_preflight_checks_async
+            ok, msgs = await run_preflight_checks_async(config)
+            if not ok:
+                for m in msgs:
+                    print(f"[PREFLIGHT WARNING] {m}", file=sys.stderr)
+        except Exception:
+            pass
 
     # SECURITY (INV-4): component-wise symlink validation (see core/paths.py).
     from core.paths import validate_scan_target
@@ -4663,6 +4782,15 @@ async def pipeline(
                 file=sys.stderr,
             )
             return EXIT_USAGE
+        _resume_harness_rc = check_resume_harness_state(
+            db_path=db_path,
+            resume_run_id=resume_run_id,
+            is_sandboxed=is_sandboxed,
+            budget_config=budget_config,
+            spend_report=_SPEND_REPORT,
+        )
+        if _resume_harness_rc is not None:
+            return _resume_harness_rc
     if resume_run_id and scan_mode_override:
         mode_err = validate_resume_scan_mode(
             db_path, str(target_path), resume_run_id, scan_mode_override
@@ -4690,6 +4818,7 @@ async def pipeline(
                 "target_root": _run_target_anchor,
                 "target": _run_exact_target,
                 "finalized": False,
+                "harness_mode": "sandboxed" if is_sandboxed else "pipeline",
             },
         )
     except Exception as exc:
@@ -4757,6 +4886,15 @@ async def pipeline(
             _SPEND_REPORT["prior_llm_calls"] = 0
     else:
         _SPEND_REPORT["prior_llm_calls"] = 0
+    if is_sandboxed:
+        _sb_budget_rc = validate_sandboxed_pipeline_budget(
+            resolved_budget=resolved_budget,
+            accumulated_tokens=budget_ctrl.accumulated_tokens,
+            verify=sandboxed_verify,
+            config=config,
+        )
+        if _sb_budget_rc is not None:
+            return _sb_budget_rc
 
     # Target isolation: host target is treated as strictly read-only.
     # Mutations occur only in isolated guest sandboxes or under workspace/.
@@ -4805,6 +4943,13 @@ async def pipeline(
             config = {**config, "scan_mode": normalize_scan_mode(scan_mode_override)}
     elif scan_mode_override:
         config = {**config, "scan_mode": normalize_scan_mode(scan_mode_override)}
+    if is_sandboxed:
+        _scan_mode_err = validate_sandboxed_scan_mode(
+            config.get("scan_mode", SCAN_MODE_AUTO)
+        )
+        if _scan_mode_err:
+            print(f"Configuration Error: {_scan_mode_err}", file=sys.stderr)
+            return EXIT_USAGE
     # --changed-files: the caller says which files changed instead of the
     # ledger. Only a `changed` run over a directory has campaigns scoped to
     # files; anywhere else the list would be silently ignored, so it is an
@@ -4870,6 +5015,7 @@ async def pipeline(
                         enable_fork=enable_fork,
                         sdk_override=sdk_override,
                         stage_sdk_overrides=stage_sdk_overrides,
+                        harness_override=harness_override,
                     )
                     reloaded_cfg["db_path"] = db_path
                     reloaded_cfg["rescan_changed_harness"] = bool(rescan_changed_harness)
@@ -4910,7 +5056,7 @@ async def pipeline(
         total_passes = max(1, int(saved_plan["passes"]))
         if total_passes > 1 or saved_plan.get("passes_explicit"):
             banner_resume_flags["--passes"] = total_passes
-    elif not passes_explicit and int(passes or 1) <= 1:
+    elif not passes_explicit and int(passes or 1) <= 1 and not is_sandboxed:
         depth_passes = (
             depth_profile.small_target_passes
             if scan_mode == SCAN_MODE_WHOLE and len(discovered_files) <= 15
@@ -4919,6 +5065,15 @@ async def pipeline(
         if depth_passes > total_passes:
             total_passes = depth_passes
             banner_resume_flags["--passes"] = total_passes
+    if is_sandboxed:
+        _sb_plan_rc = validate_sandboxed_resolved_plan(
+            total_passes=total_passes,
+            scan_mode=scan_mode,
+            target_is_file=target_path.is_file(),
+            target_count=len(targets_to_scan),
+        )
+        if _sb_plan_rc is not None:
+            return _sb_plan_rc
     # `changed` / `uncovered` with nothing left is a complete answer, not an
     # empty plan: the resolver printed it, and a run that scans nothing must
     # not confirm a work plan, open campaigns, or write an empty report.
@@ -5227,7 +5382,7 @@ async def pipeline(
             pass
 
     completed_pass_pairs: set[tuple[str, int]] = set()
-    if resume_run_id:
+    if resume_run_id and not is_sandboxed:
         from core.cost import coverage_verdict, run_ledger, run_pass_ledger
 
         ledger = run_ledger(db_path, run_id)
@@ -5752,17 +5907,19 @@ async def pipeline(
 
     print(f"Compiling Graph Pipeline. Target: {target_path} ({len(discovered_files)} source file(s) indexed)")
 
-    try:
-        test_sandbox = build_sandbox(config.get("sandbox", {}), targets_to_scan[0])
-        await test_sandbox.preflight()
-        await test_sandbox.aclose()
-    except (ValueError, TypeError, RuntimeError) as e:
-        print(f"Sandbox Configuration Error: {e}", file=sys.stderr)
-        return 1
+    if not is_sandboxed:
+        try:
+            test_sandbox = build_sandbox(config.get("sandbox", {}), targets_to_scan[0])
+            await test_sandbox.preflight()
+            await test_sandbox.aclose()
+        except (ValueError, TypeError, RuntimeError) as e:
+            print(f"Sandbox Configuration Error: {e}", file=sys.stderr)
+            return 1
 
+    need_adk_runner = not (is_sandboxed and sandboxed_verify == "replay")
     compaction_config = None
     use_compaction = config.get("enable_compaction", False) if enable_compaction is None else enable_compaction
-    if use_compaction:
+    if need_adk_runner and use_compaction:
         comp_model_id = config.get("compaction_model") or config.get("default_model") or "vertex_ai/gemini-3.5-flash-lite"
         try:
             _, comp_kwargs = get_run_llm_kwargs(comp_model_id, config=config)
@@ -5777,7 +5934,7 @@ async def pipeline(
 
     context_cache_config = None
     use_context_cache = config.get("enable_context_cache", True) if enable_context_cache is None else enable_context_cache
-    if use_context_cache:
+    if need_adk_runner and use_context_cache:
         context_cache_config = ContextCacheConfig()
     # Streamed turns (the default): the request timeout then applies
     # between chunks, so a long thinking turn that keeps producing is never
@@ -5786,33 +5943,36 @@ async def pipeline(
     # requests.
     configure_llm_streaming(config.get("llm_streaming"))
 
-    run_app = App(
-        name=APP_NAME,
-        root_agent=workflow,
-        events_compaction_config=compaction_config,
-        context_cache_config=context_cache_config,
-        resumability_config=ResumabilityConfig(is_resumable=True),
-    )
+    session_service: Optional[BaseSessionService] = None
+    runner: Optional[Runner] = None
+    if need_adk_runner:
+        run_app = App(
+            name=APP_NAME,
+            root_agent=workflow,
+            events_compaction_config=compaction_config,
+            context_cache_config=context_cache_config,
+            resumability_config=ResumabilityConfig(is_resumable=True),
+        )
 
-    # SECURITY (INV-4): a relative session-db name is resolved by sqlite against $CWD,
-    # which during a campaign is the untrusted checkout. Anchor and symlink-check it.
-    # Unconfigured, the store sits beside the knowledge database (core.paths).
-    from core.paths import resolve_sessions_db_path
-    sessions_db_path = resolve_sessions_db_path(
-        config.get("sessions_db_path") or os.environ.get("MANTIS_SESSIONS_DB") or "",
-        db_path, resuming=bool(resume_run_id),
-    )
-    _SPEND_REPORT["sessions_db_path"] = sessions_db_path
-    session_service = _PatientSqliteSessionService(db_path=sessions_db_path)
-    runner = Runner(
-        app=run_app,
-        session_service=session_service
-    )
+        # SECURITY (INV-4): a relative session-db name is resolved by sqlite against $CWD,
+        # which during a campaign is the untrusted checkout. Anchor and symlink-check it.
+        # Unconfigured, the store sits beside the knowledge database (core.paths).
+        from core.paths import resolve_sessions_db_path
+        sessions_db_path = resolve_sessions_db_path(
+            config.get("sessions_db_path") or os.environ.get("MANTIS_SESSIONS_DB") or "",
+            db_path, resuming=bool(resume_run_id),
+        )
+        _SPEND_REPORT["sessions_db_path"] = sessions_db_path
+        session_service = _PatientSqliteSessionService(db_path=sessions_db_path)
+        runner = Runner(
+            app=run_app,
+            session_service=session_service
+        )
 
     worker_count = _resolve_effective_parallel(
         parallel, (config.get("sandbox") or {}).get("type", "")
     )
-    multi_campaign_run = len(campaign_groups) > 1
+    multi_campaign_run = (not is_sandboxed) and len(campaign_groups) > 1
     op_focus_block, seed_report_block = _build_operator_steering_blocks(focus, seed_report)
     base_ctx = RunContext(
         jail_dir=jail_dir,
@@ -6614,7 +6774,7 @@ async def pipeline(
     # post-loop reporting.
     ramp = max(0.0, float(parallel_ramp_seconds or 0.0))
     extra_runners: list[Runner] = []
-    if worker_count > 1:
+    if worker_count > 1 and not is_sandboxed:
         print(f"⚡ Parallel campaigns: up to {worker_count} in flight."
               + (f" Workers start {ramp:g}s apart." if ramp else ""))
         for _ in range(1, worker_count):
@@ -6632,6 +6792,7 @@ async def pipeline(
                 enable_fork=enable_fork,
                 sdk_override=sdk_override,
                 stage_sdk_overrides=stage_sdk_overrides,
+                harness_override=harness_override,
             )
             worker_app = App(
                 name=APP_NAME,
@@ -6641,7 +6802,7 @@ async def pipeline(
                 resumability_config=ResumabilityConfig(is_resumable=True),
             )
             extra_runners.append(Runner(app=worker_app, session_service=session_service))
-    worker_runners: list[Runner] = [runner] + extra_runners
+    worker_runners: list[Runner] = ([runner] if runner is not None else []) + extra_runners
 
     async def _staggered_worker(index: int):
         # The herd: N workers starting at once means N guests booting, N
@@ -6653,12 +6814,62 @@ async def pipeline(
             await asyncio.sleep(index * ramp)
         return await _campaign_worker(worker_runners[index])
 
+    sandboxed_exit_code: Optional[int] = None
+    worker_results: list[Any] = []
     try:
-        worker_results = await asyncio.gather(
-            *[_staggered_worker(i) for i in range(worker_count)]
-        )
+        if is_sandboxed:
+            from core.harness_runner import run_sandboxed_harness
+            from core.harness_runner.pipeline import (
+                SandboxedTailDeps,
+                execute_sandboxed_pipeline,
+            )
+
+            _sb_outcome = await execute_sandboxed_pipeline(
+                run_harness_fn=run_sandboxed_harness,
+                target_path=target_path,
+                scan_target=scan_target,
+                workflow_path=workflow_path,
+                db_path=db_path,
+                run_id=run_id,
+                scan_mode=scan_mode,
+                config=config,
+                sandboxed_verify=sandboxed_verify,
+                budget_ctrl=budget_ctrl,
+                spend_report=_SPEND_REPORT,
+                is_resume=bool(resume_run_id),
+                exclude=exclude,
+                harness_fingerprint=harness_fingerprint,
+                banner_resume_flags=banner_resume_flags,
+                tail_deps=SandboxedTailDeps(
+                    runner=runner,
+                    session_service=session_service,
+                    base_ctx=base_ctx,
+                    resolved_depth=resolved_depth,
+                    transcript_writer=_transcript_writer,
+                    default_seed_prompt=DEFAULT_SEED_PROMPT,
+                    build_sandbox_fn=build_sandbox,
+                    read_findings_fn=read_findings,
+                    execute_sub_task_fn=execute_sub_task,
+                    evaluate_reviewer_fallback=_evaluate_reviewer_fallback_outcome,
+                    max_reviewer_fallback_attempts=_max_reviewer_fallback_attempts,
+                ),
+                register_pending_fn=register_pending_attempt_clear,
+                finalize_pending_fn=finalize_pending_attempt,
+            )
+            review_incomplete_campaigns += _sb_outcome.review_incomplete_delta
+            harness_fingerprint = _sb_outcome.harness_fingerprint
+            sandboxed_exit_code = _sb_outcome.exit_code
+            if _sb_outcome.paused:
+                paused = True
+            if _sb_outcome.failures:
+                failures = _sb_outcome.failures
+        else:
+            worker_results = await asyncio.gather(
+                *[_staggered_worker(i) for i in range(worker_count)]
+            )
     finally:
-        await runner.close()
+        if runner is not None:
+            await runner.close()
         for r in extra_runners:
             await r.close()
         if _transcript_writer is not None:
@@ -6671,6 +6882,8 @@ async def pipeline(
     stopped = [res for res in worker_results if res not in (None, 0)]
     if stopped:
         return int(stopped[0])
+    if sandboxed_exit_code is not None and sandboxed_exit_code not in (0, 2):
+        return sandboxed_exit_code
 
     # File what this run actually examined, so the next one can tell "audited and clean"
     # apart from "never opened". Written after the loop rather than per-campaign: one
@@ -6784,6 +6997,8 @@ async def pipeline(
         int(review_incomplete_campaigns),
         int(fallback_summary.get("terminal_campaigns", 0) or 0),
     )
+    if is_sandboxed and sandboxed_verify == "replay":
+        total_review_incomplete = 0
     fallback_reported_ids: set[int] = set()
     for fb_target, fb_pass in fallback_summary.get("active_targets") or []:
         try:
@@ -6943,6 +7158,8 @@ async def pipeline(
             "review_incomplete_campaigns": total_review_incomplete,
             "unreviewed_reviewer_fallback_findings": len(fallback_reported_ids),
         }
+        if is_sandboxed:
+            sarif_run_props["mantis/evidence_origin"] = "guest_authored_poc"
         count, skipped = write_sarif(
             str(resolved_sarif),
             active_findings,
@@ -6968,6 +7185,8 @@ async def pipeline(
             score_val = float(s.get('score', 0))
             cprint(f"  - {s.get('filepath')}: {score_val:.1f}/10.0 - {s.get('reasoning')}")
 
+    if sandboxed_exit_code is not None and sandboxed_exit_code != 0:
+        return sandboxed_exit_code
     if paused:
         return 2
     if failures > 0 or total_review_incomplete > 0:

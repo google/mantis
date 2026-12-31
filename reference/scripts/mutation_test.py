@@ -1946,6 +1946,208 @@ MUTANTS = {
          "        except TimeoutError as exc:\n"
          "            if s1_timeout_cm.expired():"),
     ],
+    # ---- Whole-harness PR 4 ----
+    "wh_pr4_runner_rejects_sandbox_downgrade": [
+        ("core/harness_runner/preflight.py",
+         '    if os.environ.get("MANTIS_ALLOW_SANDBOX_DOWNGRADE") == "1":',
+         "    if False:  # MUTATED: allow sandbox downgrade in sandboxed mode"),
+    ],
+    "wh_pr4_runner_requires_gvisor": [
+        ("core/harness_runner/routes.py",
+         '    if not isinstance(sb_cfg, Mapping) or sb_cfg.get("type") != "gvisor":',
+         "    if not isinstance(sb_cfg, Mapping):  # MUTATED: allow non-gvisor sandbox"),
+    ],
+    "wh_pr4_runner_rejects_artifact_inside_target": [
+        ("core/harness_runner/artifacts.py",
+         "    if _is_inside_target(harness_root, target_real) or _is_inside_target(\n"
+         "        attempt_dir, target_real\n"
+         "    ):",
+         "    if False:  # MUTATED: allow harness artifacts inside scan target"),
+    ],
+    "wh_pr4_runner_rejects_blocking_attempts": [
+        ("core/harness_runner/preflight.py",
+         "    if blocking_rows or blocking_files:",
+         "    if False:  # MUTATED: ignore pending/ledger_incomplete blocking attempts"),
+    ],
+    "wh_pr4_runner_rejects_model_collision": [
+        ("core/harness_config.py",
+         "        if key in seen_proto_model:",
+         "        if False:  # MUTATED: allow duplicate (protocol, bare_model) routes"),
+    ],
+    "wh_pr4_runner_rejects_custom_api_base": [
+        ("core/harness_runner/routes.py",
+         '        if str(base_cand or "").strip():',
+         "        if False:  # MUTATED: ignore custom api_base in sandboxed mode"),
+    ],
+    "wh_pr4_runner_gk_empty_env": [
+        ("core/harness_runner/gatekeeper.py",
+         "            env={},",
+         "            env=dict(os.environ),  # MUTATED: leak host env to gatekeeper"),
+    ],
+    "wh_pr4_runner_tripwire_skips_export": [
+        ("core/harness_runner/runner.py",
+         "        not state.tripwire_killed\n"
+         "        and not abnormal\n"
+         "        and (state.auth_failed or bool(state.pause_trigger) or state.guest_exit is not None)",
+         "        not abnormal  # MUTATED: export /out even after tripwire"),
+    ],
+    "wh_pr4_runner_auth_fail_skips_tail_replay": [
+        ("core/harness_runner/runner.py",
+         "        and not state.quarantine_failed\n"
+         "        and not state.auth_failed",
+         "        and not state.quarantine_failed  # MUTATED: run tail/replay after auth fail"),
+    ],
+    "wh_pr4_runner_record_spend_requires_true": [
+        ("core/harness_runner/ledger.py",
+         "        if spend_ok:",
+         "        if True:  # MUTATED: clear pending even when record_spend fails"),
+    ],
+    "wh_pr4_runner_withholds_audit_code_reads": [
+        ("core/harness_runner/verify.py",
+         "        budget_controller.audit_code_reads = reads_before",
+         "        pass  # MUTATED: leak tail audit_code_reads into coverage"),
+    ],
+    "wh_pr4_runner_requires_clean_final_ledger": [
+        ("core/harness_runner/ledger.py",
+         '            and ledger["final"] is True',
+         "            and True  # MUTATED: accept non-final ledger as clean"),
+    ],
+    "wh_pr4_graph_rejects_include_skills": [
+        ("core/harness_config.py",
+         "        if self.include_skills:",
+         "        if False:  # MUTATED: allow include_skills in v1"),
+    ],
+    "wh_pr4_graph_rejects_non_adk_config_sdk": [
+        ("core/graph_loader.py",
+         '    if spec.config.sdk != "adk":',
+         "    if False:  # MUTATED: allow non-adk config.sdk in sandboxed mode"),
+    ],
+    "wh_pr4_graph_rejects_non_adk_tail_node": [
+        ("core/graph_loader.py",
+         '            and kept_node.sdk != "adk"',
+         "            and False  # MUTATED: allow non-adk kept tail node sdk"),
+    ],
+    "wh_pr4_main_finalize_requires_spend_written": [
+        ("core/harness_cli.py",
+         '        if str(spend_report_path or "") and not spend_written:',
+         "        if False:  # MUTATED: clear pending when spend report write fails"),
+    ],
+    "wh_pr4_main_finalize_requires_db_ack": [
+        ("core/harness_cli.py",
+         "        if ack_ok is not True:",
+         "        if False:  # MUTATED: unlink pending when DB ack fails"),
+    ],
+    "wh_pr4_pr_scan_rejects_sandboxed": [
+        ("scripts/pr_scan.py",
+         "    if harness_err:\n"
+         "        raise ValueError(harness_err)",
+         "    if False:  # MUTATED: allow sandboxed workflow in pr_scan.run_scans\n"
+         "        raise ValueError(harness_err)"),
+    ],
+    "wh_pr4_mcp_rejects_sandboxed": [
+        ("scripts/mcp_server.py",
+         '    if harness_err:\n'
+         '        return {"error": harness_err}',
+         '    if False:  # MUTATED: allow sandboxed workflow in mcp_server.scan_change\n'
+         '        return {"error": harness_err}'),
+    ],
+    "wh_pr4_guest_disables_subagents": [
+        ("sandbox/antigravity/guest_runner.py",
+         "        enable_subagents=False,",
+         "        enable_subagents=True,  # MUTATED: enable guest subagents"),
+    ],
+    "wh_pr4_guest_empty_workspaces": [
+        ("sandbox/antigravity/guest_runner.py",
+         "        workspaces=[],",
+         '        workspaces=[str(validated["target_dir"])],  # MUTATED: mount target workspace'),
+    ],
+    "wh_pr4_record_finding_rejects_surrogates": [
+        ("sandbox/antigravity/record_finding.py",
+         "    _reject_surrogates(parsed)",
+         "    pass  # MUTATED: accept lone UTF-16 surrogates in finding JSON"),
+    ],
+    "wh_pr4_launch_rejects_objective_sandboxed": [
+        ("scripts/launch.py",
+         "    if objective:\n"
+         "        print(\n"
+         '            "❌ Error: --objective is not supported in sandboxed harness mode v1.",',
+         "    if False:  # MUTATED: allow --objective in sandboxed mode\n"
+         "        print(\n"
+         '            "❌ Error: --objective is not supported in sandboxed harness mode v1.",'),
+    ],
+    "wh_pr4_launch_rejects_probe_llm_sandboxed": [
+        ("scripts/launch.py",
+         "    if probe_llm:\n"
+         "        print(\n"
+         '            "❌ Error: --probe/--probe-llm is not supported in sandboxed "',
+         "    if False:  # MUTATED: allow --probe-llm in sandboxed mode\n"
+         "        print(\n"
+         '            "❌ Error: --probe/--probe-llm is not supported in sandboxed "'),
+    ],
+    "wh_pr4_main_resume_rejects_blocking_attempts": [
+        ("core/harness_cli.py",
+         "    if _blocking_rows or _blocking_files:",
+         "    if False:  # MUTATED: allow resuming run with blocking harness attempts"),
+    ],
+    "wh_pr4_runner_requires_clean_debit_complete": [
+        ("core/harness_runner/ledger.py",
+         "    if state.clean_debit_complete and not state.ledger_incomplete:",
+         "    if True:  # MUTATED: allow clearing pending without clean debit"),
+    ],
+    "wh_pr4_runner_cleanup_fail_blocks_extract": [
+        ("core/harness_runner/verify.py",
+         "        if not state.quarantine_failed and not state.cleanup_failed and state.sandbox_closed:",
+         "        if not state.quarantine_failed:  # MUTATED: extract/import after failed removal"),
+    ],
+    "wh_pr4_graph_requires_default_provider_match": [
+        ("core/harness_config.py",
+         "    if not any((kind, bare) == default_identity for _, kind, bare in entries):",
+         "    if not any(bare == default_route.model_name for _, _kind, bare in entries):  # MUTATED: ignore provider"),
+    ],
+    "wh_pr4_runner_pending_markers_fail_closed": [
+        ("core/harness_runner/artifacts.py",
+         "    except FileNotFoundError:\n"
+         "        return []",
+         "    except OSError:  # MUTATED: treat unreadable harness root as empty\n"
+         "        return []"),
+    ],
+    "wh_pr4_launch_rejects_recipe_overlay_conflict": [
+        ("scripts/launch.py",
+         "            if overlay_is_sandboxed != is_sandboxed_launch:",
+         "            if False:  # MUTATED: ignore conflicting recipe local overlay mode"),
+    ],
+    "wh_pr4_main_enforces_expected_harness_mode": [
+        ("core/harness_cli.py",
+         "    if expected_harness_mode is not None and early_mode != expected_harness_mode:",
+         "    if False:  # MUTATED: allow harness mode mismatch before auto-config"),
+    ],
+    "wh_pr4_main_resume_pins_harness_mode": [
+        ("core/harness_cli.py",
+         "    if prior_sandboxed and not is_sandboxed:",
+         "    if False:  # MUTATED: allow resuming sandboxed run in pipeline mode"),
+    ],
+    "wh_pr4_graph_rejects_pipeline_harness_fields": [
+        ("core/harness_config.py",
+         "            extra_fields = sorted(self.model_fields_set - {\"mode\"})\n"
+         "            if extra_fields:",
+         "            extra_fields = sorted(self.model_fields_set - {\"mode\"})\n"
+         "            if False:  # MUTATED: ignore sandboxed-only fields in pipeline mode"),
+    ],
+    "wh_pr4_runner_tail_timeout_checks_expired": [
+        ("core/harness_runner/verify.py",
+         "        if timeout_cm.expired() or monotonic() >= run_deadline:",
+         "        if True:  # MUTATED: treat inner tail TimeoutError as wall_clock"),
+    ],
+    "wh_pr4_pr_scan_sandboxed_fails_closed_infra": [
+        ("scripts/pr_scan.py",
+         "        return _not_run(\n"
+         "            args.summary,\n"
+         "            harness_err,\n"
+         "            fail_closed=True,\n"
+         "            github_output=args.github_output,\n"
+         "        )",
+         "        return 1  # MUTATED: return EXIT_FAILED_GATE instead of EXIT_INFRA NOT_RUN"),
+    ],
 }
 
 
@@ -2249,6 +2451,42 @@ KILLER_TESTS: dict[str, str] = {
     "wh_pr3_bundle_s2_revalidates_scrubbed_diff": "tests.test_harness_bundle.TestReplayBundle.test_s2_patch_redacted_invalid_scrubbed_diff_persists_empty",
     "wh_pr3_bundle_citations_validate_rsplit": "tests.test_harness_bundle.TestBundleImport.test_code_paths_url_rsplit_single_file_and_oversized_lines",
     "wh_pr3_bundle_replay_reraises_gvisor_launch_error": "tests.test_harness_bundle.TestReplayBundle.test_gvisor_launch_error_propagates_after_close_and_timeout_semantics",
+    # ---- Whole-harness PR 4 ----
+    "wh_pr4_runner_rejects_sandbox_downgrade": "tests.test_harness_runner.TestRunSandboxedHarness.test_precheck_rejections_downgrade_sandbox_and_artifact_dir",
+    "wh_pr4_runner_requires_gvisor": "tests.test_harness_runner.TestRunSandboxedHarness.test_precheck_rejections_downgrade_sandbox_and_artifact_dir",
+    "wh_pr4_runner_rejects_artifact_inside_target": "tests.test_harness_runner.TestRunSandboxedHarness.test_precheck_rejections_downgrade_sandbox_and_artifact_dir",
+    "wh_pr4_runner_rejects_blocking_attempts": "tests.test_harness_runner.TestRunSandboxedHarness.test_blocking_attempt_refusal_shared_db_isolation_and_min_output_skip",
+    "wh_pr4_runner_rejects_model_collision": "tests.test_harness_runner.TestLimitsRoutesLedgerAndSpans.test_build_routes_backends_flex_collision_and_api_base",
+    "wh_pr4_runner_rejects_custom_api_base": "tests.test_harness_runner.TestLimitsRoutesLedgerAndSpans.test_build_routes_backends_flex_collision_and_api_base",
+    "wh_pr4_runner_gk_empty_env": "tests.test_harness_runner.TestRunSandboxedHarness.test_clean_custom_harness_run_env_pending_spans_and_coverage_withheld",
+    "wh_pr4_runner_tripwire_skips_export": "tests.test_harness_runner.TestRunSandboxedHarness.test_exit_precedence_tripwire_and_unexpected_bridge_loss",
+    "wh_pr4_runner_auth_fail_skips_tail_replay": "tests.test_harness_runner.TestRunSandboxedHarness.test_exit_precedence_auth_fail_imports_reported_without_tail_or_replay",
+    "wh_pr4_runner_record_spend_requires_true": "tests.test_harness_runner.TestRunSandboxedHarness.test_record_spend_false_keeps_pending_even_when_spend_report_succeeds",
+    "wh_pr4_runner_withholds_audit_code_reads": "tests.test_harness_runner.TestRunSandboxedHarness.test_clean_custom_harness_run_env_pending_spans_and_coverage_withheld",
+    "wh_pr4_runner_requires_clean_final_ledger": "tests.test_harness_runner.TestRunSandboxedHarness.test_non_final_ledger_and_stop_timeout_mark_incomplete",
+    "wh_pr4_graph_rejects_include_skills": "tests.test_harness_runner.TestHarnessConfigAndGraphLoader.test_harness_config_validation_and_gated_features",
+    "wh_pr4_graph_rejects_non_adk_config_sdk": "tests.test_harness_runner.TestHarnessConfigAndGraphLoader.test_load_workflow_slicing_overlay_and_sdk_gates",
+    "wh_pr4_graph_rejects_non_adk_tail_node": "tests.test_harness_runner.TestHarnessConfigAndGraphLoader.test_load_workflow_slicing_overlay_and_sdk_gates",
+    "wh_pr4_main_finalize_requires_spend_written": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_pending_clear_lifecycle_interim_spend_fail_and_db_ack_fail",
+    "wh_pr4_main_finalize_requires_db_ack": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_pending_clear_lifecycle_interim_spend_fail_and_db_ack_fail",
+    "wh_pr4_pr_scan_rejects_sandboxed": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_pr_scan_and_mcp_server_reject_sandboxed_workflow",
+    "wh_pr4_mcp_rejects_sandboxed": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_pr_scan_and_mcp_server_reject_sandboxed_workflow",
+    "wh_pr4_guest_disables_subagents": "tests.test_antigravity_guest_adapter.TestGuestRunnerConfigAndLifecycle.test_build_agent_config_hardened_defaults_and_image_alignment",
+    "wh_pr4_guest_empty_workspaces": "tests.test_antigravity_guest_adapter.TestGuestRunnerConfigAndLifecycle.test_build_agent_config_hardened_defaults_and_image_alignment",
+    "wh_pr4_record_finding_rejects_surrogates": "tests.test_antigravity_guest_adapter.TestRecordFinding.test_strict_json_limits_and_string_awareness",
+    "wh_pr4_launch_rejects_objective_sandboxed": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_launch_early_sandboxed_gate_objective_overlay_and_preflight",
+    "wh_pr4_launch_rejects_probe_llm_sandboxed": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_launch_early_sandboxed_gate_objective_overlay_and_preflight",
+    "wh_pr4_main_resume_rejects_blocking_attempts": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_pipeline_resume_rejects_blocking_attempts_across_modes",
+    "wh_pr4_runner_requires_clean_debit_complete": "tests.test_harness_runner.TestRunSandboxedHarness.test_ledger_parser_recursion_and_failed_debit_keep_pending",
+    "wh_pr4_runner_cleanup_fail_blocks_extract": "tests.test_harness_runner.TestRunSandboxedHarness.test_failed_sandbox_removal_blocks_import_retries_and_forces_exit_1",
+    "wh_pr4_graph_requires_default_provider_match": "tests.test_harness_runner.TestLimitsRoutesLedgerAndSpans.test_build_routes_backends_flex_collision_and_api_base",
+    "wh_pr4_runner_pending_markers_fail_closed": "tests.test_harness_runner.TestLimitsRoutesLedgerAndSpans.test_find_pending_markers_symlink_and_run_id_isolation",
+    "wh_pr4_launch_rejects_recipe_overlay_conflict": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_recipe_overlay_conflict_expected_mode_and_r2_preflight_gates",
+    "wh_pr4_main_enforces_expected_harness_mode": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_recipe_overlay_conflict_expected_mode_and_r2_preflight_gates",
+    "wh_pr4_main_resume_pins_harness_mode": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_pipeline_resume_pins_harness_mode",
+    "wh_pr4_graph_rejects_pipeline_harness_fields": "tests.test_harness_runner.TestHarnessConfigAndGraphLoader.test_harness_config_validation_and_gated_features",
+    "wh_pr4_runner_tail_timeout_checks_expired": "tests.test_harness_runner.TestRunSandboxedHarness.test_tail_timeout_replay_deadline_skip_warning_and_fallback_meta",
+    "wh_pr4_pr_scan_sandboxed_fails_closed_infra": "tests.test_harness_runner.TestMainLaunchAndCallerGates.test_pr_scan_and_mcp_server_reject_sandboxed_workflow",
 }
 
 
@@ -2269,6 +2507,9 @@ _ALL_MUTATION_SUITES = (
     # ---- Whole-harness PR 3 ----
     "tests.test_harness_bundle",
     "tests.test_tail_budget_gate",
+    # ---- Whole-harness PR 4 ----
+    "tests.test_harness_runner",
+    "tests.test_antigravity_guest_adapter",
 )
 
 _PINNED_TEST_FILES = frozenset({
@@ -2288,6 +2529,9 @@ _PINNED_TEST_FILES = frozenset({
     # ---- Whole-harness PR 3 ----
     "tests/test_harness_bundle.py",
     "tests/test_tail_budget_gate.py",
+    # ---- Whole-harness PR 4 ----
+    "tests/test_harness_runner.py",
+    "tests/test_antigravity_guest_adapter.py",
 })
 
 _META_SELF_CHECK_METHODS = frozenset({

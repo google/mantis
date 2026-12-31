@@ -39,9 +39,16 @@ if _REF_ROOT not in sys.path:
     sys.path.insert(0, _REF_ROOT)
 
 from core.budget import BudgetConfig, parse_duration_seconds, parse_token_budget
-from core.config import EXIT_AUTH, MantisAuthError
+from core.config import ConfigValidationError, EXIT_AUTH, MantisAuthError
 from core.synthesizer import ResearchGraphSynthesizer, WorkflowSynthesizer
-from main import EXIT_USAGE, _SCAN_MODES, pipeline, validate_resume_scan_mode
+from main import (
+    EXIT_USAGE,
+    _SCAN_MODES,
+    check_sandboxed_llm_preflight,
+    pipeline,
+    validate_resume_scan_mode,
+    validate_sandboxed_scan_mode,
+)
 from scripts.configure import (
     detect_capabilities,
     ensure_configured,
@@ -66,6 +73,309 @@ def _resolve_from_invocation_dir(val: str, inv_dir: str) -> str:
     if p.is_absolute():
         return val
     return str(Path(inv_dir) / p)
+
+
+def _run_sandboxed_preflight(
+    cfg: dict[str, Any], target_path: str
+) -> tuple[bool, list[str]]:
+    """Runs dependency, hardened gVisor harness, and offline LLM preflight."""
+    from core.harness_runner import check_sandboxed_sandbox_preflight_async
+
+    dep_ok, messages = run_preflight_checks(
+        cfg,
+        test_llm=False,
+        test_sandbox=False,
+        target_path=target_path,
+        probe_llm=False,
+    )
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is not None and loop.is_running():
+        import concurrent.futures
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            sb_ok, sb_msg = executor.submit(
+                asyncio.run, check_sandboxed_sandbox_preflight_async(cfg)
+            ).result()
+    else:
+        sb_ok, sb_msg = asyncio.run(check_sandboxed_sandbox_preflight_async(cfg))
+    llm_ok, llm_msgs = check_sandboxed_llm_preflight(cfg)
+    return (dep_ok and sb_ok and llm_ok), [*messages, sb_msg, *llm_msgs]
+
+
+def _resolve_effective_budget(
+    raw_budget: Any,
+    cli_budget_overrides: dict[str, Any],
+    cache_discount: Optional[float],
+) -> BudgetConfig:
+    """Merges CLI budget overrides onto a workflow budget dict."""
+    if raw_budget and not isinstance(raw_budget, dict):
+        raise ValueError("workflow budget must be a JSON object.")
+    wf_budget = BudgetConfig.from_dict(raw_budget) if raw_budget else BudgetConfig()
+    return BudgetConfig(
+        max_wall_clock_seconds=cli_budget_overrides.get(
+            "max_wall_clock_seconds", wf_budget.max_wall_clock_seconds
+        ),
+        max_tokens=cli_budget_overrides.get("max_tokens", wf_budget.max_tokens),
+        max_graph_steps=cli_budget_overrides.get(
+            "max_graph_steps", wf_budget.max_graph_steps
+        ),
+        max_node_visits=cli_budget_overrides.get(
+            "max_node_visits", wf_budget.max_node_visits
+        ),
+        max_llm_calls=cli_budget_overrides.get(
+            "max_llm_calls", wf_budget.max_llm_calls
+        ),
+        max_node_tool_calls=cli_budget_overrides.get(
+            "max_node_tool_calls", wf_budget.max_node_tool_calls
+        ),
+        cache_discount=(
+            cache_discount
+            if cache_discount is not None
+            else wf_budget.cache_discount
+        ),
+    )
+
+
+def _resolve_early_launch_harness_mode(
+    orig_wf_file: str,
+    *,
+    is_recipe_wf: bool,
+    harness_override: Optional[dict[str, Any]],
+    harness_image: Optional[str],
+    harness_verify: Optional[str],
+) -> tuple[Optional[dict[str, Any]], dict[str, Any], bool, Optional[int]]:
+    """Resolves effective harness mode before survey, synthesis, or probes.
+
+    Returns ``(early_raw_wf, effective_harness, is_sandboxed, error_exit_code)``.
+    """
+    from core.graph_loader import resolve_effective_harness_from_file
+
+    early_load_local = not is_recipe_wf
+    early_raw_wf: Optional[dict[str, Any]] = None
+    try:
+        early_raw_wf, effective_harness, is_sandboxed_launch = (
+            resolve_effective_harness_from_file(
+                orig_wf_file,
+                harness_override=harness_override,
+                load_local=early_load_local,
+            )
+        )
+        if is_recipe_wf:
+            _, _, overlay_is_sandboxed = resolve_effective_harness_from_file(
+                orig_wf_file,
+                harness_override=harness_override,
+                load_local=True,
+            )
+            if overlay_is_sandboxed != is_sandboxed_launch:
+                base_mode = "sandboxed" if is_sandboxed_launch else "pipeline"
+                ov_mode = "sandboxed" if overlay_is_sandboxed else "pipeline"
+                print(
+                    f"❌ Error: Saved recipe '{orig_wf_file}' ignores local overlays "
+                    f"(recipe harness mode={base_mode!r}), but an adjacent local "
+                    f"overlay selects harness mode={ov_mode!r}. Remove the conflicting "
+                    "overlay or pass --harness-mode explicitly.",
+                    file=sys.stderr,
+                )
+                return None, {}, False, EXIT_USAGE
+    except FileNotFoundError:
+        if os.path.lexists(orig_wf_file):
+            print(
+                f"❌ Error: Workflow file is unreadable or broken symlink: {orig_wf_file}",
+                file=sys.stderr,
+            )
+            return None, {}, False, 1
+        effective_harness = dict(harness_override or {})
+        is_sandboxed_launch = effective_harness.get("mode") == "sandboxed"
+    except ConfigValidationError as exc:
+        print(f"❌ Configuration Error: {exc}", file=sys.stderr)
+        return None, {}, False, EXIT_USAGE
+    except (ValueError, OSError) as exc:
+        print(f"❌ Error: {exc}", file=sys.stderr)
+        return None, {}, False, 1
+
+    if not is_sandboxed_launch and (harness_image is not None or harness_verify is not None):
+        bad_flags = [
+            flag
+            for flag, val in (
+                ("--harness-image", harness_image),
+                ("--harness-verify", harness_verify),
+            )
+            if val is not None
+        ]
+        print(
+            f"❌ Error: {', '.join(bad_flags)} require sandboxed harness mode "
+            "(pass --harness-mode sandboxed or set config.harness.mode='sandboxed').",
+            file=sys.stderr,
+        )
+        return None, {}, False, EXIT_USAGE
+    return early_raw_wf, effective_harness, is_sandboxed_launch, None
+
+
+def _validate_sandboxed_launch_flags(
+    *,
+    early_raw_wf: Optional[dict[str, Any]],
+    objective: Any,
+    probe_llm: bool,
+    interactive: bool,
+    sandbox: Optional[str],
+    no_budget: bool,
+    parallel: Any,
+    passes: Any,
+    scan_mode: Optional[str],
+) -> Optional[int]:
+    """Rejects CLI flags and env vars unsupported in sandboxed harness mode v1."""
+    from core.harness_runner import is_live_probe_env_enabled
+
+    if objective:
+        print(
+            "❌ Error: --objective is not supported in sandboxed harness mode v1.",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if probe_llm:
+        print(
+            "❌ Error: --probe/--probe-llm is not supported in sandboxed "
+            "harness mode (zero-dispatch startup).",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if is_live_probe_env_enabled():
+        print(
+            "❌ Error: MANTIS_PROBE_LLM is forbidden in sandboxed "
+            "harness mode (zero-dispatch startup).",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if interactive:
+        print(
+            "❌ Error: --interactive is not supported in sandboxed harness mode.",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if os.environ.get("MANTIS_ALLOW_SANDBOX_DOWNGRADE") == "1":
+        print(
+            "❌ Error: MANTIS_ALLOW_SANDBOX_DOWNGRADE=1 is forbidden in sandboxed harness mode.",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    early_cfg = (
+        early_raw_wf.get("config")
+        if isinstance(early_raw_wf, dict) and isinstance(early_raw_wf.get("config"), dict)
+        else {}
+    )
+    early_sb = early_cfg.get("sandbox") if isinstance(early_cfg.get("sandbox"), dict) else {}
+    eff_sb_type = sandbox or early_sb.get("type") or "static-only"
+    if eff_sb_type != "gvisor":
+        print(
+            f"❌ Error: sandboxed harness mode requires --sandbox gvisor in v1 (got {eff_sb_type!r}).",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if no_budget:
+        print(
+            "❌ Error: --no-budget is forbidden in sandboxed harness mode.",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if int(parallel or 1) > 1:
+        print(
+            "❌ Error: --parallel > 1 is not supported in sandboxed harness mode.",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if int(passes or 1) > 1:
+        print(
+            "❌ Error: --passes > 1 is not supported in sandboxed harness mode.",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    scan_mode_err = validate_sandboxed_scan_mode(
+        scan_mode or early_cfg.get("scan_mode")
+    )
+    if scan_mode_err:
+        print(f"❌ Error: {scan_mode_err}", file=sys.stderr)
+        return EXIT_USAGE
+    return None
+
+
+def _load_sandboxed_launch_config(
+    *,
+    orig_wf_file: str,
+    early_raw_wf: Optional[dict[str, Any]],
+    early_load_local: bool,
+    effective_harness: dict[str, Any],
+    model: Optional[str],
+    api_base: Optional[str],
+    sandbox: Optional[str],
+    db_path: Optional[str],
+    timeout: Optional[float],
+    reasoning_effort: Optional[str],
+    stage_model_overrides: Optional[dict[str, str]],
+    sdk: Optional[str],
+    stage_sdk_overrides: Optional[dict[str, str]],
+    harness_override: Optional[dict[str, Any]],
+    cli_budget_overrides: dict[str, Any],
+    cache_discount: Optional[float],
+) -> tuple[Optional[dict[str, Any]], dict[str, Any], Optional[BudgetConfig], Optional[int]]:
+    """Loads the sandboxed workflow and validates resolved sandbox and budget."""
+    from core.graph_loader import load_workflow_from_json
+    from core.harness_runner import compute_guest_limits
+
+    if early_raw_wf is None:
+        print(f"❌ Error: Workflow layout JSON not found at: {orig_wf_file}", file=sys.stderr)
+        return None, effective_harness, None, 1
+    try:
+        _, sandboxed_cfg = load_workflow_from_json(
+            orig_wf_file,
+            model_override=model,
+            api_base_override=api_base,
+            sandbox_override=sandbox,
+            db_override=db_path,
+            timeout_override=timeout,
+            reasoning_effort_override=reasoning_effort,
+            load_local=early_load_local,
+            stage_model_overrides=stage_model_overrides or None,
+            sdk_override=sdk,
+            stage_sdk_overrides=stage_sdk_overrides or None,
+            harness_override=harness_override,
+        )
+    except (ConfigValidationError, ValueError) as exc:
+        print(f"❌ Error: {exc}", file=sys.stderr)
+        return None, effective_harness, None, EXIT_USAGE
+    resolved_sb = (
+        sandboxed_cfg.get("sandbox")
+        if isinstance(sandboxed_cfg.get("sandbox"), dict)
+        else {}
+    )
+    resolved_sb_type = resolved_sb.get("type")
+    if resolved_sb_type != "gvisor":
+        print(
+            f"❌ Error: sandboxed harness mode requires sandbox.type='gvisor' in v1 "
+            f"(resolved {resolved_sb_type!r} after loading workflow/sandbox_profiles).",
+            file=sys.stderr,
+        )
+        return None, effective_harness, None, EXIT_USAGE
+    resolved_harness = dict(sandboxed_cfg.get("harness") or effective_harness)
+    sb_budget_raw = sandboxed_cfg.get("budget") or early_raw_wf.get("budget") or {}
+    try:
+        sb_effective_budget = _resolve_effective_budget(
+            sb_budget_raw, cli_budget_overrides, cache_discount
+        )
+        compute_guest_limits(
+            max_tokens=sb_effective_budget.max_tokens,
+            max_llm_calls=sb_effective_budget.max_llm_calls,
+            max_wall_clock_seconds=sb_effective_budget.max_wall_clock_seconds,
+            accumulated_tokens=0,
+            verify=str(resolved_harness.get("verify") or "replay+judge"),
+            verify_token_reserve=resolved_harness.get("verify_token_reserve"),
+        )
+    except (ValueError, TypeError) as exc:
+        print(f"❌ Error: {exc}", file=sys.stderr)
+        return None, resolved_harness, None, EXIT_USAGE
+    return sandboxed_cfg, resolved_harness, sb_effective_budget, None
 
 
 class _LauncherArgumentParser(argparse.ArgumentParser):
@@ -112,6 +422,8 @@ def parse_stage_overrides(
 
 
 _SUPPORTED_SDKS = ("adk", "antigravity")
+_SUPPORTED_HARNESS_MODES = ("pipeline", "sandboxed")
+_SUPPORTED_HARNESS_VERIFY = ("replay+judge", "replay")
 
 
 def parse_stage_sdk_overrides(raw_items: Optional[list[str]]) -> dict[str, str]:
@@ -263,7 +575,8 @@ class _ExplicitPassesAction(argparse.Action):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = _LauncherArgumentParser(
-        description="Mantis Campaign Launcher: Automated Security Review Pipeline"
+        description="Mantis Campaign Launcher: Automated Security Review Pipeline",
+        allow_abbrev=False,
     )
     parser.add_argument("target", nargs="?", default=".", help="Target source file or repository directory to review")
     parser.add_argument("--workflow", "-w", type=str, default="", help="Path to workflow.json")
@@ -311,6 +624,30 @@ def build_parser() -> argparse.ArgumentParser:
             "Override the agent runtime backend ('adk' or 'antigravity') for one "
             "LLM-backed agent stage (repeatable; takes precedence over --sdk and "
             "workflow sdk; last value wins when a node is repeated)."
+        ),
+    )
+    parser.add_argument(
+        "--harness-mode",
+        choices=_SUPPORTED_HARNESS_MODES,
+        default=None,
+        help=(
+            "Execution harness mode ('pipeline' default, or 'sandboxed' to run "
+            "a whole-harness container inside hardened gVisor)."
+        ),
+    )
+    parser.add_argument(
+        "--harness-image",
+        type=str,
+        default=None,
+        help="Container image reference for --harness-mode sandboxed.",
+    )
+    parser.add_argument(
+        "--harness-verify",
+        choices=_SUPPORTED_HARNESS_VERIFY,
+        default=None,
+        help=(
+            "Host verification mode for --harness-mode sandboxed "
+            "('replay+judge' default, or 'replay')."
         ),
     )
     parser.add_argument("--api-base", type=str, help="Custom LLM API Base URL for OpenAI-compatible models")
@@ -777,6 +1114,9 @@ def run_launch(
     no_fork: bool = False,
     sdk: Optional[str] = None,
     stage_sdk_overrides: Optional[dict[str, str]] = None,
+    harness_mode: Optional[str] = None,
+    harness_image: Optional[str] = None,
+    harness_verify: Optional[str] = None,
 ) -> int:
     """Core launch workflow: auto-configures, preflights, and executes the Mantis pipeline."""
     if sdk is not None and sdk not in _SUPPORTED_SDKS:
@@ -785,6 +1125,29 @@ def run_launch(
             file=sys.stderr,
         )
         return EXIT_USAGE
+    if harness_mode is not None and harness_mode not in _SUPPORTED_HARNESS_MODES:
+        print(
+            f"❌ Error: --harness-mode: unsupported mode {harness_mode!r}; "
+            f"expected one of: {', '.join(_SUPPORTED_HARNESS_MODES)}",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if harness_verify is not None and harness_verify not in _SUPPORTED_HARNESS_VERIFY:
+        print(
+            f"❌ Error: --harness-verify: unsupported value {harness_verify!r}; "
+            f"expected one of: {', '.join(_SUPPORTED_HARNESS_VERIFY)}",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    harness_override: Optional[dict[str, Any]] = None
+    if harness_mode is not None or harness_image is not None or harness_verify is not None:
+        harness_override = {}
+        if harness_mode is not None:
+            harness_override["mode"] = harness_mode
+        if harness_image is not None:
+            harness_override["image"] = harness_image
+        if harness_verify is not None:
+            harness_override["verify"] = harness_verify
     if flex:
         os.environ["VERTEX_FLEX"] = "1"
     if max_input_tokens is not None and max_input_tokens > 0:
@@ -832,10 +1195,77 @@ def run_launch(
     if max_node_tool_calls is not None:
         cli_budget_overrides["max_node_tool_calls"] = max_node_tool_calls
 
+    # Single early effective-harness-mode decision on the original workflow +
+    # local overlay (honoring MANTIS_IGNORE_LOCAL_CONFIG) + CLI override, before
+    # --preflight-only, survey, --objective synthesis, recipe writes, or probes.
+    orig_wf_file = find_workflow_json(workflow_path)
+    is_recipe_wf = "workflows/recipes" in orig_wf_file
+    early_raw_wf, effective_harness, is_sandboxed_launch, early_rc = (
+        _resolve_early_launch_harness_mode(
+            orig_wf_file,
+            is_recipe_wf=is_recipe_wf,
+            harness_override=harness_override,
+            harness_image=harness_image,
+            harness_verify=harness_verify,
+        )
+    )
+    if early_rc is not None:
+        return early_rc
+
+    sandboxed_cfg: Optional[dict[str, Any]] = None
+    sb_effective_budget: Optional[BudgetConfig] = None
+    if is_sandboxed_launch:
+        flag_rc = _validate_sandboxed_launch_flags(
+            early_raw_wf=early_raw_wf,
+            objective=objective,
+            probe_llm=probe_llm,
+            interactive=interactive,
+            sandbox=sandbox,
+            no_budget=no_budget,
+            parallel=parallel,
+            passes=passes,
+            scan_mode=scan_mode,
+        )
+        if flag_rc is not None:
+            return flag_rc
+        sandboxed_cfg, effective_harness, sb_effective_budget, load_rc = (
+            _load_sandboxed_launch_config(
+                orig_wf_file=orig_wf_file,
+                early_raw_wf=early_raw_wf,
+                early_load_local=not is_recipe_wf,
+                effective_harness=effective_harness,
+                model=model,
+                api_base=api_base,
+                sandbox=sandbox,
+                db_path=db_path,
+                timeout=timeout,
+                reasoning_effort=reasoning_effort,
+                stage_model_overrides=stage_model_overrides,
+                sdk=sdk,
+                stage_sdk_overrides=stage_sdk_overrides,
+                harness_override=harness_override,
+                cli_budget_overrides=cli_budget_overrides,
+                cache_discount=cache_discount,
+            )
+        )
+        if load_rc is not None:
+            return load_rc
+
     # Fast path: Preflight validation check without synthesis or execution
     if preflight_only:
+        if is_sandboxed_launch and sandboxed_cfg is not None:
+            ok, messages = _run_sandboxed_preflight(sandboxed_cfg, str(target_path))
+            if not ok:
+                print("\n❌ Preflight Verification Failed:", file=sys.stderr)
+                for msg in messages:
+                    print(f"  {msg}", file=sys.stderr)
+                return 1
+            print("✅ Preflight validation succeeded.")
+            for msg in messages:
+                print(f"  {msg}")
+            return 0
         wf_file = find_workflow_json(workflow_path)
-        wf_data = load_workflow_dict(wf_file)
+        wf_data = load_workflow_dict(wf_file, load_local=not is_recipe_wf)
         if stage_model_overrides:
             from core.graph_loader import validate_stage_overrides
             try:
@@ -1046,46 +1476,51 @@ def run_launch(
             print("=" * 80)
             return 0
 
-    wf_file = find_workflow_json(workflow_path)
-    wf_data = load_workflow_dict(wf_file, load_local=False if objective else True)
-    if stage_model_overrides:
-        from core.graph_loader import validate_stage_overrides
-        try:
-            stage_model_overrides = validate_stage_overrides(
-                stage_model_overrides,
-                wf_data.get("nodes") or [],
-                label="--stage-model",
-                value_name="model",
-            )
-        except ValueError as exc:
-            print(f"❌ Error: {exc}", file=sys.stderr)
-            return EXIT_USAGE
-    if stage_sdk_overrides:
-        from core.graph_loader import validate_stage_sdk_overrides
-        try:
-            stage_sdk_overrides = validate_stage_sdk_overrides(
-                stage_sdk_overrides,
-                wf_data.get("nodes") or [],
-                label="--stage-sdk",
-            )
-        except ValueError as exc:
-            print(f"❌ Error: {exc}", file=sys.stderr)
-            return EXIT_USAGE
-    cfg = wf_data.get("config", {})
+    if is_sandboxed_launch and sandboxed_cfg is not None and early_raw_wf is not None:
+        wf_file = orig_wf_file
+        wf_data = early_raw_wf
+        cfg = sandboxed_cfg
+    else:
+        wf_file = find_workflow_json(workflow_path)
+        wf_data = load_workflow_dict(wf_file, load_local=False if (objective or is_recipe_wf) else True)
+        if stage_model_overrides:
+            from core.graph_loader import validate_stage_overrides
+            try:
+                stage_model_overrides = validate_stage_overrides(
+                    stage_model_overrides,
+                    wf_data.get("nodes") or [],
+                    label="--stage-model",
+                    value_name="model",
+                )
+            except ValueError as exc:
+                print(f"❌ Error: {exc}", file=sys.stderr)
+                return EXIT_USAGE
+        if stage_sdk_overrides:
+            from core.graph_loader import validate_stage_sdk_overrides
+            try:
+                stage_sdk_overrides = validate_stage_sdk_overrides(
+                    stage_sdk_overrides,
+                    wf_data.get("nodes") or [],
+                    label="--stage-sdk",
+                )
+            except ValueError as exc:
+                print(f"❌ Error: {exc}", file=sys.stderr)
+                return EXIT_USAGE
+        cfg = wf_data.get("config", {})
     initial_sb_type = (cfg.get("sandbox") or {}).get("type")
 
     # Resolve effective budget: CLI overrides > workflow budget > default BudgetConfig
-    wf_budget_raw = wf_data.get("budget") or cfg.get("budget") or {}
-    wf_budget = BudgetConfig.from_dict(wf_budget_raw) if wf_budget_raw else BudgetConfig()
-    effective_budget = BudgetConfig(
-        max_wall_clock_seconds=cli_budget_overrides.get("max_wall_clock_seconds", wf_budget.max_wall_clock_seconds),
-        max_tokens=cli_budget_overrides.get("max_tokens", wf_budget.max_tokens),
-        max_graph_steps=cli_budget_overrides.get("max_graph_steps", wf_budget.max_graph_steps),
-        max_node_visits=cli_budget_overrides.get("max_node_visits", wf_budget.max_node_visits),
-        max_llm_calls=cli_budget_overrides.get("max_llm_calls", wf_budget.max_llm_calls),
-        max_node_tool_calls=cli_budget_overrides.get("max_node_tool_calls", wf_budget.max_node_tool_calls),
-        cache_discount=cache_discount if cache_discount is not None else wf_budget.cache_discount,
-    )
+    if sb_effective_budget is not None:
+        effective_budget = sb_effective_budget
+    else:
+        wf_budget_raw = wf_data.get("budget") or cfg.get("budget") or {}
+        try:
+            effective_budget = _resolve_effective_budget(
+                wf_budget_raw, cli_budget_overrides, cache_discount
+            )
+        except (ValueError, TypeError) as exc:
+            print(f"❌ Error: {exc}", file=sys.stderr)
+            return EXIT_USAGE
 
     # Build overrides dict
     overrides = {}
@@ -1120,34 +1555,40 @@ def run_launch(
             print(f"Error: {mode_err}", file=sys.stderr)
             return EXIT_USAGE
 
-    # Check unconfigured placeholders and auto-configure
-    is_unconf, issues = is_default_or_unconfigured(cfg)
-    if is_unconf or interactive or (auto_configure and overrides):
-        if interactive:
-            from scripts.configure import run_interactive_wizard
-            cfg = run_interactive_wizard(wf_file)
-        elif auto_configure:
-            print("⚙️ Auto-configuring Mantis environment...")
-            cfg = ensure_configured(
-                workflow_path=wf_file,
-                auto=True,
-                overrides=overrides if overrides else None,
-                probe_llm=probe_llm,
-                persist_overrides=save_config,
-            )
+    if is_sandboxed_launch:
+        # Skip generic LLM auto-configuration and live probes; validate sandbox
+        # readiness, guest routes, and actual host tail stages offline.
+        is_unconf = False
+        ok, messages = _run_sandboxed_preflight(cfg, str(target_path))
+    else:
+        # Check unconfigured placeholders and auto-configure
+        is_unconf, issues = is_default_or_unconfigured(cfg)
+        if is_unconf or interactive or (auto_configure and overrides):
+            if interactive:
+                from scripts.configure import run_interactive_wizard
+                cfg = run_interactive_wizard(wf_file)
+            elif auto_configure:
+                print("⚙️ Auto-configuring Mantis environment...")
+                cfg = ensure_configured(
+                    workflow_path=wf_file,
+                    auto=True,
+                    overrides=overrides if overrides else None,
+                    probe_llm=probe_llm,
+                    persist_overrides=save_config,
+                )
+            elif overrides:
+                cfg = update_workflow_config(wf_file, overrides, save=False).get("config", cfg)
         elif overrides:
             cfg = update_workflow_config(wf_file, overrides, save=False).get("config", cfg)
-    elif overrides:
-        cfg = update_workflow_config(wf_file, overrides, save=False).get("config", cfg)
 
-    # Preflight Check
-    preflight_cfg = (
-        _preflight_config_with_stage_models(cfg, wf_data.get("nodes") or [], stage_model_overrides)
-        if stage_model_overrides
-        else cfg
-    )
-    ok, messages = run_preflight_checks(preflight_cfg, target_path=str(target_path), probe_llm=probe_llm)
-    if not ok and auto_configure and not is_unconf and not interactive:
+        # Preflight Check
+        preflight_cfg = (
+            _preflight_config_with_stage_models(cfg, wf_data.get("nodes") or [], stage_model_overrides)
+            if stage_model_overrides
+            else cfg
+        )
+        ok, messages = run_preflight_checks(preflight_cfg, target_path=str(target_path), probe_llm=probe_llm)
+    if not ok and not is_sandboxed_launch and auto_configure and not is_unconf and not interactive:
         if os.environ.get("MANTIS_ALLOW_SANDBOX_DOWNGRADE") == "1":
             print("⚙️ Preflight check failed on existing configuration, attempting approved auto-configuration...")
             cfg = ensure_configured(
@@ -1185,7 +1626,8 @@ def run_launch(
         print("\n❌ Preflight Verification Failed:", file=sys.stderr)
         for msg in messages:
             print(f"  {msg}", file=sys.stderr)
-        print("\nRun 'python3 reference/scripts/configure.py --interactive' or '--auto' to fix configuration.", file=sys.stderr)
+        if not is_sandboxed_launch:
+            print("\nRun 'python3 reference/scripts/configure.py --interactive' or '--auto' to fix configuration.", file=sys.stderr)
         return 1
 
 
@@ -1201,7 +1643,8 @@ def run_launch(
             or (os.environ.get("REASONING_EFFORT") or "").strip()
             or _dprof.reasoning_effort
         )
-        print(f"  • Depth:         {_dprof.depth}/100 ({_dprof.tier}; effort={_dry_effort}, passes={passes if passes_explicit else _dprof.passes})")
+        _dry_passes = passes if (passes_explicit or is_sandboxed_launch) else _dprof.passes
+        print(f"  • Depth:         {_dprof.depth}/100 ({_dprof.tier}; effort={_dry_effort}, passes={_dry_passes})")
         print(f"  • Sandbox:       {cfg.get('sandbox', {}).get('type', 'static-only')}")
         print(f"  • Model:         {model or cfg.get('default_model')}")
         if stage_model_overrides:
@@ -1215,6 +1658,12 @@ def run_launch(
             print(f"  • Stage SDKs:    {pairs}")
         if no_fork:
             print("  • Fork:          disabled (--no-fork)")
+        if is_sandboxed_launch:
+            print(
+                f"  • Harness:       sandboxed "
+                f"(image={effective_harness.get('image') or '<unset>'}, "
+                f"verify={effective_harness.get('verify') or 'replay+judge'})"
+            )
         print(f"  • Knowledge DB:  {db_path or cfg.get('db_path', 'knowledge.db')}")
         if effective_budget.max_wall_clock_seconds > 0:
             print(f"  • Max Time:      {effective_budget.max_wall_clock_seconds / 3600:.1f}h")
@@ -1273,7 +1722,7 @@ def run_launch(
                 timeout_override=timeout,
                 reasoning_effort_override=reasoning_effort,
                 auto_configure=auto_configure and not bool(objective),
-                load_local=False if objective else True,
+                load_local=False if (objective or is_recipe_wf) else True,
                 budget_config=effective_budget if bool(cli_budget_overrides) else None,
                 resume_run_id=resume_run_id,
                 objective=objective,
@@ -1308,6 +1757,9 @@ def run_launch(
                 enable_fork=False if no_fork else None,
                 sdk_override=sdk,
                 stage_sdk_overrides=stage_sdk_overrides or None,
+                no_budget=no_budget,
+                harness_override=harness_override,
+                expected_harness_mode="sandboxed" if is_sandboxed_launch else "pipeline",
                 # Already paid for above. Surveying chromium costs ~65s; the pipeline
                 # would otherwise repeat it to answer the same question.
                 precomputed_astm=survey_astm,
@@ -1334,6 +1786,7 @@ def run_launch(
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+    args.spend_report = (args.spend_report or "").strip()
 
     inv_dir = os.environ.get("MANTIS_INVOCATION_DIR", "").strip()
     if inv_dir:
@@ -1409,9 +1862,10 @@ def main() -> int:
     # The path is also parked for the pipeline, which rewrites the report as
     # each campaign ends, so a process killed mid-run still names the
     # campaigns that finished.
-    from main import _SPEND_REPORT, write_spend_report
+    from main import _SPEND_REPORT, finalize_pending_attempt, write_spend_report
 
-    _SPEND_REPORT["path"] = args.spend_report or ""
+    spend_report_path = (args.spend_report or "").strip()
+    _SPEND_REPORT["path"] = spend_report_path
     exit_code: Optional[int] = None
     prev_sigterm = None
     try:
@@ -1476,6 +1930,9 @@ def main() -> int:
             no_fork=args.no_fork,
             sdk=args.sdk,
             stage_sdk_overrides=stage_sdk_overrides,
+            harness_mode=args.harness_mode,
+            harness_image=args.harness_image,
+            harness_verify=args.harness_verify,
         )
     except MantisAuthError as ae:
         print(f"\n{ae}", file=sys.stderr)
@@ -1492,7 +1949,11 @@ def main() -> int:
                 signal.signal(signal.SIGTERM, prev_sigterm)
             except (ValueError, OSError):
                 pass
-        write_spend_report(args.spend_report, exit_code)
+        spend_ok = write_spend_report(spend_report_path, exit_code)
+        if not finalize_pending_attempt(
+            spend_report_path=spend_report_path, spend_written=spend_ok
+        ):
+            exit_code = 1
         # After the spend report, so a slow or unreachable collector can never
         # delay the number a budget driver is waiting for.
         from core.otel_export import shutdown_trace_export

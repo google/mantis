@@ -1279,6 +1279,24 @@ def wait_for_scan(proc: "subprocess.Popen", timeout: float, progress: Callable[[
     return None
 
 
+def _check_not_sandboxed(env: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """Rejects sandboxed whole-harness workflows in PR-gate scans."""
+    from core.graph_loader import check_workflow_not_sandboxed
+
+    env_map = os.environ if env is None else env
+    ignore_local = str(env_map.get("MANTIS_IGNORE_LOCAL_CONFIG", "") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    return check_workflow_not_sandboxed(
+        str(_REF_ROOT / "workflow.json"),
+        caller="pr_scan.py",
+        load_local=not ignore_local,
+        env=env_map,
+    )
+
+
 def run_scans(state: MantisState, rels: List[str], max_llm_calls: int, model: str,
               api_base: str, per_file_timeout: float, log_path: Path,
               env: Optional[Dict[str, str]] = None, max_tokens: int = 0,
@@ -1333,6 +1351,9 @@ def run_scans(state: MantisState, rels: List[str], max_llm_calls: int, model: st
     times the files; and each file's status, tokens and examined flag come
     from its campaign's account in the spend report (one_process_results).
     """
+    harness_err = _check_not_sandboxed(env)
+    if harness_err:
+        raise ValueError(harness_err)
     results: List[Dict[str, Any]] = []
     daily_budget = int(daily["budget"]) if daily else 0
     used_start = int(daily.get("used_before_run") or 0) if daily else 0
@@ -2254,6 +2275,15 @@ def _not_run(summary_path: str, message: str, fail_closed: bool = False,
 def main(argv: Optional[List[str]] = None,
          env: Optional[Dict[str, str]] = None) -> int:
     args = parse_args(argv)
+    harness_err = _check_not_sandboxed(env)
+    if harness_err:
+        print(f"Error: {harness_err}", file=sys.stderr)
+        return _not_run(
+            args.summary,
+            harness_err,
+            fail_closed=True,
+            github_output=args.github_output,
+        )
     sigterm_received = False
     prev_sigterm = None
     if threading.current_thread() is threading.main_thread():

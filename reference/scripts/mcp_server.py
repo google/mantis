@@ -1524,6 +1524,14 @@ def scan_change(state: MantisState, files: List[str],
                 max_llm_calls: int = 150, model: str = "",
                 timeout_seconds: float = MAX_SCAN_WALL_SECONDS) -> Dict[str, Any]:
     """Audits the changed files with the full pipeline, in the background."""
+    from core.harness_config import check_workflow_not_sandboxed
+
+    harness_err = check_workflow_not_sandboxed(
+        str(_REF_ROOT / "workflow.json"),
+        caller="mcp_server.py (mantis_scan_change)",
+    )
+    if harness_err:
+        return {"error": harness_err}
     rels: List[str] = []
     for f in files or []:
         r = state.rel(f)
