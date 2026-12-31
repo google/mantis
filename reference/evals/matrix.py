@@ -892,6 +892,7 @@ def extract_arm_meta(
     ]
     resolved_models: Dict[str, str] = {}
     stage_sdks: Dict[str, str] = {}
+    fork_edges: Dict[str, str] = {}
     pg_nodes: Dict[str, List[Mapping[str, Any]]] = {}
     with _without_ambient_model_env():
         for n in agent_nodes:
@@ -908,6 +909,9 @@ def extract_arm_meta(
                 stage_sdks[nid] = DEFAULT_SDK
             else:
                 stage_sdks[nid] = str(n.get("sdk") or default_sdk).strip().lower()
+                fork_parent = str(n.get("fork_from") or "").strip()
+                if fork_parent:
+                    fork_edges[nid] = fork_parent
             pg = "" if n.get("system_prompt") else str(n.get("prefix_group") or "").strip()
             if pg:
                 pg_nodes.setdefault(pg, []).append(n)
@@ -947,6 +951,7 @@ def extract_arm_meta(
         "enable_fork": enable_fork,
         "sdk": default_sdk,
         "stage_sdks": dict(sorted(stage_sdks.items())),
+        "fork_edges": dict(sorted(fork_edges.items())),
         "judge_stages": judge_stages,
         "harness_fingerprint": harness_fingerprint,
     }
@@ -2158,6 +2163,10 @@ def _effective_fork_state(meta: Mapping[str, Any]) -> bool:
     if not bool(meta.get("enable_fork", True)):
         return False
     sdk = str(meta.get("sdk") or DEFAULT_SDK).strip().lower()
+    partition = _partition_fork_edges(meta, sdk=sdk)
+    if partition is not None:
+        active, _disabled = partition
+        return bool(active)
     if sdk in NON_FORKING_SDKS:
         return False
     stage_sdks = meta.get("stage_sdks")
@@ -2166,6 +2175,94 @@ def _effective_fork_state(meta: Mapping[str, Any]) -> bool:
     ):
         return False
     return True
+
+
+def _partition_fork_edges(
+    meta: Mapping[str, Any],
+    *,
+    sdk: str,
+) -> Optional[Tuple[Tuple[Tuple[str, str], ...], Tuple[str, ...]]]:
+    """Returns ``(active_edges, disabled_nodes)`` when ``meta`` records ``fork_edges``.
+
+    Matches ``core.graph_loader``: a declared ``fork_from`` edge is disabled when
+    the child stage itself uses a non-forking SDK (an ADK child with a
+    non-forking ancestor still replays the ancestor's session events, without
+    signature preservation or explicit stem caching).
+    """
+    raw_edges = meta.get("fork_edges")
+    if not isinstance(raw_edges, Mapping):
+        return None
+    stage_sdks = meta.get("stage_sdks")
+    sdk_map = stage_sdks if isinstance(stage_sdks, Mapping) else {}
+    active: List[Tuple[str, str]] = []
+    disabled: List[str] = []
+    for raw_nid, raw_parent in sorted(raw_edges.items(), key=lambda kv: str(kv[0])):
+        nid = str(raw_nid).strip()
+        parent = str(raw_parent or "").strip()
+        if not nid or not parent:
+            continue
+        node_sdk = str(sdk_map.get(nid) or sdk).strip().lower()
+        if node_sdk in NON_FORKING_SDKS:
+            disabled.append(nid)
+        else:
+            active.append((nid, parent))
+    return tuple(active), tuple(disabled)
+
+
+def _fork_asymmetry_warning(
+    fork_on: Sequence[str],
+    fork_off: Sequence[str],
+    arms_meta: Mapping[str, Mapping[str, Any]],
+) -> Optional[str]:
+    """Builds a ``Fork asymmetry`` warning when arms differ in active fork edges."""
+    if not fork_on:
+        return None
+    full_arms: List[str] = []
+    partial_arms: List[str] = []
+    full_edges_by_arm: Dict[str, Tuple[Tuple[str, str], ...]] = {}
+    known_edge_sets: set[Tuple[Tuple[str, str], ...]] = set()
+    has_legacy_full = False
+    for arm in fork_on:
+        meta = arms_meta[arm]
+        sdk = str(meta.get("sdk") or DEFAULT_SDK).strip().lower()
+        partition = _partition_fork_edges(meta, sdk=sdk)
+        if partition is None:
+            full_arms.append(arm)
+            has_legacy_full = True
+            continue
+        active, disabled = partition
+        known_edge_sets.add(active)
+        if disabled:
+            total = len(active) + len(disabled)
+            partial_arms.append(
+                f"{arm} ({len(active)}/{total} edges; disabled: {', '.join(disabled)})"
+            )
+        else:
+            full_arms.append(arm)
+            full_edges_by_arm[arm] = active
+
+    if not (fork_off or len(known_edge_sets) > 1 or (has_legacy_full and partial_arms)):
+        return None
+
+    parts: List[str] = []
+    if full_arms:
+        if len(set(full_edges_by_arm.values())) > 1:
+            labels = [
+                f"{a} ({len(full_edges_by_arm[a])} edges)" if a in full_edges_by_arm else a
+                for a in full_arms
+            ]
+            parts.append(f"enabled with differing edges: {', '.join(labels)}")
+        else:
+            parts.append(f"enabled: {', '.join(full_arms)}")
+    if partial_arms:
+        parts.append(f"partial: {', '.join(partial_arms)}")
+    if fork_off:
+        parts.append(f"disabled/fresh: {', '.join(fork_off)}")
+    return (
+        "Fork asymmetry: arms differ in effective fork_from inheritance "
+        f"({'; '.join(parts)}). "
+        "Add a fork: false arm for an apples-to-apples loop comparison."
+    )
 
 
 def _infer_arms_meta(
@@ -2206,12 +2303,9 @@ def compute_fairness_warnings(
     if len(arms) >= 2:
         fork_on = [a for a in arms if a in arms_meta and _effective_fork_state(arms_meta[a])]
         fork_off = [a for a in arms if a in arms_meta and not _effective_fork_state(arms_meta[a])]
-        if fork_on and fork_off:
-            warnings.append(
-                "Fork asymmetry: arms differ in effective fork_from inheritance "
-                f"(enabled: {', '.join(fork_on)}; disabled/fresh: {', '.join(fork_off)}). "
-                "Add a fork: false arm for an apples-to-apples loop comparison."
-            )
+        fork_warning = _fork_asymmetry_warning(fork_on, fork_off, arms_meta)
+        if fork_warning:
+            warnings.append(fork_warning)
 
         missing_gt = [t for t in targets if t not in set(targets_with_gt)]
         if missing_gt:

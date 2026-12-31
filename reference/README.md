@@ -914,11 +914,11 @@ individual stages (or the full pipeline's agent stages) on the
 `google-antigravity` SDK in tool-parity mode, keeping ADK's `Workflow`,
 deterministic gates, and `knowledge.db` as the outer harness.
 
-Install the optional hash-pinned dependency (Python 3.12–3.13; bundles the
-`localharness` binary):
+From `reference/`, install the optional hash-pinned dependency into the virtual
+environment (Python 3.12–3.13; bundles the `localharness` binary):
 
 ```bash
-pip install --require-hashes -r reference/requirements-antigravity.txt
+.venv/bin/python3 -m pip install --require-hashes -r requirements-antigravity.txt
 ```
 
 `google-antigravity` is imported lazily only when a stage resolves to

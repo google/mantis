@@ -149,7 +149,12 @@ class LazyImportAndAvailabilityTest(unittest.TestCase):
             with self.assertRaises(agy_be.AntigravityUnavailableError) as cm:
                 agy_be.require_antigravity_sdk()
             self.assertIn(agy_be.ANTIGRAVITY_INSTALL_CMD, str(cm.exception))
+            self.assertIn("from reference/", str(cm.exception))
             self.assertIsInstance(cm.exception, ValueError)
+            readme = (_REF_ROOT / "README.md").read_text(encoding="utf-8")
+            self.assertIn(agy_be.ANTIGRAVITY_INSTALL_CMD, readme)
+            self.assertTrue(agy_be.ANTIGRAVITY_INSTALL_CMD.startswith(".venv/bin/python3 -m pip install "))
+            self.assertNotIn("reference/requirements-antigravity.txt", agy_be.ANTIGRAVITY_INSTALL_CMD)
 
             with self.assertRaises(agy_be.AntigravityUnavailableError) as cm2:
                 agy_be.build_antigravity_agent(
@@ -1121,6 +1126,7 @@ class ConfigCliSurfaceAndFingerprintTest(unittest.TestCase):
                 return 0
 
             with mock.patch.object(launch, "run_preflight_checks", return_value=(True, ["ok"])), \
+                 mock.patch.object(agy_be, "require_antigravity_sdk", return_value=object()), \
                  mock.patch.object(launch, "pipeline", side_effect=_fake_pipeline), \
                  contextlib.redirect_stdout(io.StringIO()):
                 rc_ok = launch.run_launch(
@@ -1136,6 +1142,7 @@ class ConfigCliSurfaceAndFingerprintTest(unittest.TestCase):
 
             dry_out = io.StringIO()
             with mock.patch.object(launch, "run_preflight_checks", return_value=(True, ["ok"])), \
+                 mock.patch.object(agy_be, "require_antigravity_sdk", return_value=object()), \
                  contextlib.redirect_stdout(dry_out):
                 rc_dry = launch.run_launch(
                     target=str(repo),
@@ -1194,6 +1201,185 @@ class ConfigCliSurfaceAndFingerprintTest(unittest.TestCase):
             self.assertIn("antigravity", rendered)
             self.assertIn("--stage-sdk=critic=adk", rendered)
             self.assertIn("--stage-sdk=researcher=antigravity", rendered)
+
+    def test_launch_preflight_and_dry_run_check_optional_sdk(self):
+        from scripts import launch
+
+        real_import = importlib.import_module
+
+        def _block_prefix(prefix: str):
+            def _block(name: str, *args, **kwargs):
+                if name == prefix or name.startswith(f"{prefix}."):
+                    raise ModuleNotFoundError(f"No module named {prefix!r}", name=name)
+                if prefix != "google.antigravity" and (
+                    name == "google.antigravity" or name.startswith("google.antigravity.")
+                ):
+                    return std_types.SimpleNamespace()
+                return real_import(name, *args, **kwargs)
+
+            return _block
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            repo = tmp_p / "repo"
+            repo.mkdir()
+            (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+
+            wf_node_agy = _write_json(
+                tmp_p / "node_agy.json",
+                _minimal_workflow(
+                    nodes=[
+                        {"id": "structural_index", "type": "agent", "tools": ["read_file"]},
+                        {"id": "researcher", "type": "agent", "sdk": "antigravity", "tools": ["read_file"]},
+                        {"id": "gate", "type": "classifier", "routes": ["clean"]},
+                        {"id": "calibrator", "type": "agent", "tools": ["get_findings"]},
+                    ],
+                    edges=[{"from": "START", "to": "researcher"}],
+                ),
+            )
+            wf_cfg_agy = _write_json(
+                tmp_p / "cfg_agy.json",
+                _minimal_workflow(config_extra={"sdk": "antigravity"}),
+            )
+
+            # Missing google.antigravity or ADK labs adapter fails --preflight-only and --dry-run.
+            for missing_pkg in ("google.antigravity", "google.adk.labs.antigravity"):
+                for mode_kw in ({"preflight_only": True}, {"dry_run": True}):
+                    err_buf = io.StringIO()
+                    out_buf = io.StringIO()
+                    with mock.patch.object(launch, "run_preflight_checks", return_value=(True, ["ok"])), \
+                         mock.patch("importlib.import_module", side_effect=_block_prefix(missing_pkg)), \
+                         contextlib.redirect_stdout(out_buf), \
+                         contextlib.redirect_stderr(err_buf):
+                        rc = launch.run_launch(
+                            target=str(repo),
+                            workflow_path=str(WORKFLOW_PATH),
+                            auto_configure=False,
+                            stage_sdk_overrides={"researcher": "antigravity"},
+                            **mode_kw,
+                        )
+                    self.assertEqual(rc, 1, (missing_pkg, mode_kw))
+                    self.assertIn(agy_be.ANTIGRAVITY_INSTALL_CMD, err_buf.getvalue())
+                    self.assertIn(missing_pkg, err_buf.getvalue())
+                    self.assertNotIn("Dry-Run Execution Plan", out_buf.getvalue())
+
+            # config.sdk, node.sdk, and --stage-sdk beating --sdk adk all trigger the check.
+            for wf_path, extra_kw in (
+                (wf_cfg_agy, {}),
+                (wf_node_agy, {}),
+                (wf_node_agy, {"sdk": "adk", "stage_sdk_overrides": {"researcher": "antigravity"}}),
+            ):
+                err_buf = io.StringIO()
+                with mock.patch.object(launch, "run_preflight_checks", return_value=(True, ["ok"])), \
+                     mock.patch("importlib.import_module", side_effect=_block_prefix("google.antigravity")), \
+                     contextlib.redirect_stderr(err_buf):
+                    rc = launch.run_launch(
+                        target=str(repo),
+                        workflow_path=wf_path,
+                        preflight_only=True,
+                        auto_configure=False,
+                        **extra_kw,
+                    )
+                self.assertEqual(rc, 1, (wf_path, extra_kw))
+                self.assertIn(agy_be.ANTIGRAVITY_INSTALL_CMD, err_buf.getvalue())
+
+            # Missing optional SDK must not trigger sandbox auto-downgrade.
+            err_buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"MANTIS_ALLOW_SANDBOX_DOWNGRADE": "1"}), \
+                 mock.patch.object(launch, "is_default_or_unconfigured", return_value=(False, [])), \
+                 mock.patch.object(launch, "ensure_configured") as mock_ensure, \
+                 mock.patch.object(launch, "run_preflight_checks", return_value=(True, ["ok"])), \
+                 mock.patch("importlib.import_module", side_effect=_block_prefix("google.antigravity")), \
+                 contextlib.redirect_stderr(err_buf):
+                rc = launch.run_launch(
+                    target=str(repo),
+                    workflow_path=wf_cfg_agy,
+                    dry_run=True,
+                    auto_configure=True,
+                )
+            self.assertEqual(rc, 1)
+            mock_ensure.assert_not_called()
+            self.assertIn(agy_be.ANTIGRAVITY_INSTALL_CMD, err_buf.getvalue())
+
+            # Default ADK, --sdk adk overriding node.sdk, and --stage-sdk leaving only
+            # structural_index/classifier/calibrator under global --sdk antigravity
+            # never call require_antigravity_sdk.
+            for wf_path, extra_kw in (
+                (str(WORKFLOW_PATH), {}),
+                (wf_node_agy, {"sdk": "adk"}),
+                (wf_node_agy, {"sdk": "antigravity", "stage_sdk_overrides": {"researcher": "adk"}}),
+            ):
+                for mode_kw in ({"preflight_only": True}, {"dry_run": True}):
+                    out_buf = io.StringIO()
+                    with mock.patch.object(launch, "run_preflight_checks", return_value=(True, ["ok"])), \
+                         mock.patch.object(agy_be, "require_antigravity_sdk") as mock_req, \
+                         contextlib.redirect_stdout(out_buf):
+                        rc = launch.run_launch(
+                            target=str(repo),
+                            workflow_path=wf_path,
+                            auto_configure=False,
+                            **extra_kw,
+                            **mode_kw,
+                        )
+                    self.assertEqual(rc, 0, (wf_path, extra_kw, mode_kw))
+                    mock_req.assert_not_called()
+                    self.assertNotIn("[SDK PREFLIGHT]", out_buf.getvalue())
+
+            # Already-resolved node SDK maps (from load_workflow_from_json) win over raw nodes.
+            raw_nodes = json.loads(Path(wf_node_agy).read_text(encoding="utf-8"))["nodes"]
+            with mock.patch.object(agy_be, "require_antigravity_sdk") as mock_req:
+                for resolved in ({}, {"reviewer": "adk", "critic": "adk", "calibrator": "adk"}):
+                    self.assertEqual(
+                        launch._check_optional_sdk_preflight(
+                            {"sdk": "adk", "resolved_node_sdks": resolved}, raw_nodes
+                        ),
+                        (True, None),
+                    )
+                mock_req.assert_not_called()
+
+            # When available, --preflight-only passes and reports SDK preflight.
+            out_buf = io.StringIO()
+            with mock.patch.object(launch, "run_preflight_checks", return_value=(True, ["ok"])), \
+                 mock.patch.object(agy_be, "require_antigravity_sdk", return_value=object()), \
+                 contextlib.redirect_stdout(out_buf):
+                rc_ok = launch.run_launch(
+                    target=str(repo),
+                    workflow_path=str(WORKFLOW_PATH),
+                    preflight_only=True,
+                    auto_configure=False,
+                    stage_sdk_overrides={"researcher": "antigravity"},
+                )
+            self.assertEqual(rc_ok, 0)
+            self.assertIn("[SDK PREFLIGHT]", out_buf.getvalue())
+
+            if HAS_ANTIGRAVITY:
+                with mock.patch.object(launch, "run_preflight_checks", return_value=(True, ["ok"])), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(
+                        launch.run_launch(
+                            target=str(repo),
+                            workflow_path=str(WORKFLOW_PATH),
+                            preflight_only=True,
+                            auto_configure=False,
+                            stage_sdk_overrides={"researcher": "antigravity"},
+                        ),
+                        0,
+                    )
+            else:
+                err_real = io.StringIO()
+                with mock.patch.object(launch, "run_preflight_checks", return_value=(True, ["ok"])), \
+                     contextlib.redirect_stderr(err_real):
+                    self.assertEqual(
+                        launch.run_launch(
+                            target=str(repo),
+                            workflow_path=str(WORKFLOW_PATH),
+                            preflight_only=True,
+                            auto_configure=False,
+                            stage_sdk_overrides={"researcher": "antigravity"},
+                        ),
+                        1,
+                    )
+                self.assertIn(agy_be.ANTIGRAVITY_INSTALL_CMD, err_real.getvalue())
 
     def test_harness_fingerprint_stability_and_sdk_change(self):
         base = [{"id": "researcher", "model": "vertex_ai/gemini-4-hydrogen", "tools": ["read_file"], "instruction": "hi", "fork_from": "explorer"}]
@@ -1360,26 +1546,145 @@ class MatrixSdkWiringTest(unittest.TestCase):
         self.assertEqual(meta_agy["stage_sdks"]["critic"], "adk")
         self.assertEqual(meta_agy["stage_sdks"]["researcher"], "antigravity")
 
-        for other_name, other_meta in (("agy_mixed", meta_agy), ("adk_with_agy_stage", meta_partial)):
+        def _fork_warns(pair: dict[str, dict]) -> list[str]:
             warns = matrix.compute_fairness_warnings(
-                arms=["adk_fork", other_name],
-                arms_meta={"adk_fork": meta_adk, other_name: other_meta},
+                arms=list(pair),
+                arms_meta=pair,
                 targets=["t1"],
                 targets_with_gt=["t1"],
                 repeats=3,
                 arm_summaries={},
             )
-            self.assertTrue(any("Fork asymmetry" in w for w in warns), warns)
+            return [w for w in warns if "Fork asymmetry" in w]
 
-        warns_fair = matrix.compute_fairness_warnings(
-            arms=["adk_nofork", "agy_mixed"],
-            arms_meta={"adk_nofork": meta_adk_nf, "agy_mixed": meta_agy},
-            targets=["t1"],
-            targets_with_gt=["t1"],
-            repeats=3,
-            arm_summaries={},
+        wf_agy_all = matrix.compile_arm_workflow(
+            matrix.ArmSpec(name="agy_all", sdk="antigravity"), shared, WORKFLOW_PATH
         )
-        self.assertFalse(any("Fork asymmetry" in w for w in warns_fair), warns_fair)
+        wf_agy_mixed_nf = matrix.compile_arm_workflow(
+            matrix.ArmSpec(
+                name="agy_mixed_nf",
+                sdk="antigravity",
+                fork=False,
+                stages={"critic": matrix.StageOverride(sdk="adk")},
+            ),
+            shared,
+            WORKFLOW_PATH,
+        )
+        wf_agy_adk_reporter = matrix.compile_arm_workflow(
+            matrix.ArmSpec(
+                name="agy_adk_reporter",
+                sdk="antigravity",
+                stages={"reporter": matrix.StageOverride(sdk="adk")},
+            ),
+            shared,
+            WORKFLOW_PATH,
+        )
+        wf_adk_agy_reporter = matrix.compile_arm_workflow(
+            matrix.ArmSpec(
+                name="adk_agy_reporter",
+                stages={"reporter": matrix.StageOverride(sdk="antigravity")},
+            ),
+            shared,
+            WORKFLOW_PATH,
+        )
+        wf_adk_agy_critic = matrix.compile_arm_workflow(
+            matrix.ArmSpec(
+                name="adk_agy_critic",
+                stages={"critic": matrix.StageOverride(sdk="antigravity")},
+            ),
+            shared,
+            WORKFLOW_PATH,
+        )
+        wf_partial_2 = matrix.compile_arm_workflow(
+            matrix.ArmSpec(
+                name="adk_with_agy_stage_2",
+                default_model="vertex_ai/gemini-4-neon",
+                stages={"researcher": matrix.StageOverride(sdk="antigravity")},
+            ),
+            shared,
+            WORKFLOW_PATH,
+        )
+        meta_agy_all = matrix.extract_arm_meta(wf_agy_all)
+        meta_agy_mixed_nf = matrix.extract_arm_meta(wf_agy_mixed_nf)
+        meta_agy_adk_reporter = matrix.extract_arm_meta(wf_agy_adk_reporter)
+        meta_adk_agy_reporter = matrix.extract_arm_meta(wf_adk_agy_reporter)
+        meta_adk_agy_critic = matrix.extract_arm_meta(wf_adk_agy_critic)
+        meta_partial_2 = matrix.extract_arm_meta(wf_partial_2)
+
+        self.assertEqual(len(meta_adk["fork_edges"]), 7)
+        self.assertTrue(matrix._effective_fork_state(meta_adk))
+        self.assertTrue(matrix._effective_fork_state(meta_adk_agy_reporter))
+        self.assertTrue(matrix._effective_fork_state(meta_partial))
+        self.assertTrue(matrix._effective_fork_state(meta_agy))
+        self.assertFalse(matrix._effective_fork_state(meta_adk_nf))
+        self.assertFalse(matrix._effective_fork_state(meta_agy_all))
+        self.assertFalse(matrix._effective_fork_state(meta_agy_mixed_nf))
+        self.assertFalse(matrix._effective_fork_state(meta_agy_adk_reporter))
+
+        for other_name, other_meta in (
+            ("agy_all", meta_agy_all),
+            ("agy_mixed", meta_agy),
+            ("adk_with_agy_stage", meta_partial),
+        ):
+            self.assertTrue(_fork_warns({"adk_fork": meta_adk, other_name: other_meta}), other_name)
+
+        # Switching only a non-forking stage (reporter) keeps all 7 fork edges active.
+        self.assertEqual(_fork_warns({"adk_fork": meta_adk, "adk_agy_reporter": meta_adk_agy_reporter}), [])
+        self.assertTrue(_fork_warns({"adk_nofork": meta_adk_nf, "adk_agy_reporter": meta_adk_agy_reporter}))
+
+        # Partial-fork arms (including agy_mixed, whose ADK critic still keeps
+        # fork_from="explorer" under enable_fork=True) differ from both full and
+        # no-fork arms, and from partial arms with a different active edge set.
+        self.assertTrue(_fork_warns({"adk_nofork": meta_adk_nf, "agy_mixed": meta_agy}))
+        self.assertTrue(_fork_warns({"adk_nofork": meta_adk_nf, "adk_with_agy_stage": meta_partial}))
+        diff_partial = _fork_warns({
+            "adk_with_agy_stage": meta_partial,
+            "adk_agy_critic": meta_adk_agy_critic,
+        })
+        self.assertEqual(len(diff_partial), 1)
+        self.assertIn("partial:", diff_partial[0])
+        self.assertIn("researcher", diff_partial[0])
+        self.assertIn("critic", diff_partial[0])
+        self.assertEqual(
+            _fork_warns({"adk_with_agy_stage": meta_partial, "adk_with_agy_stage_2": meta_partial_2}),
+            [],
+        )
+
+        # Arms with zero active fork edges match adk_nofork with no warning.
+        for other_name, other_meta in (
+            ("agy_all", meta_agy_all),
+            ("agy_mixed_nf", meta_agy_mixed_nf),
+            ("agy_adk_reporter", meta_agy_adk_reporter),
+        ):
+            self.assertEqual(_fork_warns({"adk_nofork": meta_adk_nf, other_name: other_meta}), [], other_name)
+
+        # Workflows with no declared fork_from edges have no active fork inheritance.
+        meta_plain_adk = matrix.extract_arm_meta(_minimal_workflow())
+        meta_plain_agy = matrix.extract_arm_meta(_minimal_workflow(config_extra={"sdk": "antigravity"}))
+        self.assertEqual(meta_plain_adk["fork_edges"], {})
+        self.assertFalse(matrix._effective_fork_state(meta_plain_adk))
+        self.assertEqual(_fork_warns({"adk": meta_plain_adk, "agy": meta_plain_agy}), [])
+
+        # Pure-ADK manifest identity is unchanged and legacy arms_meta without
+        # fork_edges still compares cleanly.
+        legacy_on = {k: v for k, v in meta_adk.items() if k != "fork_edges"}
+        legacy_off = {k: v for k, v in meta_adk_nf.items() if k != "fork_edges"}
+        self.assertTrue(_fork_warns({"a": legacy_on, "b": legacy_off}))
+        self.assertEqual(_fork_warns({"a": legacy_on, "b": meta_adk_agy_reporter}), [])
+        self.assertTrue(_fork_warns({"a": legacy_on, "b": meta_partial}))
+        spec_id = matrix.build_spec_identity(
+            matrix.MatrixSpec(
+                targets=(matrix.TargetSpec(path=_REF_ROOT, name="t1"),),
+                arms=(matrix.ArmSpec(name="adk_fork", sdk="adk", fork=True),),
+            ),
+            {"adk_fork": wf_adk},
+            {"adk_fork": meta_adk},
+            {"t1": None},
+        )
+        self.assertEqual(
+            set(spec_id["arms"]["adk_fork"]),
+            {"workflow_sha256", "extra_args", "enable_fork", "sdk"},
+        )
 
     def test_matrix_dry_run_and_missing_sdk_error(self):
         from google import adk

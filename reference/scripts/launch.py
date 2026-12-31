@@ -154,6 +154,105 @@ def _preflight_config_with_stage_models(
     return {**cfg, "resolved_node_models": merged}
 
 
+def _effective_antigravity_stages(
+    cfg: dict,
+    nodes: list,
+    *,
+    sdk_override: Optional[str] = None,
+    stage_sdk_overrides: Optional[dict[str, str]] = None,
+) -> list[str]:
+    """Returns sorted agent node IDs that effectively select ``sdk='antigravity'``.
+
+    Matches ``core.graph_loader`` precedence (``--stage-sdk`` > ``--sdk`` >
+    node ``sdk`` > ``config.sdk``), skipping non-agent, deterministic, and
+    single-shot ``calibrator`` nodes. When ``cfg`` already carries
+    ``resolved_node_sdks`` from ``load_workflow_from_json``, uses that map
+    directly.
+    """
+    if isinstance(cfg, dict):
+        resolved = cfg.get("resolved_node_sdks")
+        if isinstance(resolved, dict):
+            return sorted(
+                str(nid)
+                for nid, val in resolved.items()
+                if isinstance(val, str) and val.strip() == "antigravity"
+            )
+        base_sdk = str(cfg.get("sdk") or "adk").strip()
+    else:
+        base_sdk = "adk"
+
+    clean_override = (
+        sdk_override.strip()
+        if isinstance(sdk_override, str) and sdk_override.strip()
+        else None
+    )
+    stage_map = stage_sdk_overrides or {}
+    node_items = nodes if isinstance(nodes, (list, tuple)) else ()
+
+    candidates: list[tuple[str, Any]] = []
+    for item in node_items:
+        if isinstance(item, dict):
+            nid = item.get("id")
+            ntype = item.get("type")
+            node_sdk = item.get("sdk")
+        else:
+            nid = getattr(item, "id", None)
+            ntype = getattr(item, "type", None)
+            node_sdk = getattr(item, "sdk", None)
+        if ntype != "agent" or not isinstance(nid, str) or not nid:
+            continue
+        if nid in stage_map:
+            n_sdk = str(stage_map[nid] or "").strip()
+        elif clean_override is not None:
+            n_sdk = clean_override
+        elif node_sdk is not None:
+            n_sdk = str(node_sdk).strip()
+        else:
+            n_sdk = base_sdk
+        if n_sdk == "antigravity":
+            candidates.append((nid, item))
+
+    if not candidates:
+        return []
+
+    from core.graph_loader import _NON_LLM_AGENT_NODE_IDS, _is_calibrator_node
+
+    return sorted(
+        nid
+        for nid, item in candidates
+        if nid not in _NON_LLM_AGENT_NODE_IDS and not _is_calibrator_node(item)
+    )
+
+
+def _check_optional_sdk_preflight(
+    cfg: dict,
+    nodes: list,
+    *,
+    sdk_override: Optional[str] = None,
+    stage_sdk_overrides: Optional[dict[str, str]] = None,
+) -> tuple[bool, Optional[str]]:
+    """Checks ``google-antigravity`` availability only when an active stage opts in."""
+    selected = _effective_antigravity_stages(
+        cfg,
+        nodes,
+        sdk_override=sdk_override,
+        stage_sdk_overrides=stage_sdk_overrides,
+    )
+    if not selected:
+        return True, None
+
+    from core import antigravity_backend
+
+    try:
+        antigravity_backend.require_antigravity_sdk()
+    except antigravity_backend.AntigravityUnavailableError as exc:
+        return False, f"[SDK PREFLIGHT] ❌ FAILED: {exc}"
+    return True, (
+        "[SDK PREFLIGHT] ✅ PASSED: optional 'google-antigravity' SDK "
+        f"available for {len(selected)} stage(s)."
+    )
+
+
 class _ExplicitPassesAction(argparse.Action):
     """Records `--passes N` while tracking whether the flag was explicitly given."""
 
@@ -792,6 +891,15 @@ def run_launch(
             else cfg
         )
         ok, messages = run_preflight_checks(preflight_cfg, target_path=str(target_path), probe_llm=probe_llm)
+        sdk_ok, sdk_msg = _check_optional_sdk_preflight(
+            cfg,
+            wf_data.get("nodes") or [],
+            sdk_override=sdk,
+            stage_sdk_overrides=stage_sdk_overrides,
+        )
+        if sdk_msg is not None:
+            messages = [*messages, sdk_msg]
+            ok = ok and sdk_ok
         if not ok:
             print("\n❌ Preflight Verification Failed:", file=sys.stderr)
             for msg in messages:
@@ -1062,6 +1170,16 @@ def run_launch(
                 "to accept a degraded session.",
                 file=sys.stderr,
             )
+
+    sdk_ok, sdk_msg = _check_optional_sdk_preflight(
+        cfg,
+        wf_data.get("nodes") or [],
+        sdk_override=sdk,
+        stage_sdk_overrides=stage_sdk_overrides,
+    )
+    if sdk_msg is not None:
+        messages = [*messages, sdk_msg]
+        ok = ok and sdk_ok
 
     if not ok:
         print("\n❌ Preflight Verification Failed:", file=sys.stderr)

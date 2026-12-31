@@ -36,7 +36,7 @@ from .routing import (
 )
 
 ANTIGRAVITY_INSTALL_CMD = (
-    "pip install --require-hashes -r reference/requirements-antigravity.txt"
+    ".venv/bin/python3 -m pip install --require-hashes -r requirements-antigravity.txt"
 )
 
 
@@ -88,7 +88,8 @@ def require_antigravity_sdk() -> _SdkModules:
         missing = getattr(exc, "name", None) or "google-antigravity"
         raise AntigravityUnavailableError(
             f"sdk='antigravity' requires the optional 'google-antigravity' package "
-            f"(could not import '{missing}'). Install it with: {ANTIGRAVITY_INSTALL_CMD}"
+            f"(could not import '{missing}'). Install it from reference/ with: "
+            f"{ANTIGRAVITY_INSTALL_CMD}"
         ) from exc
 
     return _SdkModules(
