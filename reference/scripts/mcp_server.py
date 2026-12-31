@@ -561,6 +561,7 @@ def resolve_finding(state: MantisState, finding_id: int, resolution: str,
 
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _HUNK_FULL_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_BINARY_FILE_RE = re.compile(r"^Binary files a/(.+) and b/(.+) differ$")
 
 
 def _unescape_git_path(raw: str, *, strip_prefix: bool = True) -> str:
@@ -871,6 +872,13 @@ def parse_unified_diff(diff_text: str) -> Dict[str, List[int]]:
             continue
         if raw.startswith("+++ "):
             path = _unescape_git_path(raw[4:], strip_prefix=True)
+            current = "" if path == "/dev/null" else path
+            if current:
+                changed.setdefault(current, [])
+            continue
+        m_bin = _BINARY_FILE_RE.match(raw)
+        if m_bin:
+            path = _unescape_git_path("b/" + m_bin.group(2), strip_prefix=True)
             current = "" if path == "/dev/null" else path
             if current:
                 changed.setdefault(current, [])
