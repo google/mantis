@@ -99,6 +99,13 @@ def parse_duration_seconds(val: Any) -> float:
         ) from None
 
 
+def _whole_tokens(num: float, val: Any) -> int:
+    """Refuses a positive budget below one token: it would round to 0, which means unlimited."""
+    if 0 < num < 1:
+        raise ValueError(f"Token budget is below one token: {val!r}")
+    return int(num)
+
+
 def parse_token_budget(val: Any) -> int:
     """Parses token strings like '1B', '10M', '500k', '10000000' or raw integers into tokens."""
     if val is None:
@@ -106,7 +113,7 @@ def parse_token_budget(val: Any) -> int:
     if isinstance(val, (int, float)):
         if val < 0:
             raise ValueError(f"Token budget cannot be negative: {val}")
-        return int(val)
+        return _whole_tokens(val, val)
     clean = str(val).strip().lower()
     if not clean:
         raise ValueError("Token budget string cannot be empty")
@@ -118,13 +125,13 @@ def parse_token_budget(val: Any) -> int:
         num = float(m.group(1))
         unit = (m.group(2) or "").lower()
         if unit in ("b", "g", "billion"):
-            return int(num * 1_000_000_000)
+            return _whole_tokens(num * 1_000_000_000, val)
         elif unit in ("m", "million"):
-            return int(num * 1_000_000)
+            return _whole_tokens(num * 1_000_000, val)
         elif unit in ("k", "thousand"):
-            return int(num * 1_000)
+            return _whole_tokens(num * 1_000, val)
         elif not unit:
-            return int(num)
+            return _whole_tokens(num, val)
     try:
         num = int(clean)
         if num < 0:
