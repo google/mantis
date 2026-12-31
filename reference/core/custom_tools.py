@@ -320,19 +320,35 @@ def _build_executable(name: str, cfg: Dict[str, Any]) -> Callable[..., Any]:
         # Validated, not rewritten: the value reaches the guest exactly as
         # given, as one argument. Normalization is only for the checks above.
         rendered = command.replace("{filepath}", shlex.quote(fp))
-        try:
-            result = await sandbox.execute(rendered)
-        except Exception as exc:
-            return f"ERROR: {name} failed: {exc}"
         # Scrubbed and fenced exactly as `run_sandbox` treats guest output. A
         # third-party binary's stdout is the least trustworthy string in the system: it
         # is unreviewed code reporting on hostile input. Returning it unmarked would
         # make this the one execution path whose output skipped both controls.
         from core.llm_gateway import SecretScrubber, wrap_untrusted_content
 
-        raw = str(
-            getattr(result, "stdout", "") or getattr(result, "output", "") or result
-        )
+        try:
+            result = await sandbox.execute(rendered)
+        except Exception as exc:
+            # Scrub the exception message like run_sandbox does: an error can
+            # carry credentials (e.g. an AWS key id in a RuntimeError).
+            return wrap_untrusted_content(
+                SecretScrubber.scrub(str(exc)),
+                filename=f"{name}_error",
+            )
+        # Read stdout/output and stderr directly as strings. Falling back to
+        # str(result) invokes ExecutionResult.__repr__(), which escapes single
+        # quotes and can hide credentials from SecretScrubber's single-quoted
+        # pattern. Include both stdout and stderr when present; an empty
+        # ExecutionResult yields empty output instead of its repr.
+        parts: list[str] = []
+        for attr in ("stdout", "output"):
+            value = getattr(result, attr, None)
+            if value:
+                parts.append(str(value))
+        stderr = getattr(result, "stderr", None)
+        if stderr:
+            parts.append(str(stderr))
+        raw = "\n".join(parts) if parts else ""
         return wrap_untrusted_content(
             SecretScrubber.scrub(raw), filename=f"{name}_output"
         )
