@@ -877,9 +877,11 @@ def _import_findings(conn: sqlite3.Connection, path: Path) -> Tuple[int, int]:
             if lineage and conn.execute("SELECT 1 FROM findings WHERE lineage_id = ? LIMIT 1", (lineage,)).fetchone():
                 skipped += 1
                 continue
-            if signature and conn.execute("SELECT 1 FROM findings WHERE signature = ? LIMIT 1", (signature,)).fetchone():
-                skipped += 1
-                continue
+            # Signature alone is not a dedup key: two findings in the same
+            # file can share a signature (e.g. two methods of the same name
+            # in different classes) at different lines. INSERT OR IGNORE
+            # below handles exact duplicates; near-duplicates with different
+            # line_numbers are distinct findings and must both be kept.
             lines = [int(x) for x in _parse_list(rec.get("line_numbers"))
                      if isinstance(x, int) and not isinstance(x, bool) and 0 < x < 10**7]
             code_paths = [_clean_rel_path(x) or _scrub(x, MAX_SHORT_CHARS)
