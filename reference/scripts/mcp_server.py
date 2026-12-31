@@ -207,14 +207,21 @@ class MantisState:
         clean = str(filepath or "").replace("\\", "/").strip()
         if not clean:
             return ""
+        # Strip repeated leading "./" and "/" so ".//etc/passwd" or
+        # ".///a.py" cannot resolve to an absolute path outside the repo.
+        while clean.startswith("./") or clean.startswith("//"):
+            if clean.startswith("./"):
+                clean = clean[2:]
+            else:
+                clean = clean[1:]
+        if clean.startswith("/"):
+            return ""
         p = Path(clean)
         if p.is_absolute():
             try:
                 clean = str(p.resolve().relative_to(self.repo)).replace("\\", "/")
             except (OSError, ValueError):
                 return ""
-        else:
-            clean = clean.removeprefix("./")
         if ".." in Path(clean).parts:
             return ""
         return clean
