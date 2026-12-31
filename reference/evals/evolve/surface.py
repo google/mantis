@@ -18,7 +18,7 @@ Harness2 edits a harness as files under ``context/harness/``. For Mantis the
 harness is the ADK reference pipeline's configuration, so the tree is:
 
     workflow.json          nodes, edges, per-node tools (closed allowlist),
-                           per-node model/effort (config, budget, sandbox, sdk locked)
+                           per-node model/effort (config, budget, sandbox, sdk, harness locked)
     prompts/<node_id>.md   the system instruction of each agent node
     tool_guidance.md       text appended to every agent node's instruction
 
@@ -60,9 +60,13 @@ SURFACE_NAME = "mantis"
 # reports nothing. It is the synthesizer's cap, imported so there is one
 # number; this check fires earlier, with the proposer's file named.
 try:
-    from core.graph_loader import MAX_NODE_SYSTEM_PROMPT_CHARS as MAX_NODE_PROMPT_CHARS
+    from core.graph_loader import (
+        MAX_NODE_SYSTEM_PROMPT_CHARS as MAX_NODE_PROMPT_CHARS,
+        TAIL_LLM_STAGE_IDS as _TAIL_LLM_STAGE_IDS,
+    )
 except Exception:  # pragma: no cover - keeps this module importable without ADK
     MAX_NODE_PROMPT_CHARS = 12_000
+    _TAIL_LLM_STAGE_IDS = frozenset({"reviewer", "critic", "calibrator"})
 # Cap on the whole tree's always-on text as Harness2 counts it (every
 # always_on file concatenated). workflow.json sits on that list only so the
 # allowlist admits it, so this is generous; the per-node cap is the real one.
@@ -291,6 +295,14 @@ def validate_tree(tree: Dict[str, str], base: Dict[str, str]) -> Dict[str, Any]:
             f"config.sdk changed from {base_sdk!r} to {new_sdk!r}; a proposal may not change the "
             "agent runtime SDK -- which runtime executes a stage is the operator's decision, not the harness's"
         )
+    base_harness = base_cfg.get("harness")
+    new_harness = new_cfg.get("harness")
+    if new_harness != base_harness:
+        errs.append(
+            f"config.harness changed from {base_harness!r} to {new_harness!r}; a proposal may not change the "
+            "whole-harness execution config -- harness mode, image, and verification are the operator's "
+            "decision, not the harness's"
+        )
     if base_workflow:
         changed_cfg = sorted(
             k for k in (set(base_cfg) | set(new_cfg)) if base_cfg.get(k) != new_cfg.get(k)
@@ -301,12 +313,12 @@ def validate_tree(tree: Dict[str, str], base: Dict[str, str]) -> Dict[str, Any]:
         non_sb_type_cfg = [
             k
             for k in changed_cfg
-            if k != "sdk" and (k != "sandbox" or other_sb_changed or new_sb == base_sb)
+            if k not in ("sdk", "harness") and (k != "sandbox" or other_sb_changed or new_sb == base_sb)
         ]
         if non_sb_type_cfg:
             errs.append(
                 f"config keys {non_sb_type_cfg} changed from the base workflow; global config "
-                "(sandbox options, sdk, api_base, evidence_sources, sarif_output, etc.) is operator-owned and locked"
+                "(sandbox options, sdk, harness, api_base, evidence_sources, sarif_output, etc.) is operator-owned and locked"
             )
         if workflow.get("budget") != base_workflow.get("budget"):
             errs.append(
@@ -315,6 +327,8 @@ def validate_tree(tree: Dict[str, str], base: Dict[str, str]) -> Dict[str, Any]:
 
     base_node_api_bases = {str(n.get("id")): n.get("api_base") for n in _agent_nodes(base_workflow)}
     base_node_sdks = {str(n.get("id")): n.get("sdk") for n in _agent_nodes(base_workflow)}
+    base_is_sandboxed = isinstance(base_harness, dict) and base_harness.get("mode") == "sandboxed"
+    base_node_skip_static = {str(n.get("id")): n.get("skip_when_static") for n in _agent_nodes(base_workflow)}
     for node in _agent_nodes(workflow):
         node_id = str(node.get("id") or "")
         expected_api_base = base_node_api_bases.get(node_id, None)
@@ -329,6 +343,13 @@ def validate_tree(tree: Dict[str, str], base: Dict[str, str]) -> Dict[str, Any]:
                 f"node '{node_id}': sdk changed from {expected_sdk!r} to {node.get('sdk')!r}; "
                 "a proposal may not change a node's runtime SDK"
             )
+        if base_is_sandboxed and node_id in _TAIL_LLM_STAGE_IDS:
+            expected_skip = base_node_skip_static.get(node_id, None)
+            if node.get("skip_when_static") != expected_skip:
+                errs.append(
+                    f"node '{node_id}': skip_when_static changed from {expected_skip!r} to "
+                    f"{node.get('skip_when_static')!r}; a proposal may not skip a sandboxed host-tail judge stage"
+                )
 
     try:
         from tools import TOOLS
