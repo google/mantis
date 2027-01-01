@@ -731,5 +731,21 @@ class FreeTextCweTest(unittest.TestCase):
         self.assertEqual(extract_canonical_cwe("Weak Randomness", "sql in the title"), "WEAK RANDOMNESS")
 
 
+class DotSlashPathNormalizationTests(unittest.TestCase):
+    def test_dot_slash_slash_stays_relative(self):
+        from core.database import _canonical_query_filepath, _strip_leading_dotslash
+
+        self.assertEqual(_strip_leading_dotslash(".//app.py"), "app.py")
+        self.assertEqual(canonical_filepath(".//etc/passwd"), "etc/passwd")
+        self.assertNotEqual(
+            _canonical_query_filepath(".//etc/passwd", "/tmp/repo", {}),
+            "",
+        )
+        self.assertNotEqual(
+            _canonical_query_filepath("file:///etc/passwd", "/tmp/repo", {}),
+            "",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

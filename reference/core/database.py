@@ -255,14 +255,12 @@ def canonical_filepath(fp: str, target_file: str = "") -> str:
     raw = (fp or target_file).strip().replace("\\", "/")
     if raw.startswith("file://"):
         raw = raw[7:]
-    while raw.startswith("./"):
-        raw = raw[2:]
+    raw = _strip_leading_dotslash(raw)
 
     tf_clean = (target_file or "").strip().replace("\\", "/")
     if tf_clean.startswith("file://"):
         tf_clean = tf_clean[7:]
-    while tf_clean.startswith("./"):
-        tf_clean = tf_clean[2:]
+    tf_clean = _strip_leading_dotslash(tf_clean)
 
     # Retrieve active context jail_dir / path_root / sandbox workdir if available
     jail_dir = ""
@@ -1441,6 +1439,9 @@ def _canonical_query_filepath(
     (or `eff_root`), preventing an absolute file path outside `RunContext` from
     collapsing to `""` (whole-repository scope)."""
     raw = str(filepath or "").strip()
+    if not raw:
+        return ""
+    raw = _strip_leading_dotslash(raw)
     if not raw:
         return ""
     if not os.path.isabs(raw):
@@ -2634,8 +2635,10 @@ def _strip_leading_dotslash(raw_path: str) -> str:
     s = str(raw_path or "").strip().replace("\\", "/")
     if s.startswith("file://"):
         s = s[7:]
+    # Strip `./` prefixes, including `.//path`, without turning a relative
+    # path into an absolute one that starts with `/`.
     while s.startswith("./"):
-        s = s[2:]
+        s = s[2:].lstrip("/")
     return s
 
 
