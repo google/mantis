@@ -2109,6 +2109,8 @@ def update_finding_calibration(
 ) -> bool:
     """Updates per-finding calibration metrics on the canonical 0.1 - 10.0 scale.
 
+    A metric passed as None keeps the value already recorded.
+
     Returns False when no finding this campaign owns has `finding_id`."""
     normalized_score = normalize_mantis_risk_score(mantis_risk_score, min_score=0.1)
     if normalized_score is None:
@@ -2120,9 +2122,9 @@ def update_finding_calibration(
         cursor.execute(f"""
             UPDATE findings
             SET mantis_risk_score = ?,
-                impact_score = ?,
-                likelihood_score = ?,
-                priority = ?
+                impact_score = COALESCE(?, impact_score),
+                likelihood_score = COALESCE(?, likelihood_score),
+                priority = COALESCE(?, priority)
             WHERE id = ? AND (run_id = ? OR run_id = ''){own_sql}
         """, (normalized_score, impact_score, likelihood_score, priority, finding_id, run_id, *own_params))
         return cursor.rowcount > 0

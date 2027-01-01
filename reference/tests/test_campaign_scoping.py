@@ -712,6 +712,29 @@ class CrossCampaignMutationIsolationTest(_DbTest):
         self.assertEqual(by_id[self.ids["camp-b-primary"]]["mantis_risk_score"], 8.5)
 
 
+class PartialCalibrationTest(_DbTest):
+    def test_a_score_only_update_keeps_the_other_metrics(self):
+        import asyncio
+        import json
+
+        from tools.research_tools import calibrate_finding, write_file
+
+        write_findings(self.db, "", [_finding("real", "app/login.py")], run_id="r1")
+        fid = read_findings(self.db, run_id="r1")[0]["id"]
+        self.install_ctx()
+
+        def update(**metrics):
+            asyncio.run(write_file(f"workspace/findings/{fid}.json", json.dumps({"id": fid, **metrics})))
+            row = read_findings(self.db, run_id="r1")[0]
+            return [row[k] for k in ("mantis_risk_score", "impact_score", "likelihood_score", "priority")]
+
+        self.assertEqual(update(mantis_risk_score=5.0), [5.0, None, None, None])
+        calibrate_finding(fid, 7.5, 4, 3, "HIGH")
+        self.assertEqual(update(mantis_risk_score=8.0), [8.0, 4, 3, "HIGH"])
+        self.assertEqual(update(mantis_risk_score=9.0, impact_score=None, priority=None), [9.0, 4, 3, "HIGH"])
+        self.assertEqual(update(mantis_risk_score=9.5, impact_score=5, priority="CRITICAL"), [9.5, 5, 3, "CRITICAL"])
+
+
 class CrossTargetSharedDbIsolationTest(_DbTest):
     """A shared knowledge.db must isolate PoCs, regression checks, lineage history,
     and security guidance across distinct target repositories."""
