@@ -101,6 +101,33 @@ class RemoteTargetEnvironmentTest(unittest.IsolatedAsyncioTestCase):
         )
         await env.close()
 
+    async def test_a_failed_git_diff_is_not_retried_without_strip(self):
+        bin_dir = self.local_dir / "bin"
+        bin_dir.mkdir()
+        log = self.local_dir / "patch.log"
+        env = self._make_exec_env(exec_argv=["/usr/bin/env", f"PATH={bin_dir}:{os.environ['PATH']}", "/bin/sh", "-c"])
+        await env.initialize()
+        (self.remote_dir / "x").mkdir()
+        git_diff = "--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+hi\n"
+        plain_diff = "--- sub/y.py\n+++ sub/y.py\n@@ -1 +1 @@\n-a\n+b\n"
+        # 1: patch(1) rejects the diff. 127: no patch(1), the python applier runs.
+        for patch_rc in (1, 127):
+            fake = bin_dir / "patch"
+            fake.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexit {patch_rc}\n', encoding="utf-8")
+            fake.chmod(0o755)
+            log.write_text("", encoding="utf-8")
+            out = await env.apply_patch(git_diff)
+            self.assertTrue(out.startswith("exit=1"), out)
+            self.assertEqual(log.read_text(encoding="utf-8"), "--batch --force -p1\n")
+            self.assertFalse((self.remote_dir / "b").exists())
+            self.assertFalse(env._target_mutated)
+        (self.remote_dir / "sub").mkdir()
+        (self.remote_dir / "sub/y.py").write_text("a\n", encoding="utf-8")
+        out = await env.apply_patch(plain_diff)
+        self.assertTrue(out.startswith("exit=0"), out)
+        self.assertEqual((self.remote_dir / "sub/y.py").read_text(encoding="utf-8"), "b\n")
+        await env.close()
+
     async def test_planted_local_sentinel_cannot_spoof_remote_dynamic_evidence_inv1(self):
         # Plant a fake sentinel file inside the local audited repository checkout
         (self.local_dir / "sentinel_77").write_text(f"{MANTIS_SENTINEL_TOKEN}\n", encoding="utf-8")

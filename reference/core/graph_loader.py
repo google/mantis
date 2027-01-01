@@ -60,6 +60,7 @@ from core.config import (
     validate_llm_env_vars,
 )
 from core.config import context_editing_keeps as _context_editing_keeps
+from core.budget import apply_budget_overlay
 
 LiteLlm = ResilientLiteLlm
 from core.environments import ENVIRONMENTS, get_shared_proxy_environment
@@ -4958,6 +4959,7 @@ def load_raw_workflow_with_overlay(json_path: str, load_local: bool = True) -> t
                 for k in ("name", "nodes", "edges"):
                     if k in local_data:
                         raw_json[k] = local_data[k]
+                apply_budget_overlay(raw_json, local_data)
                 break
 
     raw_json["_overlay_meta"] = overlay_meta

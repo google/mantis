@@ -182,6 +182,95 @@ class ChecklistBuilderTest(unittest.TestCase):
                 AUDIT_CHECKLIST_MARKER, str(req.config.system_instruction), non_checklist_stage
             )
 
+    def test_ast_and_supplemental_checklists_honour_exclude_patterns(self):
+        testdata = os.path.join(self.slice_a, "testdata")
+        vendor = os.path.join(self.repo, "vendor")
+        os.makedirs(testdata)
+        os.makedirs(vendor)
+        Path(testdata, "fixture.py").write_text(
+            "def fixture_handler(payload):\n"
+            "    return eval(payload)\n",
+            encoding="utf-8",
+        )
+        Path(testdata, "view.html").write_text(
+            "<div>{{{ raw_body }}}</div>\n",
+            encoding="utf-8",
+        )
+        Path(vendor, "third_party.py").write_text(
+            "import subprocess\n"
+            "def vendor_controller(cmd):\n"
+            "    return subprocess.run(cmd, shell=True)\n",
+            encoding="utf-8",
+        )
+        build_structural_index(self.repo, state_dir_for_db(self.db), "unknown")
+
+        unfiltered = build_slice_audit_checklist(
+            RunContext(jail_dir=self.repo, db_path=self.db, run_id="r1")
+        )
+        self.assertIn("auth/testdata/fixture.py", unfiltered)
+        self.assertIn("fixture_handler", unfiltered)
+        self.assertIn("auth/testdata/view.html", unfiltered)
+        self.assertIn("vendor/third_party.py", unfiltered)
+        self.assertIn("vendor_controller", unfiltered)
+
+        whole_excluded = build_slice_audit_checklist(
+            RunContext(
+                jail_dir=self.repo,
+                db_path=self.db,
+                exclude=("vendor", "auth/testdata/*"),
+                run_id="r1",
+            )
+        )
+        self.assertIn("auth/handlers.py", whole_excluded)
+        self.assertIn("payments/charge.py", whole_excluded)
+        self.assertNotIn("vendor/third_party.py", whole_excluded)
+        self.assertNotIn("vendor_controller", whole_excluded)
+        self.assertNotIn("auth/testdata/fixture.py", whole_excluded)
+        self.assertNotIn("fixture_handler", whole_excluded)
+        self.assertNotIn("auth/testdata/view.html", whole_excluded)
+
+        # Subdirectory scan with path_root: slashed exclude patterns remain
+        # anchored to the scan target (jail_dir), matching discover_files/list_files.
+        subdir_excluded = build_slice_audit_checklist(
+            RunContext(
+                jail_dir=self.slice_a,
+                path_root=self.repo,
+                db_path=self.db,
+                target_file=self.slice_a,
+                group_targets=(self.slice_a,),
+                exclude=("testdata/*",),
+                run_id="r1",
+            )
+        )
+        self.assertIn("auth/handlers.py", subdir_excluded)
+        self.assertNotIn("auth/testdata/fixture.py", subdir_excluded)
+        self.assertNotIn("fixture_handler", subdir_excluded)
+        self.assertNotIn("auth/testdata/view.html", subdir_excluded)
+
+    def test_lexical_fallback_skips_excluded_files_before_file_cap(self):
+        noisy_vendor = os.path.join(self.repo, "aaa_vendor")
+        os.makedirs(noisy_vendor)
+        for idx in range(25):
+            Path(noisy_vendor, f"v{idx:02d}.py").write_text(
+                f"def vendored_{idx}(x):\n    return eval(x)\n",
+                encoding="utf-8",
+            )
+        no_index_db = os.path.join(self.root, "empty.db")
+        init_db(no_index_db)
+
+        checklist = build_slice_audit_checklist(
+            RunContext(
+                jail_dir=self.repo,
+                db_path=no_index_db,
+                exclude=("aaa_vendor",),
+                depth=1,
+                run_id="r1",
+            )
+        )
+        self.assertNotIn("aaa_vendor", checklist)
+        self.assertIn("auth/handlers.py", checklist)
+        self.assertIn("payments/charge.py", checklist)
+
 
 class MultiPassBlindAuditTest(unittest.TestCase):
     def setUp(self):

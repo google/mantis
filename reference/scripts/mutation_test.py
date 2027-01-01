@@ -657,8 +657,8 @@ MUTANTS = {
     # ---- Custom tool registry (H-1) ----
     'tools_revert_executable_output_fencing': [
         ('core/custom_tools.py',
-         '        return wrap_untrusted_content(\n            SecretScrubber.scrub(raw), filename=f"{name}_output"\n        )',
-         '        return raw  # MUTATED: guest stdout reaches the model unscrubbed and unfenced'),
+         '        return status + wrap_untrusted_content(\n            SecretScrubber.scrub(raw), filename=f"{name}_output"\n        )',
+         '        return status + raw  # MUTATED: guest stdout reaches the model unscrubbed and unfenced'),
     ],
     'tools_revert_declarative_output_fencing': [
         ('core/custom_tools.py',

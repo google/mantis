@@ -262,6 +262,49 @@ class WriteFindingsGroundingTest(unittest.TestCase):
         self.assertEqual(len(lineages), 2)
         self.assertNotEqual(lineages[0], lineages[1])
 
+    def _report(self, db_path, run_id, *lines, **extra):
+        write_findings(db_path, "app/queries.py", [
+            {"title": "SQL injection", "description": "user input reaches the query", "severity": "HIGH",
+             "cwe": "CWE-89", "line_numbers": [line], **extra} for line in lines], run_id=run_id)
+        return _lineages(db_path)[-len(lines):]
+
+    def test_two_distant_defects_of_one_class_keep_their_own_lineage(self):
+        db_path = self._workspace(with_catalog=False)
+        first = self._report(db_path, "r1", 3, 105)
+        self.assertNotEqual(first[0], first[1])
+        self.assertEqual(self._report(db_path, "r2", 5, 107), first)
+        self.assertEqual(self._report(db_path, "r3", 107, 5), first[::-1])
+        # One defect that moved a long way is still the same defect in a later run.
+        self.assertIn(self._report(db_path, "r4", 300)[0], first)
+
+    def test_a_lineage_another_defect_of_the_pass_took_is_not_shared(self):
+        db_path = self._workspace(with_catalog=False)
+        first = self._report(db_path, "r1", 3)[0]
+        # Line 105 comes first and takes the only known lineage; line 3 is three
+        # lines or less from its old row, and still must not join it.
+        second = self._report(db_path, "r2", 105, 3)
+        self.assertEqual(second[0], first)
+        self.assertNotEqual(second[1], first)
+        # The same report again changes nothing.
+        before = _lineages(db_path)
+        self._report(db_path, "r2", 105, 3)
+        self.assertEqual(_lineages(db_path), before)
+
+    def test_an_update_by_id_keeps_the_lineage_of_its_row(self):
+        db_path = self._workspace(with_catalog=False)
+        first = self._report(db_path, "r1", 3, 105)
+        self._report(db_path, "r2", 3)
+        # Line 90 is nearer to the other defect of r1; the row says which it is.
+        for line in (50, 90):
+            self._report(db_path, "r2", line, id=3)
+            self.assertEqual(_lineages(db_path), [*first, first[0]])
+
+    def test_defects_that_drift_together_do_not_swap_lineages(self):
+        db_path = self._workspace(with_catalog=False)
+        first = self._report(db_path, "r1", 10, 100)
+        self.assertEqual(self._report(db_path, "r2", 50, 140), first)
+        self.assertEqual(self._report(db_path, "r3", 90, 180), first)
+
 
 class WiringPinTest(unittest.TestCase):
     def test_write_findings_grounds_the_symbol(self):

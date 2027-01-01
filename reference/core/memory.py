@@ -567,13 +567,13 @@ def recall(
                 lineage,
                 {
                     "lineage_id": lineage,
-                    "occurrences": 0,
+                    "runs": set(),
                     "title": entry["title"],
                     "statuses": set(),
                     "filepath": entry["filepath"],
                 },
             )
-            slot["occurrences"] += 1
+            slot["runs"].add(entry["run_id"])  # a run with several passes writes several rows
             slot["statuses"].add(status)
 
     # A lineage seen once is just a finding; seen repeatedly it is a pattern the area
@@ -581,13 +581,13 @@ def recall(
     recurrent = [
         {
             "lineage_id": v["lineage_id"],
-            "occurrences": v["occurrences"],
+            "occurrences": len(v["runs"]),
             "title": v["title"],
             "filepath": v["filepath"],
             "statuses": sorted(v["statuses"]),
         }
         for v in lineage_counts.values()
-        if v["occurrences"] >= 2
+        if len(v["runs"]) >= 2
     ]
     recurrent.sort(key=lambda item: (-item["occurrences"], item["lineage_id"]))
 
@@ -704,7 +704,7 @@ def render_memory_for_agent(memory: Dict[str, Any]) -> str:
             "  Showing the most recent of each; the counts above are the full totals."
         )
 
-    # Recurrence is a structural fact (a count of rows sharing a validated lineage id),
+    # Recurrence is a structural fact (a count of runs sharing a validated lineage id),
     # so it belongs in the unfenced section -- but the titles are prose, so they travel
     # in the fenced block below rather than here.
     recurrent = memory.get("recurrent") or []

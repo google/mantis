@@ -338,6 +338,7 @@ def _build_executable(name: str, cfg: Dict[str, Any]) -> Callable[..., Any]:
         # repr, which escapes quotes inside stderr, so a `password='...'` assignment no
         # longer matches SecretScrubber's quoted-credential pattern and leaks. Only a
         # plain result (e.g. a bare string) with no such attributes falls back to str().
+        # Like run_sandbox: a failed or timed-out tool must not read as a clean result.
         _attrs = ("stdout", "output", "stderr")
         if any(hasattr(result, a) for a in _attrs):
             out_text = str(
@@ -348,7 +349,11 @@ def _build_executable(name: str, cfg: Dict[str, Any]) -> Callable[..., Any]:
             raw = f"{out_text}{sep}{err_text}"
         else:
             raw = str(result)
-        return wrap_untrusted_content(
+        code = getattr(result, "exit_code", None)
+        status = "" if code is None else f"exit={code}\n"
+        if getattr(result, "timed_out", False):
+            status = f"{name} timed out.\n{status}"
+        return status + wrap_untrusted_content(
             SecretScrubber.scrub(raw), filename=f"{name}_output"
         )
 

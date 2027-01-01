@@ -412,6 +412,8 @@ class GvisorEnvironment(BaseEnvironment):
     async def apply_patch(self, diff: str) -> str:
         await self._ensure()
 
+        from core.environments.patch_fallback import has_git_prefixes
+
         def _patch():
             rc, out = self._run_cmd(
                 [self.tool, "exec", "-i", self.container_name, "patch", "--batch", "--force", "-p1"],
@@ -419,7 +421,7 @@ class GvisorEnvironment(BaseEnvironment):
             )
             if rc in (126, 127) or "executable file not found" in out.lower():
                 return None  # no patch(1): the caller runs the python3 fallback
-            if rc != 0:
+            if rc != 0 and not has_git_prefixes(diff):
                 # -p0, not no -p at all: without it patch(1) looks for the basename
                 # and can change a file of the same name in another directory.
                 rc_retry, out_retry = self._run_cmd(
@@ -428,7 +430,6 @@ class GvisorEnvironment(BaseEnvironment):
                 )
                 if rc_retry == 0:
                     return f"exit=0\n{truncate_with_marker(out_retry, MAX_OUTPUT, what='patch output')}"
-                return f"exit={rc_retry}\n{truncate_with_marker(out_retry, MAX_OUTPUT, what='patch output')}"
             return f"exit={rc}\n{truncate_with_marker(out, MAX_OUTPUT, what='patch output')}"
 
         result = await asyncio.to_thread(_patch)
@@ -448,7 +449,7 @@ class GvisorEnvironment(BaseEnvironment):
             rc, out = self._run_cmd([self.tool, "exec", self.container_name, *fallback_argv(strip=1)])
             if rc in (126, 127) or "executable file not found" in out.lower():
                 return unavailable_message(self.image, out)
-            if rc != 0:
+            if rc != 0 and not has_git_prefixes(diff):
                 rc0, out0 = self._run_cmd([self.tool, "exec", self.container_name, *fallback_argv(strip=0)])
                 if rc0 == 0:
                     return f"exit=0\n{truncate_with_marker(out0, MAX_OUTPUT, what='patch output')}"

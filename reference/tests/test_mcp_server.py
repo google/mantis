@@ -307,6 +307,26 @@ class TestGateFailClosed(unittest.TestCase):
         self.assertFalse((self.repo / ".mantis").exists())
 
 
+class TestAmbiguousSymbols(unittest.TestCase):
+    def test_a_name_with_two_definitions_is_not_answered_for_one_of_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            for name in ("a", "b"):
+                (repo / f"{name}.py").write_text(
+                    f"def go():\n    only_{name}()\n\ndef only_{name}():\n    pass\n", encoding="utf-8")
+            state = mcp_server.MantisState(str(repo))
+            mcp_server.reindex(state)
+            for query in (mcp_server.find_callers, mcp_server.find_callees):
+                with self.subTest(query=query.__name__):
+                    out = query(state, "go")
+                    self.assertTrue(out.get("ambiguous"), out)
+                    self.assertFalse(out["resolved"])
+                    self.assertEqual(sorted(c["file_path"] for c in out["candidates"]), ["a.py", "b.py"])
+            out = mcp_server.find_callees(state, "go", filepath="b.py")
+            self.assertEqual([c["callee_name"] for c in out["results"]], ["only_b"])
+
+
 class TestGateVerdicts(unittest.TestCase):
     """The verdict ladder over a real index and findings database."""
 
@@ -407,6 +427,16 @@ class TestGateVerdicts(unittest.TestCase):
                 self.assertIn("not a path inside", out["error"])
         for kept in ("", "app.py"):
             self.assertEqual(mcp_server.get_findings(self.state, filepath=kept)["total"], 1)
+
+    def test_security_guidance_does_not_widen_a_refused_path(self):
+        self._write_finding("HIGH")
+        for refused in ("../other/app.py", "/etc/passwd", " app.py"):
+            with self.subTest(path=refused):
+                out = mcp_server.security_guidance(self.state, refused)
+                self.assertEqual(list(out), ["error"])
+                self.assertIn("not a path inside", out["error"])
+        for kept in ("", "app.py"):
+            self.assertIn("guidance_summary", mcp_server.security_guidance(self.state, kept))
 
     def test_closed_findings_do_not_gate(self):
         self._write_finding("CRITICAL", status="false_positive")

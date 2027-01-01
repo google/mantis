@@ -53,7 +53,7 @@ class PythonApplierTest(unittest.TestCase):
         self.repo.mkdir()
 
     def _run(self, diff: str, strip: int = 1):
-        (self.repo / PF.PATCH_FILE_NAME).write_text(diff, encoding="utf-8")
+        (self.repo / PF.PATCH_FILE_NAME).write_bytes(diff.encode("utf-8"))
         shutil.copy(self.script, self.repo / PF.PATCH_SCRIPT_NAME)
         p = subprocess.run([sys.executable, *PF.fallback_argv(strip=strip)[1:]], cwd=str(self.repo),
                            capture_output=True, text=True)
@@ -117,6 +117,83 @@ class PythonApplierTest(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertEqual((self.repo / "x.txt").read_text(), "x1\nx2\n", "the first file is not written when the second fails")
 
+    def test_two_sections_for_one_file_both_apply(self):
+        self._write("t.txt", "a\nb\nc\n")
+        diff = ("--- a/t.txt\n+++ b/t.txt\n@@ -1 +1 @@\n-a\n+A\n"
+                "--- a/t.txt\n+++ b/t.txt\n@@ -3 +3 @@\n-c\n+C\n")
+        rc, out = self._run(diff)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.repo / "t.txt").read_text(), "A\nb\nC\n")
+
+    def test_line_endings_of_a_crlf_file_are_kept(self):
+        target = self.repo / "w.txt"
+        target.write_bytes(b"a\r\nb\r\n")
+        rc, out = self._run("--- a/w.txt\n+++ b/w.txt\n@@ -1,2 +1,2 @@\n a\r\n-b\r\n+B\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(target.read_bytes(), b"a\r\nB\r\n")
+        # A diff converted to CRLF as a whole still applies to an LF file.
+        target.write_bytes(b"a\nb\n")
+        rc, out = self._run("--- a/w.txt\r\n+++ b/w.txt\r\n@@ -1,2 +1,2 @@\r\n a\r\n-b\r\n+B\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(target.read_bytes(), b"a\nB\n")
+        # The same for a CRLF file, whose lines then end in \r\r\n in the diff.
+        target.write_bytes(b"a\r\nb\r\n")
+        rc, out = self._run("--- a/w.txt\r\n+++ b/w.txt\r\n@@ -1,2 +1,2 @@\r\n a\r\r\n-b\r\r\n+B\r\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(target.read_bytes(), b"a\r\nB\r\n")
+
+    def test_a_hunk_body_that_looks_like_a_crlf_header_keeps_its_crs(self):
+        target = self.repo / "w.sql"
+        target.write_bytes(b"-- old\r\nb\r\n")
+        rc, out = self._run("--- a/w.sql\n+++ b/w.sql\n@@ -1,2 +1,2 @@\n--- old\r\n+++ new\r\n b\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(target.read_bytes(), b"++ new\r\nb\r\n")
+
+    def test_each_section_decides_on_its_own_crs(self):
+        lf, crlf = self.repo / "lf.txt", self.repo / "crlf.txt"
+        lf.write_bytes(b"a\n")
+        crlf.write_bytes(b"a\r\n")
+        rc, out = self._run("--- a/lf.txt\r\n+++ b/lf.txt\r\n@@ -1 +1 @@\r\n-a\r\n+A\r\n"
+                            "--- a/crlf.txt\n+++ b/crlf.txt\n@@ -1 +1 @@\n-a\r\n+A\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(lf.read_bytes(), b"A\n")
+        self.assertEqual(crlf.read_bytes(), b"A\r\n")
+
+    def test_a_new_crlf_file_after_a_converted_section_keeps_its_crs(self):
+        self._write("lf.txt", "a\n")
+        rc, out = self._run("--- a/lf.txt\r\n+++ b/lf.txt\r\n@@ -1 +1 @@\r\n-a\r\n+A\r\n"
+                            "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hi\r\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.repo / "new.txt").read_bytes(), b"hi\r\n")
+
+    def test_a_cr_on_one_header_line_only_is_not_a_converted_diff(self):
+        target = self.repo / "w.txt"
+        for ends in (("\r\n", "\n"), ("\n", "\r\n")):
+            target.write_bytes(b"a\r\n")
+            rc, out = self._run("--- a/w.txt%s+++ b/w.txt%s@@ -1 +1 @@\n-a\r\n+A\r\n" % ends)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(target.read_bytes(), b"A\r\n")
+
+    def test_a_diff_on_stdin_keeps_its_bytes(self):
+        target = self.repo / "w.txt"
+        target.write_bytes(b"\xe9\r\n")
+        p = subprocess.run([sys.executable, str(self.script), "-p1"], cwd=str(self.repo), capture_output=True,
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                           input=b"--- a/w.txt\n+++ b/w.txt\n@@ -1 +1 @@\n-\xe9\r\n+\xe8\r\n")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(target.read_bytes(), b"\xe8\r\n")
+
+    def test_a_section_sees_a_file_created_or_deleted_by_an_earlier_one(self):
+        create = "--- /dev/null\n+++ b/t.txt\n@@ -0,0 +1 @@\n+a\n"
+        modify = "--- a/t.txt\n+++ b/t.txt\n@@ -1 +1 @@\n-a\n+b\n"
+        rc, out = self._run(create + modify)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.repo / "t.txt").read_text(), "b\n")
+        rc, out = self._run("--- a/t.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-b\n" + modify)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("can't find file to patch: t.txt", out)
+        self.assertEqual((self.repo / "t.txt").read_text(), "b\n")
+
     def test_strip_zero_and_missing_file(self):
         self._write("z.txt", "a\n")
         rc, out = self._run("--- z.txt\n+++ z.txt\n@@ -1 +1 @@\n-a\n+b\n", strip=0)
@@ -146,6 +223,39 @@ class PythonApplierTest(unittest.TestCase):
 
         rc_escape, _ = self._run("--- a/../../escape.txt\n+++ b/../../escape.txt\n@@ -0,0 +1 @@\n+x\n")
         self.assertNotEqual(rc_escape, 0)
+
+
+class HasGitPrefixesTest(unittest.TestCase):
+    def test_every_form_of_a_git_header(self):
+        for diff in (
+            "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
+            "--- a/x.py\r\n+++ b/x.py\r\n",
+            "--- a/x.py\t2026-01-01\n+++ b/x.py\t2026-01-01\n",
+            "--- /dev/null\n+++ b/x.py\n",
+            "--- a/x.py\n+++ /dev/null\n",
+            '--- /dev/null\n+++ "b/caf\\303\\251.py"\n@@ -0,0 +1 @@\n+x\n',
+            '--- "a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"\n',
+            "diff --git a/__init__.py b/__init__.py\nnew file mode 100644\nindex 0000000..e69de29\n",
+            'diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\nnew file mode 100644\n',
+            'diff --git "a/q\\"q.py" "b/q\\"q.py"\nnew file mode 100644\n',
+            "--- x.py\n+++ x.py\n@@ -1,2 +1 @@\n-a\n-b\n+c\n--- a/y.py\n+++ b/y.py\n",
+        ):
+            self.assertTrue(PF.has_git_prefixes(diff), diff)
+            self.assertTrue(PF.has_git_prefixes(diff.encode()), diff)
+
+    def test_what_is_not_a_git_header(self):
+        for diff in (
+            "--- src/p.py\n+++ src/p.py\n@@ -1 +1 @@\n-a\n+b\n",
+            "--- a/b.py\n+++ a/b.py\n",
+            "diff --git a/b.py a/b.py\nnew file mode 100644\n",
+            "--- /dev/null\n+++ /dev/null\n",
+            "--- /dev/nullx\n+++ b/x.py\n",
+            "--- a/x.py\n+++ /dev/nullx\n",
+            # Hunk bodies: a removed "-- a/old" and an added "++ b/new", and a diff inside a file.
+            "--- src/p.py\n+++ src/p.py\n@@ -1 +1 @@\n--- a/old\n+++ b/new\n",
+            "--- t.md\n+++ t.md\n@@ -1,2 +1,2 @@\n-a\n\\ No newline at end of file\n+b\n diff --git a/x b/x\n",
+        ):
+            self.assertFalse(PF.has_git_prefixes(diff), diff)
 
 
 class _Res:
@@ -187,6 +297,17 @@ class MicrosandboxFallbackTest(unittest.TestCase):
         out = asyncio.run(env.apply_patch("--- a/b.py\n+++ a/b.py\n"))
         self.assertTrue(out.startswith("exit=0"), out)
 
+    def test_a_failed_retry_reports_the_first_error(self):
+        env = self._env([("patch -p1", _Res(1, "", "Hunk #1 FAILED at 3.")), ("patch -p0", _Res(1, "", "can't find file"))])
+        p1, p0 = (f"patch -p{n} -i {PF.PATCH_FILE_NAME} < /dev/null" for n in (1, 0))
+        # A git diff is not retried with -p0.
+        for diff, commands in (("--- a/a.py\n+++ b/a.py\n", [p1]), ("--- a.py\n+++ a.py\n", [p1, p0])):
+            env.commands.clear()
+            out = asyncio.run(env.apply_patch(diff))
+            self.assertTrue(out.startswith("exit=1"), out)
+            self.assertIn("Hunk #1 FAILED", out)
+            self.assertEqual(env.commands, commands)
+
     def test_no_patch_binary_runs_the_python_applier(self):
         env = self._env([("patch -p1", _Res(127, "", "sh: patch: not found")),
                          ("python3 " + PF.PATCH_SCRIPT_NAME, _Res(0, "patching file a.py\n"))])
@@ -207,9 +328,14 @@ class MicrosandboxFallbackTest(unittest.TestCase):
         env = self._env([("patch -p1", _Res(127)),
                          ("python3 " + PF.PATCH_SCRIPT_NAME + " -p1", _Res(1, "", "Hunk FAILED for a.py at line 3")),
                          ("python3 " + PF.PATCH_SCRIPT_NAME + " -p0", _Res(1, "", "can't find file to patch: a/a.py"))])
-        out = asyncio.run(env.apply_patch("--- a/a.py\n+++ b/a.py\n"))
-        self.assertTrue(out.startswith("exit=1"), out)
-        self.assertIn("Hunk FAILED for a.py", out)
+        p1, p0 = PF.fallback_command(strip=1), PF.fallback_command(strip=0)
+        # Only a diff without git prefixes is retried with -p0.
+        for diff, commands in (("--- a/a.py\n+++ b/a.py\n", [p1]), ("--- a.py\n+++ a.py\n", [p1, p0])):
+            env.commands.clear()
+            out = asyncio.run(env.apply_patch(diff))
+            self.assertTrue(out.startswith("exit=1"), out)
+            self.assertIn("Hunk FAILED for a.py", out)
+            self.assertEqual(env.commands[1:], commands)
 
 
 class GvisorFallbackTest(unittest.TestCase):
@@ -267,6 +393,69 @@ class GvisorFallbackTest(unittest.TestCase):
             self.assertTrue(out.startswith("exit=0"), out)
             self.assertIn("False", (Path(tmp) / "src/app/config.py").read_text(encoding="utf-8"))
             self.assertEqual((Path(tmp) / "config.py").read_text(encoding="utf-8"), src)
+
+    @unittest.skipUnless(shutil.which("patch"), "no patch(1) on this host")
+    def test_a_failed_git_diff_keeps_its_error_and_leaves_no_b_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "a.py").write_text("other\n", encoding="utf-8")
+            env = self._env([])
+
+            def _run_cmd(argv, stdin=None, timeout=None):
+                env.calls.append(argv[argv.index("patch"):])
+                res = subprocess.run(argv[argv.index("patch"):], input=stdin, cwd=tmp,
+                                     capture_output=True, text=True)
+                return res.returncode, res.stdout + res.stderr
+            env._run_cmd = _run_cmd
+            hunk = "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+            out = asyncio.run(env.apply_patch(hunk))
+            self.assertTrue(out.startswith("exit=1"), out)
+            self.assertIn("1 out of 1 hunk", out)
+            self.assertEqual(env.calls, [["patch", "--batch", "--force", "-p1"]])
+            new_file = "--- /dev/null\n+++ b/a.py\n@@ -0,0 +1 @@\n+x = 2\n"
+            out = asyncio.run(env.apply_patch(new_file))
+            self.assertFalse(out.startswith("exit=0"), out)
+            self.assertFalse((Path(tmp) / "b").exists())
+
+    def test_a_failed_git_diff_is_not_retried_by_the_python_applier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "x").mkdir()
+            (Path(tmp) / "src").mkdir()
+            (Path(tmp) / "src/p.py").write_text("-- a/old\n", encoding="utf-8")
+            (Path(tmp) / PF.PATCH_SCRIPT_NAME).write_text(PF.PYTHON_PATCH_SCRIPT, encoding="utf-8")
+            env = self._env([])
+
+            def _run_cmd(argv, stdin=None, timeout=None):
+                if "patch" in argv:
+                    return 127, "exec: patch: not found"
+                (Path(tmp) / PF.PATCH_FILE_NAME).write_text(env.written[PF.PATCH_FILE_NAME], encoding="utf-8")
+                res = subprocess.run([sys.executable, *argv[argv.index("python3") + 1:]], cwd=tmp,
+                                     capture_output=True, text=True)
+                return res.returncode, res.stdout + res.stderr
+            env._run_cmd = _run_cmd
+            out = asyncio.run(env.apply_patch("--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+hi\n"))
+            self.assertTrue(out.startswith("exit=1"), out)
+            self.assertFalse((Path(tmp) / "b").exists())
+            out = asyncio.run(env.apply_patch(
+                "--- src/p.py\n+++ src/p.py\n@@ -1 +1 @@\n--- a/old\n+++ b/new\n"))
+            self.assertTrue(out.startswith("exit=0"), out)
+            self.assertEqual((Path(tmp) / "src/p.py").read_text(encoding="utf-8"), "++ b/new\n")
+
+    @unittest.skipUnless(shutil.which("patch"), "no patch(1) on this host")
+    def test_a_hunk_body_that_looks_like_a_git_header_is_still_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "src").mkdir()
+            (Path(tmp) / "src/p.py").write_text("-- a/old\n", encoding="utf-8")
+            env = self._env([])
+
+            def _run_cmd(argv, stdin=None, timeout=None):
+                res = subprocess.run(argv[argv.index("patch"):], input=stdin, cwd=tmp,
+                                     capture_output=True, text=True)
+                return res.returncode, res.stdout + res.stderr
+            env._run_cmd = _run_cmd
+            out = asyncio.run(env.apply_patch(
+                "--- src/p.py\n+++ src/p.py\n@@ -1 +1 @@\n--- a/old\n+++ b/new\n"))
+            self.assertTrue(out.startswith("exit=0"), out)
+            self.assertEqual((Path(tmp) / "src/p.py").read_text(encoding="utf-8"), "++ b/new\n")
 
     def test_neither_available(self):
         env = self._env([("patch", (127, "")), (PF.PATCH_SCRIPT_NAME, (127, "python3: not found"))])
