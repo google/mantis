@@ -99,6 +99,84 @@ class TestExport(unittest.TestCase):
         self.assertEqual(posture, ["dynamic_confirmed"])
         self.assertEqual(exported, posture)
 
+    def test_paths_of_a_sub_directory_or_parent_scan_are_relative_to_the_repo(self):
+        from core.database import record_run
+
+        db = os.path.join(self.tmp, "roots.db")
+        init_db(db)
+        for run_id, root, path in (("sub", "src", "app.py"), ("full", "", "src/util.py"), ("full", "", "top.py")):
+            record_run(db, run_id, "m", metadata={"target_root": os.path.join(self.repo, root).rstrip("/")})
+            write_findings(db, path, [{"title": f"XSS in {path}", "severity": "HIGH", "description": "d",
+                                       "line_numbers": [4], "filepath": path, "cwe": "CWE-79",
+                                       "code_paths": [f"{path}:4"]}], run_id=run_id)
+
+        def exported(root):
+            shutil.rmtree(self.out, ignore_errors=True)
+            K.export_knowledge(db, os.path.join(root, K.KNOWLEDGE_DIR), repo_root=root)
+            lines = Path(root, K.KNOWLEDGE_DIR, K.FINDINGS).read_text().splitlines()
+            return [(r["filepath"], r["code_paths"]) for r in map(json.loads, lines)]
+
+        self.assertEqual(exported(self.repo), [("src/app.py", ["src/app.py:4"]), ("src/util.py", ["src/util.py:4"]),
+                                               ("top.py", ["top.py:4"])])
+        self.assertEqual(exported(os.path.join(self.repo, "src")),
+                         [("app.py", ["app.py:4"]), ("util.py", ["util.py:4"])])
+
+    def exported_from(self, root, *rows):
+        """What an export at `root` holds of `rows`: (run root, filepath, code_paths, extra columns)."""
+        from core.database import record_run
+
+        tmp = tempfile.mkdtemp(dir=self.tmp)
+        db = os.path.join(tmp, "k.db")
+        init_db(db)
+        for n, (run_root, path, code_paths, extra) in enumerate(rows):
+            record_run(db, f"run-{n}", "m", metadata={"target_root": run_root})
+            conn = K._connect(db)
+            cols = {"run_id": f"run-{n}", "filepath": path, "title": "XSS", "status": "confirmed",
+                    "code_paths": json.dumps(code_paths), **extra}
+            conn.execute(f"INSERT INTO findings ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                         tuple(cols.values()))
+            conn.commit()
+            conn.close()
+        K.export_knowledge(db, os.path.join(tmp, "out"), repo_root=root)
+        lines = Path(tmp, "out", K.FINDINGS).read_text().splitlines()
+        return [(r["filepath"], r["code_paths"]) for r in map(json.loads, lines)]
+
+    def test_a_row_outside_the_repo_does_not_replace_one_inside_it(self):
+        src = os.path.join(self.repo, "src")
+        for same in ({"signature": "5160000000000000"}, {"lineage_id": "lin-1"}):
+            with self.subTest(same=same):
+                self.assertEqual(self.exported_from(src, (src, "app.py", [], same), (self.repo, "app.py", [], same)),
+                                 [("app.py", [])])
+
+    def test_only_file_references_in_code_paths_are_rebased(self):
+        src = os.path.join(self.repo, "src")
+        kept = ["parse_token", "UserView.get", "Auth::parse_token", "https://example.com/api", "/api/users",
+                "GET /api/users", "GET /api/users -> get_user()", "GET /users/:id", "users/:id",
+                "app.py:10 -> util.py:20", "app.py:10->util.py:20", "reads the token: then runs it"]
+        files = ["app.py", "gone.py:4", "gone.py:L42", "gone.py:42-50", "gone.py:42:col", "auth.cpp:Auth::parse_token",
+                 "my dir/gone.py:4", "lib/gone.py"]
+        paths = kept + files + [os.path.join(self.repo, "top.py:10"), "../top.py:3"]
+        want = kept + [f"src/{x}" for x in files] + ["top.py:10", "top.py:3"]
+        self.assertEqual(self.exported_from(self.repo, (src, "app.py", paths, {})), [("src/app.py", want)])
+
+    def test_code_paths_outside_the_repo_are_dropped(self):
+        src = os.path.join(self.repo, "src")
+        paths = ["src/util.py:4", "app.py:10", os.path.join(self.repo, "top.py:10"),
+                 os.path.join(src, "app.py:2"), "/api/users", "parse_token"]
+        self.assertEqual(self.exported_from(src, (self.repo, "src/util.py", paths, {})),
+                         [("util.py", ["util.py:4", "app.py:2", "/api/users", "parse_token"])])
+
+    def test_a_nul_in_a_code_path_does_not_stop_the_export(self):
+        self.assertEqual(self.exported_from(self.repo, (self.repo, "top.py", ["/foo\x00bar"], {})),
+                         [("top.py", ["/foobar"])])
+
+    def test_a_colon_in_a_directory_name_is_not_a_line_suffix(self):
+        root = os.path.join(self.repo, "dir:1")
+        os.makedirs(root)
+        Path(root, "app.py").write_text("x = 1\n")
+        self.assertEqual(self.exported_from(root, (self.repo, "dir:1/app.py", ["dir:1/app.py:4"], {})),
+                         [("app.py", ["app.py:4"])])
+
     def test_export_writes_every_file_scrubbed_and_relative(self):
         counts = K.export_knowledge(self.db, self.out, repo_root=self.repo)
         self.assertEqual(counts["findings"], 3)
