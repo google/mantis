@@ -2906,6 +2906,83 @@ class TestThirdRoundAuditRegressions(unittest.TestCase):
             self.assertNotIn("..", Path(f).name)
         self.assertFalse(Path("/tmp/mantis_okf_escape.md").exists())
 
+    def test_okf_export_scrubs_credentials_in_concept_id_and_keeps_index_links_valid(self):
+        """Credentials in concept_id must not land in exported filenames or break index.md links (#279)."""
+        import hashlib
+        from core.database import _okf_slug, export_okf_bundle, init_db, record_okf_concept
+
+        db_path = str(self.tmp_path / "okf_creds.db")
+        init_db(db_path)
+
+        aws_key_a = "AKIA" + "A" * 16
+        aws_key_b = "AKIA" + "B" * 16
+        concepts = [
+            {
+                "concept_id": f"entities/{aws_key_a}",
+                "type": "Component Entity",
+                "title": "AWS Key A Entity",
+                "body_markdown": "Body A",
+            },
+            {
+                "concept_id": f"entities/{aws_key_b}",
+                "type": "Component Entity",
+                "title": "AWS Key B Entity",
+                "body_markdown": "Body B",
+            },
+            {
+                # Slugification/suffix lengthening can turn near-matches into scrubber patterns.
+                "concept_id": "entities/sk!ant!12345678901234567890",
+                "type": "Component Entity",
+                "title": "Synthesized Token Entity",
+                "body_markdown": "Body C",
+            },
+            {
+                "concept_id": "entities/sk-ant-123456789012345",
+                "type": "Component Entity",
+                "title": "Hash-Lengthened Token Entity",
+                "body_markdown": "Body D",
+            },
+            {
+                "concept_id": "entities/crypto_vault",
+                "type": "Component Entity",
+                "title": "Normal Entity",
+                "body_markdown": "Body Normal",
+            },
+        ]
+        for c in concepts:
+            record_okf_concept(db_path, "r_creds", c)
+
+        out_dir = self.tmp_path / "bundle_creds"
+        exported = export_okf_bundle(db_path, str(out_dir))
+        out_real = out_dir.resolve()
+        rel_exported = {
+            os.path.relpath(f, str(out_real)).replace("\\", "/") for f in exported
+        }
+
+        # All 5 concepts plus index.md must be written as distinct files (no collision
+        # between two concept_ids differing only by credential).
+        concept_rel_files = rel_exported - {"index.md"}
+        self.assertEqual(len(concept_rel_files), len(concepts), sorted(concept_rel_files))
+
+        # Raw credentials must never appear in any exported path or in index.md.
+        index_text = (out_real / "index.md").read_text(encoding="utf-8")
+        for secret in (aws_key_a, aws_key_b):
+            self.assertNotIn(secret, index_text)
+            for rel_path in rel_exported:
+                self.assertNotIn(secret, rel_path, f"Raw credential leaked into filename: {rel_path}")
+
+        # Every link in index.md must resolve to an exported file on disk.
+        linked = re.findall(r"^\* \[[^\]]+\]\(([^)]+)\)", index_text, flags=re.MULTILINE)
+        self.assertEqual(len(linked), len(concepts), index_text)
+        self.assertEqual(set(linked), concept_rel_files)
+        for rel_link in linked:
+            self.assertTrue((out_real / rel_link).is_file(), f"Broken index.md link: {rel_link}")
+
+        # Normal concept_ids keep their exact existing filename for round-trip compatibility.
+        expected_normal_hash = hashlib.sha256(b"entities/crypto_vault").hexdigest()[:8]
+        self.assertEqual(_okf_slug("entities/crypto_vault"), f"entities/crypto_vault-{expected_normal_hash}.md")
+        self.assertIn(f"entities/crypto_vault-{expected_normal_hash}.md", concept_rel_files)
+
     # --- 6. Seed-prompt format-spec DoS -------------------------------------------
 
     def test_seed_prompt_validator_never_formats(self):
