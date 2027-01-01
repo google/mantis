@@ -112,6 +112,30 @@ class UpdateFindingStatusByIdTest(_DbTest):
         self.assertEqual(set(_statuses_by_title(self.db).values()), {"reported"})
 
 
+class LearningEvidenceTest(_DbTest):
+    def test_only_a_cited_finding_keeps_high_confidence(self):
+        from core.database import read_learnings
+        from tools.research_tools import record_learning
+
+        write_findings(self.db, "", [_finding("real", "app/login.py")], run_id="r1")
+        fid = read_findings(self.db, run_id="r1")[0]["id"]
+        update_finding_status_by_id(self.db, fid, "r1", "confirmed")
+        self.install_ctx()
+        for evidence, confidence in (
+            (f"finding #{fid}", "high"),
+            (f"finding {fid} confirmed", "high"),
+            (f"finding_id={fid}", "high"),
+            (str(fid), "high"),
+            (f"app/login.py:{fid}", "medium"),
+            (f"turn {fid} read the caller", "medium"),
+            (f"finding #{fid + 1}", "medium"),
+        ):
+            with self.subTest(evidence=evidence):
+                record_learning({"learning": evidence, "confidence": "high", "evidence": evidence})
+                saved = next(r for r in read_learnings(self.db) if r["learning"] == evidence)
+                self.assertIn(f"confidence:{confidence}", saved["tags"])
+
+
 class ReadFindingsScopePathTest(_DbTest):
     def setUp(self):
         super().setUp()
