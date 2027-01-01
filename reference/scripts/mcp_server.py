@@ -407,9 +407,11 @@ def security_guidance(state: MantisState, filepath: str, full: bool = False) -> 
         return {"hint": "No knowledge database yet. Run mantis_scan_change to build one."}
     from core.database import query_security_guidance
 
-    return query_security_guidance(
-        state.db_path, state.rel(filepath), full=full, target_root=str(state.repo)
-    )
+    rel = state.rel(filepath) if filepath else ""
+    if filepath and not rel:
+        # An empty path means the whole repository, so a refused path must not become one.
+        return {"error": f"filepath {filepath!r} is not a path inside the repository."}
+    return query_security_guidance(state.db_path, rel, full=full, target_root=str(state.repo))
 
 
 # Operator resolutions. The operator owns the repository and the database;
