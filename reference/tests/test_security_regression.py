@@ -721,6 +721,7 @@ class TestUntrustedContentFramingAndScrubbing(unittest.IsolatedAsyncioTestCase):
             "query_lineage",
             "record_regression_check",
             "get_prior_poc",
+            "todo",
         }
 
         classified = returns_untrusted | returns_harness

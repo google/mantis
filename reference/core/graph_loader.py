@@ -38,6 +38,7 @@ from core.prompts import (
     STAGE_PROMPTS,
     THREAT_MODELER_PREFIX_STEM_ADDENDUM,
     get_stage_prompt,
+    with_todo_guidance,
 )
 
 
@@ -5565,6 +5566,7 @@ def load_workflow_from_json(
                 instruction = node_cfg.system_prompt
             else:
                 instruction = get_stage_prompt(node_id, node_cfg.skill or "")
+            instruction = with_todo_guidance(instruction, node_cfg.tools)
             agent_tools = tools_list
 
             schema_cls = None

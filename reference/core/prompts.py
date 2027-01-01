@@ -351,6 +351,19 @@ SKILL_TO_STAGE: Final[dict[str, str]] = {
 }
 
 
+TODO_TOOL_GUIDANCE = (
+    "Before you start, break your task into explicit steps and record them with the todo tool. "
+    "Work through them one at a time, updating the list as each step starts and finishes."
+)
+
+
+def with_todo_guidance(instruction: str, tool_names) -> str:
+    """Appends TODO_TOOL_GUIDANCE when the stage has the todo tool."""
+    if "todo" not in tool_names or TODO_TOOL_GUIDANCE in instruction:
+        return instruction
+    return f"{instruction.rstrip()}\n\n{TODO_TOOL_GUIDANCE}"
+
+
 def get_stage_prompt(node_id: str, skill_name: str = "") -> str:
     """Retrieves the minimal system prompt for a stage node."""
     if node_id in STAGE_PROMPTS:
