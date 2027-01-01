@@ -605,7 +605,7 @@ def _unescape_git_path(raw: str, *, strip_prefix: bool = True) -> str:
                 break
             if ch == "\\" and i + 1 < len(text):
                 nxt = text[i + 1]
-                if nxt in "01234567" and i + 3 < len(text) and all(c in "01234567" for c in text[i + 1:i + 4]):
+                if nxt in "0123" and i + 3 < len(text) and all(c in "01234567" for c in text[i + 1:i + 4]):
                     out.append(int(text[i + 1:i + 4], 8))
                     i += 4
                     continue

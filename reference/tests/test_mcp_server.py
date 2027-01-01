@@ -142,6 +142,14 @@ class TestParseUnifiedDiff(unittest.TestCase):
         self.assertEqual(mcp_server.parse_unified_diff("not a diff at all"), {})
         self.assertEqual(mcp_server.parse_unified_diff("+++ \n@@ junk @@\n+x"), {})
 
+    def test_out_of_range_octal_escape_never_raises(self):
+        self.assertEqual(mcp_server._unescape_git_path('"b/\\400"'), "\\400")
+        self.assertEqual(mcp_server._unescape_git_path('"b/\\777.py"'), "\\777.py")
+        self.assertEqual(mcp_server._unescape_git_path('"b/\\303\\251.py"'), "\u00e9.py")
+        for fn in (mcp_server.parse_unified_diff, mcp_server.parse_unified_diff_hunks):
+            with self.subTest(fn=fn.__name__):
+                fn('+++ "b/\\400"\n')
+
     def test_preserves_leading_and_trailing_spaces_in_header_paths(self):
         # Git does not quote a path that only has edge spaces; only the tab
         # delimiter and line ending are not part of the name.
