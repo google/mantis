@@ -684,7 +684,12 @@ def select_scan_files(
     repo_real = state.repo.resolve()
     for f in changed:
         r = state.rel(f)
-        if not r or r in seen:
+        if not r:
+            if non_scannable_out is not None:
+                # A refused path is unaudited and must remain visible to the gate.
+                non_scannable_out.append((f, SCAN_REFUSED))
+            continue
+        if r in seen:
             continue
         seen.add(r)
         verdict = _classify_changed_path(state.repo, repo_real, r)
