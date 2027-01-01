@@ -529,5 +529,33 @@ class StageModelCallbackTest(unittest.TestCase):
                 current_run_context.reset(tok)
 
 
+class RecordLearningConfidenceTagTest(unittest.TestCase):
+    def test_a_confidence_tag_cannot_claim_high_without_a_confirmed_finding(self):
+        from core.context import RunContext, current_run_context
+        from tools.research_tools import record_learning as record_learning_tool
+
+        cases = (
+            ("field and tag", {"confidence": "high", "tags": ["confidence:high"]}, "confidence:medium"),
+            ("tag only", {"tags": [" confidence:high "]}, "confidence:medium"),
+            ("low tag", {"tags": ["confidence:low"]}, "confidence:low"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "knowledge.db")
+            init_db(db)
+            ctx = RunContext(jail_dir=tmp, db_path=db, run_id="run-conf")
+            tok = current_run_context.set(ctx)
+            try:
+                for text, extra, _ in cases:
+                    out = record_learning_tool({"category": "general", "learning": text, **extra})
+                    self.assertIn("SUCCESS", out)
+            finally:
+                current_run_context.reset(tok)
+            stored = {row["learning"]: row["tags"] for row in read_learnings(db, run_id="run-conf")}
+            for text, _, expected in cases:
+                with self.subTest(case=text):
+                    confs = [t for t in stored[text] if t.strip().startswith("confidence:")]
+                    self.assertEqual(confs, [expected])
+
+
 if __name__ == "__main__":
     unittest.main()

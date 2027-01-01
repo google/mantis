@@ -2416,7 +2416,17 @@ def record_learning(learning: LearningInput) -> str:
 
         cat = str(raw_dict.get("category") or target_stage or "general").strip() or "general"
         tags: list[str] = [str(t) for t in (raw_dict.get("tags") or []) if str(t).strip()]
-        conf = str(raw_dict.get("confidence") or "").strip().lower()
+        # A `confidence:` tag is read back as the learning's confidence, so it goes
+        # through the same check as the field instead of being stored as given.
+        tag_confs = [
+            t.strip()[len("confidence:"):].strip().lower()
+            for t in tags
+            if t.strip().lower().startswith("confidence:")
+        ]
+        tags = [t for t in tags if not t.strip().lower().startswith("confidence:")]
+        conf = str(raw_dict.get("confidence") or "").strip().lower() or next(
+            (c for c in tag_confs if c), ""
+        )
         ev_str = str(raw_dict.get("evidence") or "").strip()
         if conf == "high":
             has_confirmed_ref = False
