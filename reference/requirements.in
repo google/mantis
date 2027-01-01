@@ -1,11 +1,11 @@
-google-adk==2.14.1
-litellm==1.110.1
+google-adk==2.17.1
+litellm==1.114.1
 pydantic>=2.14.4
-microsandbox==0.7.16
-pyyaml==6.0.3
-google-cloud-aiplatform==2.10.0
+microsandbox==0.8.5
+pyyaml==6.0.5
+google-cloud-aiplatform==2.13.0
 anthropic
-tree-sitter==0.26.1
+tree-sitter==0.27.0
 # Keep tree-sitter-language-pack pinned to 1.20.0: 1.21+ dropped bundled
 # offline grammars and fetches unhashed parser binaries from GitHub at runtime.
 tree-sitter-language-pack==1.20.0
@@ -19,7 +19,7 @@ opentelemetry-exporter-otlp-proto-http==1.45.2
 # Keep these at or above the first fixed release; pip-compile carries them into
 # requirements.txt with hashes.
 aiohttp>=3.14.4
-certifi>=2026.10.18
-filelock>=4.3.0
+certifi>=2026.11.20
+filelock>=4.6.2
 joserfc>=1.7.6
-multidict>=6.9.1
+multidict>=7.3.0
