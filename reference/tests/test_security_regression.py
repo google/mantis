@@ -6681,6 +6681,26 @@ class TestWhatEarlierRunsFoundReachesTheNextRun(unittest.TestCase):
         self.assertEqual(memory["recurrent"][0]["lineage_id"], "lin-jwt-1")
         self.assertEqual(memory["recurrent"][0]["occurrences"], 3)
 
+    def test_passes_of_one_run_are_not_recurrence(self):
+        from core.database import write_findings
+        from core.memory import recall
+
+        db = self._db()
+
+        def report(run, pass_index):
+            write_findings(
+                db, "svc/auth.py", [self._finding("JWT signature not verified", lineage_id="lin-jwt-1")],
+                run_id=run, status="confirmed", pass_index=pass_index,
+            )
+
+        report("run_one", 1)
+        report("run_one", 2)
+        memory = recall(db)
+        self.assertEqual(len(memory["confirmed"]), 2)
+        self.assertEqual(memory["recurrent"], [])
+        report("run_two", 1)
+        self.assertEqual([r["occurrences"] for r in recall(db)["recurrent"]], [2])
+
     def test_no_history_is_distinguishable_from_nothing_found(self):
         """Opposite facts that an empty list would conflate.
 
