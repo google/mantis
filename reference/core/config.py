@@ -1337,10 +1337,13 @@ class MantisEmptyResponseError(RuntimeError):
 # day on a prompt the model will never fill.
 DEFAULT_EMPTY_TURN_MAX_ATTEMPTS = 6
 
-# How many consecutive identical non-transient MantisStreamInterruptedError
-# failures one request may draw before failing fast instead of burning the full
-# patience window on a deterministic server-side stream/tool-parser error.
+# How many non-transient MantisStreamInterruptedError failures one request may
+# draw in total (across identical or shifting error messages) before failing
+# fast instead of burning the full patience window on a deterministic
+# server-side stream or tool-parser/validation error.
 DEFAULT_REPEATED_STREAM_ERROR_MAX_ATTEMPTS = 3
+
+_TRANSIENT_STREAM_HTTP_STATUSES = (408, 429, 500, 502, 503, 504, 529)
 
 _TRANSIENT_STREAM_ERROR_TOKENS = frozenset({
     "timeout",
@@ -1351,6 +1354,10 @@ _TRANSIENT_STREAM_ERROR_TOKENS = frozenset({
     "server disconnected",
     "incomplete chunked read",
     "unexpected eof",
+    # LiteLLM's CustomStreamWrapper maps a clean EOF without finish_reason to
+    # an unchained APIConnectionError(500) with only Stop(Async)Iteration on
+    # __context__, so the transport-class check cannot see it.
+    "stream ended before a finish_reason",
     "sockettimeout",
     "remotepathreset",
     "broken pipe",
@@ -1379,14 +1386,21 @@ _TRANSIENT_STREAM_EXC_NAMES = frozenset({
 _STREAM_CHUNK_COUNT_RE = re.compile(r"\bafter \d+ chunk\(s\)")
 
 
+def _response_http_status(e: Exception) -> Optional[int]:
+    resp = getattr(e, "response", None)
+    resp_status = getattr(resp, "status_code", None) if resp is not None else None
+    return resp_status if isinstance(resp_status, int) else None
+
+
 def _stream_interrupted_circuit_key(e: Exception) -> Optional[str]:
-    """Returns a normalized dedupe key for repeated non-transient mid-stream
-    failures (e.g. deterministic tool-parser crashes like `Incomplete ATEM tool
-    call`), or None for transient transport, timeout, rate-limit, 5xx, or memory
-    errors that should keep full retry patience."""
+    """Returns a normalized dedupe key for non-transient mid-stream failures
+    (e.g. deterministic tool-parser or tool-argument schema rejections), or
+    None for transient transport, timeout, rate-limit, 5xx, or memory errors
+    that should keep full retry patience."""
     if not isinstance(e, MantisStreamInterruptedError):
         return None
     seen: set[int] = set()
+    skipped_wrappers: set[int] = set()
     queue: list[BaseException] = [e]
     while queue:
         curr = queue.pop(0)
@@ -1398,10 +1412,52 @@ def _stream_interrupted_circuit_key(e: Exception) -> Optional[str]:
         if any(cls.__name__ in _TRANSIENT_STREAM_EXC_NAMES for cls in type(curr).__mro__):
             return None
         if isinstance(curr, Exception):
-            if is_rate_limit_error(curr) or _is_timeout_error(curr):
-                return None
-            if _http_status_of(curr) in (408, 429, 500, 502, 503, 504, 529):
-                return None
+            exc_name = type(curr).__name__
+            status = _http_status_of(curr)
+            orig = getattr(curr, "original_exception", None)
+            orig_raw_status = getattr(orig, "status_code", None) if orig is not None else None
+            resp_status = _response_http_status(curr)
+            # LiteLLM's MidStreamFallbackError copies original_exception.status_code
+            # (or defaults to 503 when absent) and attaches a synthetic
+            # httpx.Response with that same status. When it wraps a concrete
+            # Exception, skip its own synthetic 500/503 (including
+            # is_rate_limit_error's 503 check) and fall through so the BFS
+            # judges original_exception / __cause__ / __context__ directly.
+            if (
+                exc_name == "MidStreamFallbackError"
+                and isinstance(orig, Exception)
+                and orig is not curr
+                and id(orig) not in skipped_wrappers
+                and status in (500, 503)
+                and (
+                    (status == 503 and orig_raw_status is None)
+                    or (isinstance(orig_raw_status, int) and orig_raw_status == status)
+                )
+                and (
+                    resp_status is None
+                    or resp_status == status
+                    or resp_status not in _TRANSIENT_STREAM_HTTP_STATUSES
+                )
+            ):
+                skipped_wrappers.add(id(curr))
+            else:
+                if status in _TRANSIENT_STREAM_HTTP_STATUSES:
+                    # LiteLLM's APIConnectionError hardcodes status_code=500
+                    # (with no response) when wrapping post-200 SSE errors.
+                    # Match the exact class name so timeout subclasses stay
+                    # transient, and still honor any real transient error code
+                    # or response status.
+                    if exc_name == "APIConnectionError" and status == 500:
+                        code = getattr(curr, "code", None)
+                        if (
+                            isinstance(code, int)
+                            and code in _TRANSIENT_STREAM_HTTP_STATUSES
+                        ) or resp_status in _TRANSIENT_STREAM_HTTP_STATUSES:
+                            return None
+                    else:
+                        return None
+                if is_rate_limit_error(curr) or _is_timeout_error(curr):
+                    return None
         for nxt in (
             getattr(curr, "original_exception", None),
             getattr(curr, "__cause__", None),
@@ -1429,6 +1485,86 @@ def _copy_with_updates(obj: Any, **updates: Any) -> Any:
     for k, v in updates.items():
         setattr(cloned, k, v)
     return cloned
+
+
+_STREAM_ERROR_NUDGE_MAX_CHARS = 500
+_STREAM_ERROR_MAX_NUDGES = 3
+_STREAM_ERROR_WRAPPER_PREFIXES = (
+    "litellm.MidStreamFallbackError: ",
+    "litellm.APIConnectionError: ",
+    "APIConnectionError: ",
+)
+_STREAM_ERROR_REPEAT_NUDGE = (
+    "Your previous response failed mid-stream again with the same error and was "
+    "discarded. Re-check the declared tool schema and argument types (or send a "
+    "smaller, simpler valid call) and try again."
+)
+
+
+def _format_stream_error_detail(e: Exception) -> str:
+    """Returns a sanitized, bounded summary of the innermost stream error."""
+    from core.llm_gateway import sanitize_egress_text
+
+    seen: set[int] = set()
+    curr: BaseException = e
+    best = str(e).strip()
+    while id(curr) not in seen:
+        seen.add(id(curr))
+        nxt = getattr(curr, "original_exception", None)
+        if not isinstance(nxt, Exception) or id(nxt) in seen:
+            break
+        curr = nxt
+        text = str(curr).strip()
+        if text:
+            best = text
+    for prefix in _STREAM_ERROR_WRAPPER_PREFIXES:
+        if best.startswith(prefix):
+            best = best[len(prefix):].lstrip()
+    # Scrub before truncating so a secret crossing the cap is still redacted.
+    clean = sanitize_egress_text(best).strip()
+    if len(clean) > _STREAM_ERROR_NUDGE_MAX_CHARS:
+        clean = clean[: _STREAM_ERROR_NUDGE_MAX_CHARS - 3] + "..."
+    return clean or "unknown mid-stream error"
+
+
+def _with_stream_error_nudge(
+    llm_request: Any,
+    detail: str,
+    *,
+    repeated: bool = False,
+) -> Tuple[Any, bool]:
+    """Returns a shallow copy of ``llm_request`` with a recovery nudge appended
+    as a new user message, leaving the caller's ``contents`` and existing prefix
+    untouched. Returns ``(llm_request, False)`` if ``contents`` is absent or
+    the exact nudge is already the last message."""
+    try:
+        from google.genai import types
+
+        contents = getattr(llm_request, "contents", None)
+        if contents is None:
+            return llm_request, False
+        if repeated:
+            nudge_text = _STREAM_ERROR_REPEAT_NUDGE
+        else:
+            nudge_text = (
+                "Your previous response failed mid-stream before completing and "
+                f"was discarded. Reported error: {detail}\n"
+                "If this came from a malformed tool call or invalid argument, "
+                "check the declared tool schema and argument types and retry "
+                "with a valid call (or a smaller valid call). Otherwise, retry "
+                "your response cleanly."
+            )
+        appended = list(contents)
+        if appended:
+            last_parts = getattr(appended[-1], "parts", None) or []
+            if any(getattr(part, "text", None) == nudge_text for part in last_parts):
+                return llm_request, False
+        appended.append(
+            types.Content(role="user", parts=[types.Part.from_text(text=nudge_text)])
+        )
+        return _copy_with_updates(llm_request, contents=appended), True
+    except Exception:
+        return llm_request, False
 
 
 def _strip_changed_only_tools_for_request(llm_request: Any) -> Any:
@@ -5128,8 +5264,9 @@ class ResilientLiteLlm(LiteLlm):
         start_time = time.time()
         attempt = 0
         empty_turns = 0
-        last_stream_err_key: Optional[str] = None
+        last_nudged_stream_err_key: Optional[str] = None
         repeated_stream_err_count = 0
+        stream_err_nudges = 0
         auth_refreshed = False
         schema_error_retried = False
         invalid_json_retried = False
@@ -5554,23 +5691,43 @@ class ResilientLiteLlm(LiteLlm):
                     append_empty_turn_nudge(active_request)
                 stream_err_key = _stream_interrupted_circuit_key(e)
                 if stream_err_key is not None:
-                    if stream_err_key == last_stream_err_key:
-                        repeated_stream_err_count += 1
-                    else:
-                        last_stream_err_key = stream_err_key
-                        repeated_stream_err_count = 1
+                    # Count total non-transient mid-stream failures for this
+                    # turn so neither a slightly different error after a nudge
+                    # nor an intervening transient error resets the cap.
+                    repeated_stream_err_count += 1
                     if repeated_stream_err_count >= max_repeated_stream_errs:
                         model_name = str(getattr(self, "model", getattr(llm_request, "model", "llm")))
                         print(
-                            f"\n[LLM RETRY] '{model_name}' failed identically {repeated_stream_err_count} time(s) "
-                            f"mid-stream (cap {max_repeated_stream_errs}); stopping retries.",
+                            f"\n[LLM RETRY] '{model_name}' failed {repeated_stream_err_count} time(s) "
+                            f"mid-stream with non-transient errors (cap {max_repeated_stream_errs}); stopping retries.",
                             file=sys.stderr,
                             flush=True,
                         )
                         raise
-                else:
-                    last_stream_err_key = None
-                    repeated_stream_err_count = 0
+                    if (
+                        not yielded_final
+                        and stream_err_nudges < _STREAM_ERROR_MAX_NUDGES
+                        and elapsed < max_patience
+                        and is_retryable_llm_error(e)
+                    ):
+                        is_repeat = stream_err_key == last_nudged_stream_err_key
+                        err_detail = _format_stream_error_detail(e)
+                        next_req, nudged = _with_stream_error_nudge(
+                            active_request, err_detail, repeated=is_repeat
+                        )
+                        if nudged:
+                            active_request = next_req
+                            last_nudged_stream_err_key = stream_err_key
+                            stream_err_nudges += 1
+                            model_name = str(getattr(self, "model", getattr(llm_request, "model", "llm")))
+                            print(
+                                f"\n[LLM RETRY] '{model_name}' hit a non-transient mid-stream error "
+                                f"({repeated_stream_err_count}/{max_repeated_stream_errs}); "
+                                f"retrying with error feedback [{type(e).__name__}: {err_detail}]...",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                            continue
                 if not is_retryable_llm_error(e) or elapsed >= max_patience:
                     raise
 
