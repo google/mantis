@@ -174,8 +174,8 @@ MUTANTS = {
     ],
     "r4_revert_okf_import_trust_tier": [
         ("core/database.py",
-         '                    if parsed:\n                        parsed["trust_tier"] = trust_tier\n                        record_okf_concept(db_path, run_id, parsed)\n                        record_artifact(\n                            db_path,\n                            run_id,\n                            parsed.get("type", "okf_concept"),\n                            rel_p,\n                            content,\n                            metadata={"trust_tier": trust_tier, "agent_authored": True},\n                        )',
-         '                    if parsed:\n                        record_okf_concept(db_path, run_id, parsed)\n                        record_artifact(\n                            db_path,\n                            run_id,\n                            parsed.get("type", "okf_concept"),\n                            rel_p,\n                            content,\n                        )  # MUTATED'),
+         '                        parsed["trust_tier"] = trust_tier\n                        record_okf_concept(db_path, run_id, parsed)\n                        record_artifact(\n                            db_path,\n                            run_id,\n                            parsed.get("type", "okf_concept"),\n                            rel_p,\n                            content,\n                            metadata={"trust_tier": trust_tier, "agent_authored": True},\n                        )',
+         '                        record_okf_concept(db_path, run_id, parsed)\n                        record_artifact(\n                            db_path,\n                            run_id,\n                            parsed.get("type", "okf_concept"),\n                            rel_p,\n                            content,\n                        )  # MUTATED'),
     ],
     "r4_revert_db_chokepoint_probe": [
         ("scripts/advise.py",

@@ -96,6 +96,28 @@ class ExplicitIdStabilityTest(unittest.TestCase):
         # pin is that no "@<resource>" qualification leaks into it.
         self.assertNotIn("@", rows[0]["concept_id"])
 
+    def test_a_bundle_round_trip_keeps_ids_and_file_names(self):
+        ids = ["Auth Model!", "entities/vault", "workspace/kb/auth.md"]
+        for cid in ids:
+            record_okf_concept(self.db, "run-0", {"concept_id": cid, "type": "Component Entity",
+                                                  "title": "T", "body_markdown": "b"})
+        names = []
+        for i in range(3):
+            bundle = self.tmp / f"bundle-{i}"
+            exported = export_okf_bundle(self.db, str(bundle), run_id=f"run-{i}")
+            names.append(sorted(os.path.relpath(p, bundle) for p in exported))
+            import_okf_bundle(self.db, str(bundle), run_id=f"run-{i + 1}")
+            self.assertEqual(sorted(c["concept_id"] for c in read_okf_concepts(self.db, run_id=f"run-{i + 1}")), ids)
+        self.assertEqual(names[0], names[1])
+        self.assertEqual(names[0], names[2])
+
+    def test_an_id_that_does_not_match_the_file_name_is_ignored(self):
+        bundle = self.tmp / "bundle"
+        bundle.mkdir()
+        (bundle / "note.md").write_text("---\nid: entities/vault\ntitle: T\n---\nb\n", encoding="utf-8")
+        import_okf_bundle(self.db, str(bundle), run_id="imp")
+        self.assertEqual([c["concept_id"] for c in read_okf_concepts(self.db, run_id="imp")], ["note.md"])
+
 
 class SweepEvictionProtectionTest(unittest.TestCase):
     """The relocated qualification still prevents same-run row eviction."""
