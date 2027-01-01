@@ -372,7 +372,7 @@ MUTANTS = {
     ],
     "scope_revert_empty_slice_fallback": [
         ("main.py",
-         "    if not targets:\n        return whole\n    return targets, astm, SCAN_MODE_CROSS_FUNCTIONAL",
+         "    if not has_directory:\n        return whole\n    return targets, astm, SCAN_MODE_CROSS_FUNCTIONAL",
          "    return targets, astm, SCAN_MODE_CROSS_FUNCTIONAL  # MUTATED: an empty subsystem set scans nothing"),
     ],
     "scope_revert_file_sweep_mode": [
