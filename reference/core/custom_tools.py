@@ -323,18 +323,32 @@ def _build_executable(name: str, cfg: Dict[str, Any]) -> Callable[..., Any]:
         try:
             result = await sandbox.execute(rendered)
         except Exception as exc:
-            return f"ERROR: {name} failed: {exc}"
+            # An exception message can embed command output or env values; it reaches
+            # the model, so it is scrubbed like `sandbox_tools` scrubs `str(e)`.
+            from core.llm_gateway import SecretScrubber as _Scrubber
+
+            return f"ERROR: {name} failed: {_Scrubber.scrub(str(exc))}"
         # Scrubbed and fenced exactly as `run_sandbox` treats guest output. A
         # third-party binary's stdout is the least trustworthy string in the system: it
         # is unreviewed code reporting on hostile input. Returning it unmarked would
         # make this the one execution path whose output skipped both controls.
         from core.llm_gateway import SecretScrubber, wrap_untrusted_content
 
+        # Read the string attributes directly. `str(result)` on an ExecutionResult is a
+        # repr, which escapes quotes inside stderr, so a `password='...'` assignment no
+        # longer matches SecretScrubber's quoted-credential pattern and leaks. Only a
+        # plain result (e.g. a bare string) with no such attributes falls back to str().
         # Like run_sandbox: a failed or timed-out tool must not read as a clean result.
-        stdout = str(getattr(result, "stdout", "") or getattr(result, "output", "") or "")
-        stderr = str(getattr(result, "stderr", "") or "")
-        sep = "\n" if stdout and stderr and not stdout.endswith("\n") else ""
-        raw = f"{stdout}{sep}{stderr}" or str(result)
+        _attrs = ("stdout", "output", "stderr")
+        if any(hasattr(result, a) for a in _attrs):
+            out_text = str(
+                getattr(result, "stdout", "") or getattr(result, "output", "") or ""
+            )
+            err_text = str(getattr(result, "stderr", "") or "")
+            sep = "\n" if out_text and err_text and not out_text.endswith("\n") else ""
+            raw = f"{out_text}{sep}{err_text}"
+        else:
+            raw = str(result)
         code = getattr(result, "exit_code", None)
         status = "" if code is None else f"exit={code}\n"
         if getattr(result, "timed_out", False):

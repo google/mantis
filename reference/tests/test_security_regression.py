@@ -9151,6 +9151,68 @@ class TestCustomToolRuntimeBehaviour(unittest.IsolatedAsyncioTestCase):
             "A credential in the tool's output was relayed to the model verbatim.",
         )
 
+    async def _run_tool_with(self, sandbox):
+        from core.context import RunContext, current_run_context
+
+        tool = self._tool()
+        ctx = RunContext(jail_dir="/tmp", db_path="/tmp/x.db", sandbox=sandbox)
+        token = current_run_context.set(ctx)
+        try:
+            return await tool(filepath="a.c")
+        finally:
+            current_run_context.reset(token)
+
+    async def test_empty_stdout_stderr_credential_is_scrubbed_not_repr_escaped(self):
+        """With empty stdout the old code used repr(result), which escapes quotes.
+
+        A stderr holding both `"` and `'` is repr'd with escaped single quotes, so
+        the quoted-credential pattern missed the secret. stderr is read directly.
+        """
+        from google.adk.environment import ExecutionResult
+
+        secret = "synthetic-Zq9xK2mP7vLw"
+        stderr = f"say \"hi\" password='{secret}' done"
+
+        class _Sandbox:
+            backend_name = "gce"
+
+            async def execute(self, command):
+                return ExecutionResult(stdout="", stderr=stderr, exit_code=1)
+
+        out = await self._run_tool_with(_Sandbox())
+        self.assertNotIn(secret, out, "A stderr credential leaked via repr fallback.")
+        self.assertIn("say", out, "stderr was dropped instead of being read directly.")
+
+    async def test_stdout_stderr_join_avoids_extra_newline(self):
+        """Joining stdout and stderr adds a separator newline only when needed."""
+        from google.adk.environment import ExecutionResult
+
+        for stdout, stderr in (("line1\n", "err1"), ("line1", "err1")):
+            with self.subTest(stdout=stdout, stderr=stderr):
+
+                class _Sandbox:
+                    backend_name = "gce"
+
+                    async def execute(self, command, _out=stdout, _err=stderr):
+                        return ExecutionResult(stdout=_out, stderr=_err, exit_code=1)
+
+                out = await self._run_tool_with(_Sandbox())
+                self.assertIn("line1\nerr1", out)
+                self.assertNotIn("line1\n\nerr1", out)
+
+    async def test_exception_message_is_scrubbed(self):
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+
+        class _Sandbox:
+            backend_name = "gce"
+
+            async def execute(self, command):
+                raise RuntimeError(f"boom aws_key={key}")
+
+        out = await self._run_tool_with(_Sandbox())
+        self.assertNotIn(key, out, "An exception message relayed a credential.")
+        self.assertTrue(out.startswith("ERROR:"), out)
+
     async def test_a_failed_or_timed_out_tool_says_so(self):
         from unittest.mock import AsyncMock
 
