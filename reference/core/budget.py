@@ -181,6 +181,47 @@ class BudgetConfig:
         )
 
 
+_BUDGET_ALIASES = {
+    "max_time": "max_wall_clock_seconds",
+    "token_budget": "max_tokens",
+    "max_steps": "max_graph_steps",
+    "max_tool_calls": "max_node_tool_calls",
+}
+
+
+def _canonical_budget(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """`raw` without unset keys and aliases. The canonical key wins over its
+    alias, as in BudgetConfig.from_dict, whatever their order."""
+    given = {k: v for k, v in raw.items() if v is not None}
+    return {
+        **{_BUDGET_ALIASES[k]: v for k, v in given.items() if k in _BUDGET_ALIASES},
+        **{k: v for k, v in given.items() if k not in _BUDGET_ALIASES},
+    }
+
+
+def apply_budget_overlay(workflow: Dict[str, Any], overlay: Dict[str, Any]) -> None:
+    """Merges the `budget` of a workflow.local.json (top level or under
+    `config`, which wins) over the workflow's own, key by key. The result goes
+    to the top level, where every reader looks first."""
+    merged: Dict[str, Any] = {}
+    local_config = overlay.get("config")
+    for raw in (overlay.get("budget"), local_config.get("budget") if isinstance(local_config, dict) else None):
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            raise ValueError(f"Invalid budget in the local overlay: {raw!r}. Expected a JSON object.")
+        merged.update(_canonical_budget(raw))
+    if not merged:
+        return
+    config = workflow.get("config")
+    base = workflow.get("budget")
+    if base is None or base == {}:
+        base = config.get("budget") if isinstance(config, dict) else None
+    if base is not None and not isinstance(base, dict):
+        return  # malformed: left for the workflow's own validation to report
+    workflow["budget"] = {**_canonical_budget(base or {}), **merged}
+
+
 def clamp_cache_discount(val: Any) -> float:
     """A cache discount is a weight in [0, 1]; anything else is a configuration error."""
     try:
