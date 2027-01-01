@@ -413,6 +413,15 @@ class TestGateVerdicts(unittest.TestCase):
         self.assertEqual(out_file_only["verdict"], "BLOCK")
         self.assertEqual(out_file_only["findings"][0]["relationship"], "direct")
 
+    def test_unnormalized_spellings_do_not_miss_a_stored_finding(self):
+        (self.repo / "a").mkdir()
+        (self.repo / "a" / "b.py").write_text("x = 1\n", encoding="utf-8")
+        self._write_finding("HIGH", filepath="a/b.py", line_numbers=[1])
+        for name in ("a/b.py", "a//b.py", "a/./b.py"):
+            with self.subTest(path=name):
+                out = mcp_server.check_change(self.state, files=[name], include_coverage=False)
+                self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+
     def test_review_on_open_medium(self):
         self._write_finding("MEDIUM")
         out = mcp_server.check_change(self.state, diff=DIFF_IN_HELPER)
@@ -619,6 +628,11 @@ class TestPathContainment(unittest.TestCase):
         self.assertEqual(self.state.rel("app.py"), "app.py")
         self.assertEqual(self.state.rel("./app.py"), "app.py")
         self.assertEqual(self.state.rel(str(self.repo / "app.py")), "app.py")
+
+    def test_rel_collapses_empty_and_dot_segments(self):
+        for name in ("a//b.py", "a/./b.py", "./a//./b.py", ".//a/b.py", "a/b.py/"):
+            self.assertEqual(self.state.rel(name), "a/b.py", repr(name))
+        self.assertEqual(self.state.rel("a//../../outside.py"), "")
 
     def test_was_at_never_probes_outside_the_repo(self):
         import os

@@ -225,7 +225,9 @@ class MantisState:
             if os.sep == "\\":
                 clean = clean.replace("\\", "/")
         else:
-            clean = clean.removeprefix("./")
+            # Stored findings use the canonical form, so "a//b.py" and "a/./b.py"
+            # must become "a/b.py" and not miss them.
+            clean = "/".join(part for part in clean.split("/") if part not in ("", "."))
         if ".." in Path(clean).parts:
             return ""
         # On the repo-relative form: a symlink may resolve to such a name, and the
