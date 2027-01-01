@@ -30,11 +30,12 @@ from core.config import (
     resolve_model_id,
 )
 from core.llm_gateway import UNTRUSTED_CODE_AUDIT_GUARD
-from core.prompts import get_stage_prompt
+from core.prompts import get_stage_prompt, with_todo_guidance
 
 LiteLlm = ResilientLiteLlm
 from core.schemas import ReviewVerdict, CriticVerdict, ReproVerdict, ExecutiveReport
 from tools import TOOLS
+from tools.todo_tool import make_todo_tool
 
 STAGE_OUTPUT_SCHEMAS = {
     'reviewer': ExtendedReviewVerdict or ReviewVerdict,
@@ -211,9 +212,14 @@ def build_stage_agent(
         },
     )
     tool_names = tools_override if tools_override is not None else cfg['tools']
-    tools_list = [TOOLS[t] for t in tool_names if t in TOOLS]
+    tools_list = [
+        make_todo_tool(stage_name) if t == 'todo' else TOOLS[t]
+        for t in tool_names
+        if t in TOOLS
+    ]
 
     instruction = instruction_override if instruction_override else cfg['instruction']
+    instruction = with_todo_guidance(instruction, tool_names)
     if instruction_suffix:
         instruction = f"{instruction}\n\n{instruction_suffix}"
 

@@ -18,7 +18,8 @@ Eliminates the legacy SkillToolset round-trip tax and passes stage objectives di
 into the agent's system instruction.
 """
 
-from typing import Final
+from collections.abc import Iterable
+from typing import Final, Optional
 from core.llm_gateway import UNTRUSTED_CODE_AUDIT_GUARD
 
 # Shared-prefix base system instruction (S_base). Every node in a prefix_group
@@ -375,3 +376,24 @@ def get_stage_prompt(node_id: str, skill_name: str = "") -> str:
         "Retrieve upstream context using read tools (e.g. get_findings, get_summary, read_file) "
         "and persist your outputs via write/record tools."
     )
+
+
+TODO_TOOL_GUIDANCE: Final[str] = (
+    "For multi-step tasks, use `todo` to track progress: record concise steps "
+    'with `action="write"` and update statuses as you go (skip it for 1-2 '
+    "step tasks). Call `todo` in parallel with your other tool calls so it "
+    "does not add extra turns, and do not make a standalone `todo` call just "
+    "to finish or alongside a final verdict. On a continuation or resumed run, "
+    'call `todo(action="read")` before overwriting the list.'
+)
+
+
+def with_todo_guidance(
+    instruction: str, tool_names: Optional[Iterable[str]]
+) -> str:
+    """Appends `TODO_TOOL_GUIDANCE` when `tool_names` includes `'todo'`."""
+    if not tool_names or isinstance(tool_names, (str, bytes)):
+        return instruction
+    if "todo" not in tool_names or TODO_TOOL_GUIDANCE in instruction:
+        return instruction
+    return f"{instruction.rstrip()}\n\n{TODO_TOOL_GUIDANCE}"

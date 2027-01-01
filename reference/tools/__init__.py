@@ -52,6 +52,7 @@ from .structural_tools import (
     find_callees,
     get_function_boundary,
 )
+from .todo_tool import todo
 
 TOOLS: dict[str, object] = {
     "read_file": read_file,
@@ -86,4 +87,5 @@ TOOLS: dict[str, object] = {
     "find_callers": find_callers,
     "find_callees": find_callees,
     "get_function_boundary": get_function_boundary,
+    "todo": todo,
 }

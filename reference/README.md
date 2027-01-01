@@ -617,7 +617,7 @@ cut still counts; only silence from a cut trace is refused.
 
 ## Custom Tools
 
-The 32 built-in tools are a closed set, and a workflow naming anything else
+The 33 built-in tools are a closed set, and a workflow naming anything else
 fails validation. Without a way in, a site with an internal taint engine or a
 house SAST tool has exactly one option: fork. A fork never receives the next
 security fix, so leaving the set closed does not prevent custom tools — it makes
@@ -625,7 +625,7 @@ the unsafe way the only way.
 
 ### Why a declared tool inherits no trust
 
-The built-in 32 are not safe because they are confined. Most run on the host
+The built-in 33 are not safe because they are confined. Most run on the host
 with the host's full privilege: nothing in the process stops `read_file` from
 opening `~/.ssh/id_rsa`. They are safe because they **are** the enforcement —
 `read_file` is the containment for reads, `run_sandbox` for execution,
@@ -1180,6 +1180,16 @@ strictly-typed domain tools backed by Pydantic models and SQLite persistence:
   `workspace/review_packet-latest.md` and `workspace/.structured/report.json` in
   SQLite `campaign_artifacts` (writing SARIF to disk only when `sarif_output` is
   configured).
+- **`todo(action, todos)`**: Opt-in per-stage step tracker (off by default).
+  Validates `TodoItem` entries, stores each stage's list in SQLite
+  `campaign_artifacts` under `workspace/.structured/todo/` (with an in-memory
+  `RunContext` fallback when no database or `run_id` is set), returns a short
+  count summary on `write`, and returns the fenced list on `read`. Enable it
+  across LLM stages (excluding `structural_index` and `calibrator`) with
+  `"enable_todo_tool": true` under `config` in `workflow.json` or in
+  `workflow.local.json` (or add `"todo"` to a single node's `tools` list). To
+  compare it in an eval, pass two workflow files with `enable_todo_tool` set to
+  `false` and `true` as separate `workflow` arms in `evals.matrix`.
 
 ## Schema Single-Source-of-Truth
 
