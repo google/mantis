@@ -9131,6 +9131,51 @@ class TestCustomToolRuntimeBehaviour(unittest.IsolatedAsyncioTestCase):
             "A credential in the tool's output was relayed to the model verbatim.",
         )
 
+    async def test_a_failed_or_timed_out_tool_says_so(self):
+        from unittest.mock import AsyncMock
+
+        from core.context import RunContext, current_run_context
+        from core.environments.base import ExecutionResult
+
+        tool = self._tool()
+        for result, expected in (
+            (ExecutionResult(stdout="scanning a.c", stderr="parser crashed", exit_code=2), ("exit=2\n", "scanning a.c", "parser crashed")),
+            (ExecutionResult(stdout="scanning a.c", stderr="", exit_code=124, timed_out=True), ("timed out", "exit=124\n")),
+            (ExecutionResult(stdout="clean", stderr="", exit_code=0), ("exit=0\n", "clean")),
+        ):
+            sandbox = MagicMock(backend_name="gce", execute=AsyncMock(return_value=result))
+            token = current_run_context.set(RunContext(jail_dir="/tmp", db_path="/tmp/x.db", sandbox=sandbox))
+            try:
+                out = await tool(filepath="a.c")
+            finally:
+                current_run_context.reset(token)
+            for text in expected:
+                self.assertIn(text, out)
+
+    async def test_stderr_is_reported_exactly_once(self):
+        from unittest.mock import AsyncMock
+
+        from core.context import RunContext, current_run_context
+        from core.environments.base import ExecutionResult
+
+        tool = self._tool()
+        for stdout, stderr, expected in (
+            ("", "boom\nline2\n", "boom\nline2\n"),
+            ("no error\n", "error\n", "no error\nerror\n"),
+            ("scanning a.c", "boom", "scanning a.c\nboom"),
+        ):
+            result = ExecutionResult(stdout=stdout, stderr=stderr, exit_code=2)
+            sandbox = MagicMock(backend_name="gce", execute=AsyncMock(return_value=result))
+            token = current_run_context.set(RunContext(jail_dir="/tmp", db_path="/tmp/x.db", sandbox=sandbox))
+            try:
+                out = await tool(filepath="a.c")
+            finally:
+                current_run_context.reset(token)
+            with self.subTest(stdout=stdout, stderr=stderr):
+                self.assertIn(expected, out)
+                self.assertEqual(out.count(stderr.splitlines()[0]), expected.count(stderr.splitlines()[0]))
+                self.assertNotIn("ExecutionResult(", out)
+
     async def test_declarative_rows_are_fenced_before_the_model_sees_them(self):
         """Those rows are prose an earlier LLM wrote from repository content.
 
