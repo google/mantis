@@ -80,6 +80,8 @@ def parse(diff_text):
         i += 1
         if i >= n or not lines[i].startswith("+++ "):
             raise SystemExit("malformed diff: '---' without '+++' near line %d" % i)
+        # CRs on both header lines: the section was converted, not the file.
+        strip_cr = line.endswith("\r\n") and lines[i].endswith("\r\n")
         new_raw = lines[i][4:].rstrip("\r\n")
         i += 1
         hunks = []
@@ -95,6 +97,8 @@ def parse(diff_text):
             seen_old = seen_new = 0
             while i < n and (seen_old < old_len or seen_new < new_len):
                 hl = lines[i]
+                if strip_cr and hl.endswith("\r\n"):
+                    hl = hl[:-2] + "\n"
                 if hl.startswith("\\"):
                     # "\ No newline at end of file": strip the newline we added
                     # to the previous body line.
@@ -173,10 +177,10 @@ def main(argv):
             patch_path = a
         k += 1
     if patch_path:
-        with open(patch_path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+        with open(patch_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
             diff_text = fh.read()
     else:
-        diff_text = sys.stdin.read()
+        diff_text = sys.stdin.buffer.read().decode("utf-8", errors="surrogateescape")
 
     files = parse(diff_text)
     if not files:
@@ -185,6 +189,7 @@ def main(argv):
 
     # Two passes: every hunk must apply before any file is written.
     planned = []
+    pending = {}  # path -> lines after the earlier sections, None once deleted
     for old_raw, new_raw, hunks in files:
         old_path = strip_path(old_raw, strip)
         new_path = strip_path(new_raw, strip)
@@ -192,19 +197,24 @@ def main(argv):
         if old_path is None:
             current = []
         else:
-            if not os.path.exists(old_path):
+            if pending.get(old_path, ()) is None or (old_path not in pending and not os.path.exists(old_path)):
                 sys.stderr.write("can't find file to patch: %s\n" % old_path)
                 return 1
-            with open(old_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
-                current = split_lf(fh.read())
+            if old_path in pending:
+                current = pending[old_path]
+            else:
+                with open(old_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                    current = split_lf(fh.read())
         if new_path is None:
             rem = apply_hunks(current, hunks, target)
             if rem:
                 raise SystemExit("Not deleting file %s as content differs from patch." % old_path)
             planned.append(("delete", old_path, None))
+            pending[old_path] = None
             continue
         updated = apply_hunks(current, hunks, target)
         planned.append(("write", target, updated))
+        pending[target] = updated
 
     for action, path, content in planned:
         if action == "delete":
