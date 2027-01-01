@@ -306,6 +306,15 @@ def find_symbol(state: MantisState, name: str, offset: int = 0) -> Dict[str, Any
     return out
 
 
+def _ambiguous_symbol_response(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {"available": True, "resolved": False, "ambiguous": True,
+            "candidates": [
+                {"file_path": r.get("file_path"), "qualified_name": r.get("qualified_name"),
+                 "start_line": r.get("start_line")} for r in rows[:10]
+            ],
+            "hint": "Disambiguate with the filepath argument."}
+
+
 def find_callers(state: MantisState, symbol: str, filepath: str = "") -> Dict[str, Any]:
     idx = state.index()
     if not idx.available():
@@ -318,12 +327,7 @@ def find_callers(state: MantisState, symbol: str, filepath: str = "") -> Dict[st
         return {"available": True, "resolved": False,
                 "hint": f"Symbol '{symbol}' not in the catalog."}
     if len({r["symbol_id"] for r in rows}) > 1 and not filepath:
-        return {"available": True, "resolved": False, "ambiguous": True,
-                "candidates": [
-                    {"file_path": r.get("file_path"), "qualified_name": r.get("qualified_name"),
-                     "start_line": r.get("start_line")} for r in rows[:10]
-                ],
-                "hint": "Disambiguate with the filepath argument."}
+        return _ambiguous_symbol_response(rows)
     out = idx.find_callers(rows[0])
     out.update({"available": True, "resolved": True, "symbol": rows[0].get("qualified_name")})
     return out
@@ -340,6 +344,8 @@ def find_callees(state: MantisState, symbol: str, filepath: str = "") -> Dict[st
     if not rows:
         return {"available": True, "resolved": False,
                 "hint": f"Symbol '{symbol}' not in the catalog."}
+    if len({r["symbol_id"] for r in rows}) > 1 and not filepath:
+        return _ambiguous_symbol_response(rows)
     out = idx.find_callees(rows[0])
     out.update({"available": True, "resolved": True, "symbol": rows[0].get("qualified_name")})
     return out
