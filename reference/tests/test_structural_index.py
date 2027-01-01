@@ -984,6 +984,26 @@ class LanguageCoverageTest(unittest.TestCase):
             "class J { void m() { UserModel.findAll(); this.run(); go(); } }\n"
         )), {("UserModel", "findAll"), ("this", "run"), ("", "go")})
 
+    def test_a_generic_call_is_recorded_like_the_plain_one(self):
+        for fname, wrap, cases in (
+            ("A.cs", "class A { void M() { %s; } }\n", {
+                "svc.Load<Foo>(x)": ("svc", "Load"), "a.b.Load<Foo>(x)": ("b", "Load"),
+                "svc?.Load<Foo>(x)": ("svc", "Load"), "svc?.Load(x)": ("svc", "Load"),
+                "Parse<int>(x)": ("", "Parse"), "new N.Box<Foo>()": ("N", "Box")}),
+            ("a.rs", "fn m() { %s; }\n", {
+                "s.collect::<Vec<u8>>()": ("s", "collect"), "Foo::make::<u8>(x)": ("Foo", "make"),
+                "parse::<u8>(x)": ("", "parse")}),
+            ("a.cpp", "void m() { %s; }\n", {
+                "a.get<int>(x)": ("a", "get"), "p->get<int>(x)": ("p", "get"),
+                "parse<int>(x)": ("", "parse"), "ns::make<int>(x)": ("", "make")}),
+            ("a.scala", "object A { def m() = { %s } }\n", {
+                "a.get[Int](x)": ("a", "get"), "parse[Int](x)": ("", "parse")}),
+            ("A.java", "class A { void m() { %s; } }\n", {"new a.Box<Foo>()": ("", "Box")}),
+        ):
+            for code, want in cases.items():
+                with self.subTest(lang=fname, code=code):
+                    self.assertEqual(self._calls(fname, wrap % code), {want})
+
     def test_a_receiver_without_a_static_name_gives_no_qualifier(self):
         for fname, wrap, cases in (
             ("J.java", "class J { void m() { %s; } }\n", {
