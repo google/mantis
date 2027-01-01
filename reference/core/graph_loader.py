@@ -78,6 +78,7 @@ from core import otel_export
 # workflow, a synthesized graph, and a persisted recipe all meet the same gate.
 NODE_STAMP_STATUSES = frozenset({"static_confirmed", "dynamic_confirmed"})
 from tools import TOOLS
+from tools.todo_tool import make_todo_tool, todo as _todo_tool
 
 DEFAULT_SEED_PROMPT = "Initial Task Input: Evaluate {filepath}"
 
@@ -229,6 +230,9 @@ class GlobalConfig(_Base):
     # When False, disable fork_from transcript inheritance for every node so
     # each stage starts from a fresh context and reads state from knowledge.db.
     enable_fork: bool = True
+    # When True, attach the opt-in per-stage `todo` tool and its guidance to
+    # every LLM agent stage except `structural_index` and `calibrator`.
+    enable_todo_tool: bool = False
 
     @field_validator("seed_prompt")
     @classmethod
@@ -4941,6 +4945,7 @@ def load_raw_workflow_with_overlay(json_path: str, load_local: bool = True) -> t
                     "db_path",
                     "seed_prompt",
                     "enable_fork",
+                    "enable_todo_tool",
                 ):
                     if top_k in local_data and (
                         "config" not in local_data
@@ -5359,9 +5364,20 @@ def load_workflow_from_json(
     prefix_group_nodes: dict[str, list[AgentNode]] = {}
     prefix_group_root_ids: dict[str, str] = {}
     prefix_group_reasoning_effort: dict[str, Optional[str]] = {}
+    def _is_calibrator_node(cfg_node: AgentNode) -> bool:
+        return cfg_node.id == "calibrator" or bool(
+            cfg_node.skill and "mantis-calibrate" in cfg_node.skill
+        )
+
     for n_pre in spec.nodes:
         if not isinstance(n_pre, AgentNode) or n_pre.id == "structural_index":
             continue
+        if (
+            spec.config.enable_todo_tool
+            and not _is_calibrator_node(n_pre)
+            and "todo" not in n_pre.tools
+        ):
+            n_pre.tools = [*n_pre.tools, "todo"]
         n_model_override = validated_stage_models.get(n_pre.id) or model_override
         n_def_model = (
             _resolve_fast_tier_default(
@@ -5566,7 +5582,6 @@ def load_workflow_from_json(
                 instruction = node_cfg.system_prompt
             else:
                 instruction = get_stage_prompt(node_id, node_cfg.skill or "")
-            instruction = with_todo_guidance(instruction, node_cfg.tools)
             agent_tools = tools_list
 
             schema_cls = None
@@ -5663,7 +5678,7 @@ def load_workflow_from_json(
             else:
                 model_inst = LiteLlm(**llm_kwargs, **model_extra_kwargs)
 
-            if node_id == "calibrator" or (node_cfg.skill and "mantis-calibrate" in node_cfg.skill):
+            if _is_calibrator_node(node_cfg):
                 if guard_text not in instruction:
                     instruction = f"{instruction.rstrip()}\n\n{guard_text}"
                 nodes[node_id] = create_calibrator_node(
@@ -5700,6 +5715,8 @@ def load_workflow_from_json(
                 and INHERITED_STEM_NEUTRALITY_RULE.strip() not in instruction
             ):
                 instruction = f"{instruction.rstrip()}\n{INHERITED_STEM_NEUTRALITY_RULE.strip()}"
+
+            instruction = with_todo_guidance(instruction, node_cfg.tools)
 
             if schema_cls:
                 if is_prefix_group:
@@ -5784,6 +5801,13 @@ def load_workflow_from_json(
                 agent_instruction_text = instruction
                 effective_agent_tools = agent_tools
                 effective_output_schema = schema_cls
+
+            if any(t is _todo_tool for t in effective_agent_tools):
+                bound_todo = make_todo_tool(node_id)
+                effective_agent_tools = [
+                    bound_todo if t is _todo_tool else t
+                    for t in effective_agent_tools
+                ]
 
             harness_entry: dict[str, Any] = {
                 "id": node_id,

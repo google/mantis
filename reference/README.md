@@ -1176,12 +1176,20 @@ strictly-typed domain tools backed by Pydantic models and SQLite persistence:
   10.0$ (normalizing legacy 0–100 inputs) and records risk calibration.
 - **`record_learning(learning)`**: Validates `LearningEntry` and rotates
   learnings into SQLite.
-- **`todo(action, todos)`**: Keeps a per-stage step list the model writes and
-  updates as it works (`read` or `write` the whole list).
 - **`generate_report(report)`**: Validates `ExecutiveReport` and persists
   `workspace/review_packet-latest.md` and `workspace/.structured/report.json` in
   SQLite `campaign_artifacts` (writing SARIF to disk only when `sarif_output` is
   configured).
+- **`todo(action, todos)`**: Opt-in per-stage step tracker (off by default).
+  Validates `TodoItem` entries, stores each stage's list in SQLite
+  `campaign_artifacts` under `workspace/.structured/todo/` (with an in-memory
+  `RunContext` fallback when no database or `run_id` is set), returns a short
+  count summary on `write`, and returns the fenced list on `read`. Enable it
+  across LLM stages (excluding `structural_index` and `calibrator`) with
+  `"enable_todo_tool": true` under `config` in `workflow.json` or in
+  `workflow.local.json` (or add `"todo"` to a single node's `tools` list). To
+  compare it in an eval, pass two workflow files with `enable_todo_tool` set to
+  `false` and `true` as separate `workflow` arms in `evals.matrix`.
 
 ## Schema Single-Source-of-Truth
 
