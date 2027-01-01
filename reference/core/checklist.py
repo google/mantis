@@ -35,6 +35,7 @@ from urllib.parse import quote
 
 from core.depth import DEFAULT_DEPTH, resolve_depth_profile
 from core.environments.staging import get_vetted_staging_files
+from core.exclusions import is_excluded, normalize_exclude_patterns
 from core.llm_gateway import wrap_untrusted_content
 from core.paths import resolve_db_path
 from core.structural_index import resolve_state_dir_for_target, state_dir_for_db
@@ -396,6 +397,29 @@ def _path_in_prefixes(rel_path: str, prefixes: Sequence[str], is_whole: bool) ->
     return False
 
 
+def _is_path_excluded(
+    rel_path: str,
+    exclude: Sequence[str],
+    code_root_real: str = "",
+    exclude_root_real: str = "",
+) -> bool:
+    """True when `rel_path` (relative to `code_root`) matches `exclude` patterns."""
+    if not exclude:
+        return False
+    norm = str(rel_path or "").replace("\\", "/").lstrip("/")
+    if not norm:
+        return False
+    if code_root_real and exclude_root_real and code_root_real != exclude_root_real:
+        abs_p = os.path.normpath(os.path.join(code_root_real, norm))
+        try:
+            rel_to_target = os.path.relpath(abs_p, exclude_root_real).replace(os.sep, "/")
+            if rel_to_target != ".." and not rel_to_target.startswith("../"):
+                return is_excluded(rel_to_target, exclude)
+        except ValueError:
+            pass
+    return is_excluded(norm, exclude)
+
+
 def _cap_per_file_sinks(
     sinks: Sequence[Tuple[int, str, int, str, str, str]],
     max_per_file: int = MAX_SINKS_PER_FILE,
@@ -458,6 +482,9 @@ def _query_catalog_checklist(
     is_whole: bool,
     *,
     max_per_file: int = MAX_SINKS_PER_FILE,
+    exclude: Sequence[str] = (),
+    code_root_real: str = "",
+    exclude_root_real: str = "",
 ) -> Tuple[List[Tuple[int, str, int, str, str, str]], List[Tuple[str, int, str, str]]]:
     """Returns `(sinks, entrypoints)` from `catalog.sqlite` in deterministic order."""
     sinks: List[Tuple[int, str, int, str, str, str]] = []
@@ -486,6 +513,8 @@ def _query_catalog_checklist(
             fp_s = str(fp or "")
             if not _path_in_prefixes(fp_s, prefixes, is_whole):
                 continue
+            if _is_path_excluded(fp_s, exclude, code_root_real, exclude_root_real):
+                continue
             callee_s = str(callee or "")
             classified = _classify_edge_sink(callee_s, str(qual or ""))
             if classified is None:
@@ -506,6 +535,8 @@ def _query_catalog_checklist(
         for fp, start_line, name, qname, sig, kind, lang in sym_rows:
             fp_s = str(fp or "")
             if not _path_in_prefixes(fp_s, prefixes, is_whole):
+                continue
+            if _is_path_excluded(fp_s, exclude, code_root_real, exclude_root_real):
                 continue
             name_s = str(name or "")
             sig_s = str(sig or "")
@@ -530,6 +561,9 @@ def _fallback_lexical_checklist(
     max_files: int = MAX_FALLBACK_FILES,
     max_per_file: int = MAX_SINKS_PER_FILE,
     patterns: Sequence[Tuple[str, int, re.Pattern[str]]] = _FALLBACK_SINK_RES,
+    exclude: Sequence[str] = (),
+    code_root_real: str = "",
+    exclude_root_real: str = "",
 ) -> List[Tuple[int, str, int, str, str, str]]:
     """Bounded deterministic lexical scan for fallback and non-AST/RTL/template sinks."""
     sinks: List[Tuple[int, str, int, str, str, str]] = []
@@ -541,6 +575,7 @@ def _fallback_lexical_checklist(
         (abs_p, rel_p)
         for abs_p, rel_p in vetted
         if _path_in_prefixes(rel_p, prefixes, is_whole)
+        and not _is_path_excluded(rel_p, exclude, code_root_real, exclude_root_real)
     ][: max(1, int(max_files))]
 
     seen: set[Tuple[str, int, str]] = set()
@@ -611,9 +646,27 @@ def build_slice_audit_checklist(ctx: Any) -> str:
         max_fb_files = profile.checklist_max_fallback_files
         max_per_file = profile.checklist_max_sinks_per_file
 
+        raw_group_targets = tuple(getattr(ctx, "group_targets", ()) or ())
         prefixes, is_whole = _scope_rel_prefixes(
-            code_root, target_file, getattr(ctx, "group_targets", ()) or ()
+            code_root, target_file, raw_group_targets
         )
+        is_explicit_single_file = (
+            bool(target_file and os.path.isfile(target_file))
+            and len(raw_group_targets) <= 1
+            and str(getattr(ctx, "scan_mode", "") or "") != "cross-functional"
+        )
+        exclude = (
+            ()
+            if is_explicit_single_file
+            else normalize_exclude_patterns(getattr(ctx, "exclude", None))
+        )
+        code_root_real = os.path.realpath(code_root).rstrip("/")
+        jail_dir = str(getattr(ctx, "jail_dir", "") or "").strip()
+        if jail_dir and os.path.exists(jail_dir):
+            jail_real = os.path.realpath(jail_dir).rstrip("/")
+            exclude_root_real = os.path.dirname(jail_real) if os.path.isfile(jail_real) else jail_real
+        else:
+            exclude_root_real = code_root_real
 
         sinks: List[Tuple[int, str, int, str, str, str]] = []
         entrypoints: List[Tuple[str, int, str, str]] = []
@@ -632,6 +685,9 @@ def build_slice_audit_checklist(ctx: Any) -> str:
                         prefixes,
                         is_whole,
                         max_per_file=max_per_file,
+                        exclude=exclude,
+                        code_root_real=code_root_real,
+                        exclude_root_real=exclude_root_real,
                     )
             except Exception:
                 sinks, entrypoints = [], []
@@ -643,6 +699,9 @@ def build_slice_audit_checklist(ctx: Any) -> str:
                 is_whole,
                 max_files=max_fb_files,
                 max_per_file=max_per_file,
+                exclude=exclude,
+                code_root_real=code_root_real,
+                exclude_root_real=exclude_root_real,
             )
         else:
             # Always supplement AST call-edge sinks with bounded lexical hits
@@ -654,6 +713,9 @@ def build_slice_audit_checklist(ctx: Any) -> str:
                 max_files=max_fb_files,
                 max_per_file=max_per_file,
                 patterns=_SUPPLEMENTAL_LEXICAL_RES,
+                exclude=exclude,
+                code_root_real=code_root_real,
+                exclude_root_real=exclude_root_real,
             )
             if supp:
                 existing_loc_cat = {(fp, ln, cat) for _r, fp, ln, cat, _c, _caller in sinks}

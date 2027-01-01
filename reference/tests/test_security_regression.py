@@ -769,6 +769,84 @@ class TestUntrustedContentFramingAndScrubbing(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[ESCAPED_UNTRUSTED_DATA_START]", inner)
         self.assertIn("[ESCAPED_UNTRUSTED_DATA_END]", inner)
 
+    def test_a_private_key_cut_before_its_end_line_is_redacted(self):
+        """A line range or a truncated output can hold BEGIN and no END."""
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        body = ["QUJD" * 16] * 3
+        for text in (
+            "\n".join([begin, *body]),
+            "\r\n".join([begin, *body, ""]),
+            "\n".join([begin, *body, "QUJDQ"]),
+            "\n".join([begin, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,00", "", *body]),
+            "\n".join(f"{n}: {line}" for n, line in enumerate([begin, *body], start=1)),
+            "\\n".join([begin, *body]),
+        ):
+            with self.subTest(text=text[:60]):
+                out = SecretScrubber.scrub("before\n" + text)
+                self.assertNotIn("QUJD", out)
+                self.assertIn("before\n", out)
+                self.assertIn("[REDACTED_PRIVATE_KEY]", out)
+        # What follows the key stays, and a bare BEGIN line is not a key.
+        out = SecretScrubber.scrub("\n".join([begin, *body, "def load(path):", "    return path"]))
+        self.assertEqual(out, "[REDACTED_PRIVATE_KEY]\ndef load(path):\n    return path")
+        for text in (f'if line == "{begin}":\n    return parse(line)\n', f"{begin}\nreturn\nx = 1\n"):
+            self.assertEqual(SecretScrubber.scrub(text), text)
+
+    def test_a_short_last_line_of_a_cut_private_key_is_redacted(self):
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        pgp = "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----"
+        line, short = "QUJD" * 16, "QUJD" * 6
+        marker = "[MANTIS TRUNCATION: output cut]"
+        for text, rest in (
+            (f"{begin}\n{line}\n{short}\n{marker}", f"\n{marker}"),
+            (f"{begin}\n{short}\n{marker}", f"\n{marker}"),
+            (f"{begin}\n{line}\n{short}\nstderr: failed", "\nstderr: failed"),
+            (f"{begin}\n{line}\n{short}\n-----END RSA PRIV", "\n-----END RSA PRIV"),
+            (f"{pgp}\n\n{line}\n{short}\n=QUJD\nnext line", "\nnext line"),
+            (f"{pgp}\nCharset: UTF-8\nMessageID: x\n\n{line}\n=QUJD\nnext line", "\nnext line"),
+            (f"{begin}\\n{line}\\n{short}\\n", "\\n"),
+            (f"{begin}\n{line}\n{short}     ", "     "),
+            (f"{begin}\n{short}     ", "     "),
+            # One bare word after a cut body cannot be told from its last line.
+            (f"{begin}\n{line}\nreturn\npass\n", "\npass\n"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(SecretScrubber.scrub(text), "[REDACTED_PRIVATE_KEY]" + rest)
+
+    def test_trailing_whitespace_does_not_end_a_cut_private_key(self):
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        line = "QUJD" * 16
+        for text in (
+            f"{begin} \n{line}\n{line}\nx = 1",
+            f"{begin}\n{line} \n{line}\t\r\n{line}\nx = 1",
+            f"{begin} \\n{line} \\n{line}\nx = 1",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(SecretScrubber.scrub(text), "[REDACTED_PRIVATE_KEY]\nx = 1")
+
+    def test_a_bare_begin_line_does_not_split_the_secret_after_it(self):
+        """Half a line taken as key body would hide the rest from the other patterns."""
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        jwt = "eyJ" + "a" * 33 + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "c" * 43
+        value = "correct-horse-battery"
+        for secret, redacted in (
+            (jwt, "[REDACTED_JWT_TOKEN]"),
+            (f'VeryLongApplicationDatabasePassword="{value}"',
+             'VeryLongApplicationDatabasePassword="[REDACTED_CREDENTIAL]"'),
+            (f'LongApplicationDatabasePassword="{value}"',
+             'LongApplicationDatabasePassword="[REDACTED_CREDENTIAL]"'),
+            (f'VeryLongApplicationDatabasePassword=\\"{value}\\"',
+             f'VeryLongApplicationDatabasePassword=\\"{value}\\"'),
+            ("AIza" + "b" * 28 + "_" + "c" * 6, "[REDACTED_GOOGLE_API_KEY]"),
+        ):
+            with self.subTest(secret=secret):
+                self.assertEqual(SecretScrubber.scrub(f"{begin}\n{secret}\n"), f"{begin}\n{redacted}\n")
+
+    def test_an_unwrapped_cut_private_key_is_redacted(self):
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        self.assertEqual(SecretScrubber.scrub(f"{begin}\n{'QUJD' * 41}\nx = 1"),
+                         "[REDACTED_PRIVATE_KEY]\nx = 1")
+
     def test_secret_scrubber_remains_linear_on_adversarial_near_misses(self):
         import time
 
@@ -793,6 +871,27 @@ class TestUntrustedContentFramingAndScrubbing(unittest.IsolatedAsyncioTestCase):
         elapsed = time.monotonic() - t0
         self.assertEqual(out, adversarial)
         self.assertLess(elapsed, 0.5, f"SecretScrubber took {elapsed:.3f}s on adversarial input")
+
+    def test_a_cut_private_key_is_matched_in_linear_time(self):
+        import time
+
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        short_lines = begin + "\nQUJD" * 60000 + "\n-"
+        blank = begin + "\n" + (" " * 64 + "\n") * 8 + "-"
+        header = begin + ("\nComment:" + " " * 200) * 8 + "\n-"
+        for text, expected in (
+            (short_lines, short_lines),
+            (begin + ("\n" + "QUJD" * 16) * 10000, "[REDACTED_PRIVATE_KEY]"),
+            (begin + "\n" + "QUJD" * 60000 + "-", begin + "\n" + "QUJD" * 60000 + "-"),
+            (blank * 200, blank * 200),
+            (header * 100, header * 100),
+        ):
+            with self.subTest(text=text[:60], size=len(text)):
+                t0 = time.monotonic()
+                out = SecretScrubber._scrub_pem_private_keys(text)
+                elapsed = time.monotonic() - t0
+                self.assertEqual(out, expected)
+                self.assertLess(elapsed, 0.5, f"took {elapsed:.3f}s")
 
 
 class TestAdvisoryOutputSafety(unittest.TestCase):
@@ -6582,6 +6681,26 @@ class TestWhatEarlierRunsFoundReachesTheNextRun(unittest.TestCase):
         self.assertEqual(memory["recurrent"][0]["lineage_id"], "lin-jwt-1")
         self.assertEqual(memory["recurrent"][0]["occurrences"], 3)
 
+    def test_passes_of_one_run_are_not_recurrence(self):
+        from core.database import write_findings
+        from core.memory import recall
+
+        db = self._db()
+
+        def report(run, pass_index):
+            write_findings(
+                db, "svc/auth.py", [self._finding("JWT signature not verified", lineage_id="lin-jwt-1")],
+                run_id=run, status="confirmed", pass_index=pass_index,
+            )
+
+        report("run_one", 1)
+        report("run_one", 2)
+        memory = recall(db)
+        self.assertEqual(len(memory["confirmed"]), 2)
+        self.assertEqual(memory["recurrent"], [])
+        report("run_two", 1)
+        self.assertEqual([r["occurrences"] for r in recall(db)["recurrent"]], [2])
+
     def test_no_history_is_distinguishable_from_nothing_found(self):
         """Opposite facts that an empty list would conflate.
 
@@ -9031,6 +9150,51 @@ class TestCustomToolRuntimeBehaviour(unittest.IsolatedAsyncioTestCase):
             "AIzaSyA1234567890123456789012345678901234", out,
             "A credential in the tool's output was relayed to the model verbatim.",
         )
+
+    async def test_a_failed_or_timed_out_tool_says_so(self):
+        from unittest.mock import AsyncMock
+
+        from core.context import RunContext, current_run_context
+        from core.environments.base import ExecutionResult
+
+        tool = self._tool()
+        for result, expected in (
+            (ExecutionResult(stdout="scanning a.c", stderr="parser crashed", exit_code=2), ("exit=2\n", "scanning a.c", "parser crashed")),
+            (ExecutionResult(stdout="scanning a.c", stderr="", exit_code=124, timed_out=True), ("timed out", "exit=124\n")),
+            (ExecutionResult(stdout="clean", stderr="", exit_code=0), ("exit=0\n", "clean")),
+        ):
+            sandbox = MagicMock(backend_name="gce", execute=AsyncMock(return_value=result))
+            token = current_run_context.set(RunContext(jail_dir="/tmp", db_path="/tmp/x.db", sandbox=sandbox))
+            try:
+                out = await tool(filepath="a.c")
+            finally:
+                current_run_context.reset(token)
+            for text in expected:
+                self.assertIn(text, out)
+
+    async def test_stderr_is_reported_exactly_once(self):
+        from unittest.mock import AsyncMock
+
+        from core.context import RunContext, current_run_context
+        from core.environments.base import ExecutionResult
+
+        tool = self._tool()
+        for stdout, stderr, expected in (
+            ("", "boom\nline2\n", "boom\nline2\n"),
+            ("no error\n", "error\n", "no error\nerror\n"),
+            ("scanning a.c", "boom", "scanning a.c\nboom"),
+        ):
+            result = ExecutionResult(stdout=stdout, stderr=stderr, exit_code=2)
+            sandbox = MagicMock(backend_name="gce", execute=AsyncMock(return_value=result))
+            token = current_run_context.set(RunContext(jail_dir="/tmp", db_path="/tmp/x.db", sandbox=sandbox))
+            try:
+                out = await tool(filepath="a.c")
+            finally:
+                current_run_context.reset(token)
+            with self.subTest(stdout=stdout, stderr=stderr):
+                self.assertIn(expected, out)
+                self.assertEqual(out.count(stderr.splitlines()[0]), expected.count(stderr.splitlines()[0]))
+                self.assertNotIn("ExecutionResult(", out)
 
     async def test_declarative_rows_are_fenced_before_the_model_sees_them(self):
         """Those rows are prose an earlier LLM wrote from repository content.

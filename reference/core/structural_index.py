@@ -65,7 +65,7 @@ from core.environments.staging import get_vetted_staging_files
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-_EXTRACTOR_SCHEMA_VERSION = 6
+_EXTRACTOR_SCHEMA_VERSION = 7
 EXTRACTOR_NAME = "tree-sitter"
 STATE_DIRNAME = "structural_index"
 
@@ -973,6 +973,9 @@ def extract_unit(rel_path: str, source: bytes, language: str, parser) -> Dict[st
                             arg_kids = ch.named_children
                             if arg_kids:
                                 first_arg = arg_kids[0]
+                                if first_arg.type == "binary_operator" and any(c.type == "when" for c in first_arg.children):
+                                    # `def f(x) when guard`: the head is the left side.
+                                    first_arg = first_arg.child_by_field_name("left") or first_arg
                                 if kw == "defmodule":
                                     try:
                                         elixir_name = first_arg.text.decode("utf-8", errors="replace").strip()

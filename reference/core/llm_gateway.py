@@ -67,6 +67,22 @@ class SecretScrubber:
         r"-----END (?:[A-Z0-9_-]{1,32}[ \t]{1,16})?PRIVATE KEY(?: BLOCK)?-----"
     )
 
+    # What follows a BEGIN line whose END was cut off (a line range, a truncated
+    # output): optional headers, then base64 lines, each possibly numbered by
+    # read_file or separated by an escaped newline. Only whole lines match, so a
+    # longer token or an assignment stays for PATTERNS. The last line may be
+    # short, and a short first line counts only where the text was cut.
+    _PEM_NL = r"[ \t]{0,64}(?:\r?\n|(?:\\r)?\\n)"
+    _PEM_EOL = _PEM_NL + r"[ \t]{0,64}(?:[0-9]{1,9}:[ \t]{0,64})?"
+    _PEM_LINE_END = r"(?=" + _PEM_NL + r"|[ \t]{0,64}\Z)"
+    _PEM_BODY_RE: Pattern[str] = re.compile(
+        r"(?:" + _PEM_EOL + r"(?:(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID):[^\r\n\\]{0,200})?(?=\r?\n|\\)){0,8}"
+        r"(?:(?:" + _PEM_EOL + r"[A-Za-z0-9+/=]{32,}" + _PEM_LINE_END + r")+"
+        r"(?:" + _PEM_EOL + r"[A-Za-z0-9+/=]{1,31}" + _PEM_LINE_END + r")?"
+        r"(?:" + _PEM_EOL + r"=[A-Za-z0-9+/]{1,4}" + _PEM_LINE_END + r")?"
+        r"|" + _PEM_EOL + r"[A-Za-z0-9+/=]{1,31}(?=(?:" + _PEM_NL + r"){0,4}[ \t]{0,64}(?:\Z|\[MANTIS TRUNCATION:)))"
+    )
+
     # A type annotation: a name (dots allowed) with at most one bracket pair, and `|` unions.
     _TYPE_ATOM_RE = r"[A-Za-z_][A-Za-z0-9_.]{0,40}(?:\[[^\[\]\"'\r\n]{0,40}\])?"
     _TYPE_RE = _TYPE_ATOM_RE + r"(?:[ \t]{0,4}\|[ \t]{0,4}" + _TYPE_ATOM_RE + r"){0,4}"
@@ -177,11 +193,16 @@ class SecretScrubber:
             while cur_end is not None and cur_end.start() < b.end():
                 cur_end = next(end_iter, None)
             if cur_end is None:
-                break
+                body = cls._PEM_BODY_RE.match(text, b.end())
+                if body is None:
+                    continue
+                end = body.end()
+            else:
+                end = cur_end.end()
+                cur_end = next(end_iter, None)
             out.append(text[pos : b.start()])
             out.append("[REDACTED_PRIVATE_KEY]")
-            pos = cur_end.end()
-            cur_end = next(end_iter, None)
+            pos = end
         if pos == 0:
             return text
         out.append(text[pos:])

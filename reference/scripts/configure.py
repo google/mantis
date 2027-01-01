@@ -39,6 +39,7 @@ _REF_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REF_ROOT not in sys.path:
     sys.path.insert(0, _REF_ROOT)
 
+from core.budget import apply_budget_overlay
 from core.config import (
     DEFAULT_MODEL,
     DEFAULT_VERTEX_FAST_MODEL,
@@ -211,6 +212,7 @@ def load_workflow_dict(workflow_path: str, load_local: bool = True) -> dict:
                         for k in ("name", "nodes", "edges"):
                             if k in local_data:
                                 data[k] = local_data[k]
+                        apply_budget_overlay(data, local_data)
                     break
                 except Exception as e:
                     print(f"[CONFIG WARNING] Could not load local overlay {cand}: {e}")

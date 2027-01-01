@@ -306,6 +306,15 @@ def find_symbol(state: MantisState, name: str, offset: int = 0) -> Dict[str, Any
     return out
 
 
+def _ambiguous_symbol_response(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {"available": True, "resolved": False, "ambiguous": True,
+            "candidates": [
+                {"file_path": r.get("file_path"), "qualified_name": r.get("qualified_name"),
+                 "start_line": r.get("start_line")} for r in rows[:10]
+            ],
+            "hint": "Disambiguate with the filepath argument."}
+
+
 def find_callers(state: MantisState, symbol: str, filepath: str = "") -> Dict[str, Any]:
     idx = state.index()
     if not idx.available():
@@ -318,12 +327,7 @@ def find_callers(state: MantisState, symbol: str, filepath: str = "") -> Dict[st
         return {"available": True, "resolved": False,
                 "hint": f"Symbol '{symbol}' not in the catalog."}
     if len({r["symbol_id"] for r in rows}) > 1 and not filepath:
-        return {"available": True, "resolved": False, "ambiguous": True,
-                "candidates": [
-                    {"file_path": r.get("file_path"), "qualified_name": r.get("qualified_name"),
-                     "start_line": r.get("start_line")} for r in rows[:10]
-                ],
-                "hint": "Disambiguate with the filepath argument."}
+        return _ambiguous_symbol_response(rows)
     out = idx.find_callers(rows[0])
     out.update({"available": True, "resolved": True, "symbol": rows[0].get("qualified_name")})
     return out
@@ -340,6 +344,8 @@ def find_callees(state: MantisState, symbol: str, filepath: str = "") -> Dict[st
     if not rows:
         return {"available": True, "resolved": False,
                 "hint": f"Symbol '{symbol}' not in the catalog."}
+    if len({r["symbol_id"] for r in rows}) > 1 and not filepath:
+        return _ambiguous_symbol_response(rows)
     out = idx.find_callees(rows[0])
     out.update({"available": True, "resolved": True, "symbol": rows[0].get("qualified_name")})
     return out
@@ -401,9 +407,11 @@ def security_guidance(state: MantisState, filepath: str, full: bool = False) -> 
         return {"hint": "No knowledge database yet. Run mantis_scan_change to build one."}
     from core.database import query_security_guidance
 
-    return query_security_guidance(
-        state.db_path, state.rel(filepath), full=full, target_root=str(state.repo)
-    )
+    rel = state.rel(filepath) if filepath else ""
+    if filepath and not rel:
+        # An empty path means the whole repository, so a refused path must not become one.
+        return {"error": f"filepath {filepath!r} is not a path inside the repository."}
+    return query_security_guidance(state.db_path, rel, full=full, target_root=str(state.repo))
 
 
 # Operator resolutions. The operator owns the repository and the database;

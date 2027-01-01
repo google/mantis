@@ -18,8 +18,10 @@ what the files looked like when they were covered."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -31,11 +33,13 @@ if str(_REF_ROOT) not in sys.path:
     sys.path.insert(0, str(_REF_ROOT))
 
 from core.cost import (  # noqa: E402
-    backfill_coverage, changed_files, git_blob_identities, record_spend, run_snapshot_ids, uncovered_files,
+    backfill_coverage, changed_files, content_recorded_for, git_blob_identities, record_coverage_files,
+    record_spend, run_snapshot_ids, scope_identities, uncovered_files,
 )
 from core.database import init_db, record_artifact, record_run  # noqa: E402
 
 RUN = "22222222-3333-4444-5555-666666666666"
+NEWER = "44444444-5555-6666-7777-888888888888"
 
 
 def _git(repo, *args):
@@ -142,6 +146,111 @@ class BackfillTest(unittest.TestCase):
         record_spend(self.db, RUN, self.files["a"], "file-by-file", tokens=0, metadata={"failed": True})
         again = backfill_coverage(self.db, self.repo, list(self.files.values()), at=self.commit)
         self.assertNotIn("a.py", {os.path.relpath(t, self.repo) for _r, t, _n, _s in again["backfilled"]})
+
+    def _newer_scan(self, *names, target=None, model="vertex_ai/gemini-3.8-flash", **metadata):
+        """A later run that recorded the content `names` have now."""
+        record_run(self.db, NEWER, model)
+        paths = [self.files[n] for n in names]
+        target = target or paths[0]
+        record_spend(self.db, NEWER, target, "file-by-file", tokens=10, metadata={"failed": False, **metadata})
+        record_coverage_files(self.db, NEWER, target, scope_identities(paths))
+
+    def _content(self):
+        with contextlib.closing(sqlite3.connect(self.db)) as conn:
+            return conn.execute("SELECT * FROM coverage_files ORDER BY id").fetchall()
+
+    def test_an_older_campaign_does_not_replace_newer_content(self):
+        original = Path(self.files["a"]).read_text()
+        self._edit("a")
+        self._newer_scan("a")
+        with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE coverage_files SET timestamp = '2020-01-02 03:04:05'")
+        newer_row = self._content()[0]
+        files = list(self.files.values())
+        summary = backfill_coverage(self.db, self.repo, files, at=self.commit)
+        self.assertEqual(changed_files(self.db, files)["files"], [], "the newer scan already covered the edit")
+        self.assertEqual({os.path.relpath(t, self.repo) for _r, t, _n, _s in summary["backfilled"]},
+                         {"a.py", "b.py", "pkg"})
+        self.assertEqual(summary["rows"], 3, "a moved row is not a new one")
+        rows = [r for r in self._content() if r[3] == self.files["a"]]
+        self.assertEqual([r[1] for r in rows], [RUN, NEWER])
+        self.assertEqual(rows[-1][1:], newer_row[1:], "the moved row keeps every value, its timestamp too")
+        before = self._content()
+        self.assertEqual(backfill_coverage(self.db, self.repo, files, at=self.commit)["rows"], 0)
+        self.assertEqual(self._content(), before, "a second pass moves nothing")
+        self._edit("a", original)
+        self.assertEqual(changed_files(self.db, files)["files"], [self.files["a"]])
+
+    def test_an_older_campaign_of_another_model_or_run_keeps_its_content(self):
+        self._edit("a")
+        self._newer_scan("a", model="model-b")
+        a = [self.files["a"]]
+        backfill_coverage(self.db, self.repo, list(self.files.values()), at=self.commit)
+        model = "vertex_ai/gemini-3.8-flash"
+        self.assertEqual(changed_files(self.db, a, model=model)["files"], a)
+        self.assertEqual(uncovered_files(self.db, a, model=model), a)
+        self.assertEqual(content_recorded_for(self.db, a, model=model), 1)
+        self.assertEqual(changed_files(self.db, a, run_id=RUN)["files"], a)
+        self.assertEqual(changed_files(self.db, a, model="model-b")["files"], [])
+
+    def test_a_deep_campaign_keeps_its_content_under_a_later_shallow_one(self):
+        # Only the deep campaign: RUN's other files would show a.py as new.
+        with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("DELETE FROM campaign_spend")
+        record_spend(self.db, RUN, self.files["a"], "file-by-file", tokens=10, metadata={"failed": False, "depth": 80})
+        self._edit("a")
+        self._newer_scan("a", depth=5)
+        a = [self.files["a"]]
+        backfill_coverage(self.db, self.repo, list(self.files.values()), at=self.commit)
+        self.assertEqual(uncovered_files(self.db, a, min_depth=30), a)
+        self.assertEqual(uncovered_files(self.db, a), [])
+
+    def test_a_directory_campaign_recorded_by_a_later_run_still_shows_new_files(self):
+        pkg = os.path.join(self.repo, "pkg")
+        self._newer_scan("pkg/c")
+        added = os.path.join(pkg, "d.py")
+        Path(added).write_text("def d():\n    return 1\n")
+        files = [*self.files.values(), added]
+        summary = backfill_coverage(self.db, self.repo, files, at=self.commit)
+        self.assertIn((RUN, pkg, 1), {s[:3] for s in summary["backfilled"]})
+        self.assertEqual(summary["skipped"], [(NEWER, self.files["pkg/c"], "already has content rows")])
+        self.assertEqual(uncovered_files(self.db, files), [added])
+
+    def test_a_failed_retry_does_not_make_older_content_current(self):
+        # RUN recorded a.py, a later run scanned the edit without recording it,
+        # and then RUN's retry of a.py failed.
+        record_coverage_files(self.db, RUN, self.files["a"], scope_identities([self.files["a"]]))
+        self._edit("a")
+        _git(self.repo, "commit", "-qam", "edited")
+        record_run(self.db, NEWER, "vertex_ai/gemini-3.8-flash")
+        record_spend(self.db, NEWER, self.files["a"], "file-by-file", tokens=10, metadata={"failed": False})
+        record_spend(self.db, RUN, self.files["a"], "file-by-file", tokens=0, metadata={"failed": True})
+        backfill_coverage(self.db, self.repo, [self.files["a"]], at="HEAD")
+        self.assertEqual([r[1] for r in self._content() if r[3] == self.files["a"]], [RUN, NEWER])
+
+    def test_imported_content_is_placed_by_its_own_campaign(self):
+        # An import records its rows under the repo root, its spend per path.
+        record_run(self.db, "imported-run", "vertex_ai/gemini-3.8-flash")
+        record_spend(self.db, "imported-run", self.files["a"], "whole", tokens=0, metadata={"imported": True})
+        record_coverage_files(self.db, "imported-run", self.repo, scope_identities([self.files["a"]]))
+        self._edit("a")
+        _git(self.repo, "commit", "-qam", "edited")
+        record_run(self.db, NEWER, "vertex_ai/gemini-3.8-flash")
+        record_spend(self.db, NEWER, self.files["a"], "file-by-file", tokens=10, metadata={"failed": False})
+        backfill_coverage(self.db, self.repo, [self.files["a"]], at="HEAD")
+        self.assertEqual(self._content()[-1][1], NEWER)
+        self.assertEqual(changed_files(self.db, [self.files["a"]])["files"], [])
+
+    def test_a_write_that_fails_halfway_leaves_the_ledger_as_it_was(self):
+        self._newer_scan("b")
+        with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("CREATE TRIGGER no_delete BEFORE DELETE ON coverage_files "
+                         "BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        before = self._content()
+        summary = backfill_coverage(self.db, self.repo, list(self.files.values()), at=self.commit)
+        self.assertEqual(self._content(), before)
+        self.assertEqual((summary["backfilled"], summary["rows"]), ([], 0))
+        self.assertIn("database not written: refused", {s[2] for s in summary["skipped"]})
 
     def test_a_campaign_that_read_nothing_gets_no_content_rows(self):
         other = "33333333-4444-5555-6666-777777777777"

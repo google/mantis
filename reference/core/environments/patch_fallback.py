@@ -34,6 +34,8 @@ what ``patch`` would do; it never writes a half-applied file.
 
 from __future__ import annotations
 
+import re
+
 PATCH_FILE_NAME = ".mantis.patch"
 PATCH_SCRIPT_NAME = ".mantis_patch.py"
 
@@ -80,6 +82,8 @@ def parse(diff_text):
         i += 1
         if i >= n or not lines[i].startswith("+++ "):
             raise SystemExit("malformed diff: '---' without '+++' near line %d" % i)
+        # CRs on both header lines: the section was converted, not the file.
+        strip_cr = line.endswith("\r\n") and lines[i].endswith("\r\n")
         new_raw = lines[i][4:].rstrip("\r\n")
         i += 1
         hunks = []
@@ -95,6 +99,8 @@ def parse(diff_text):
             seen_old = seen_new = 0
             while i < n and (seen_old < old_len or seen_new < new_len):
                 hl = lines[i]
+                if strip_cr and hl.endswith("\r\n"):
+                    hl = hl[:-2] + "\n"
                 if hl.startswith("\\"):
                     # "\ No newline at end of file": strip the newline we added
                     # to the previous body line.
@@ -173,10 +179,10 @@ def main(argv):
             patch_path = a
         k += 1
     if patch_path:
-        with open(patch_path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+        with open(patch_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
             diff_text = fh.read()
     else:
-        diff_text = sys.stdin.read()
+        diff_text = sys.stdin.buffer.read().decode("utf-8", errors="surrogateescape")
 
     files = parse(diff_text)
     if not files:
@@ -185,6 +191,7 @@ def main(argv):
 
     # Two passes: every hunk must apply before any file is written.
     planned = []
+    pending = {}  # path -> lines after the earlier sections, None once deleted
     for old_raw, new_raw, hunks in files:
         old_path = strip_path(old_raw, strip)
         new_path = strip_path(new_raw, strip)
@@ -192,19 +199,24 @@ def main(argv):
         if old_path is None:
             current = []
         else:
-            if not os.path.exists(old_path):
+            if pending.get(old_path, ()) is None or (old_path not in pending and not os.path.exists(old_path)):
                 sys.stderr.write("can't find file to patch: %s\n" % old_path)
                 return 1
-            with open(old_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
-                current = split_lf(fh.read())
+            if old_path in pending:
+                current = pending[old_path]
+            else:
+                with open(old_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                    current = split_lf(fh.read())
         if new_path is None:
             rem = apply_hunks(current, hunks, target)
             if rem:
                 raise SystemExit("Not deleting file %s as content differs from patch." % old_path)
             planned.append(("delete", old_path, None))
+            pending[old_path] = None
             continue
         updated = apply_hunks(current, hunks, target)
         planned.append(("write", target, updated))
+        pending[target] = updated
 
     for action, path, content in planned:
         if action == "delete":
@@ -229,6 +241,35 @@ if __name__ == "__main__":
             sys.exit(1)
         raise
 '''
+
+
+_HUNK_RE = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+# Git quotes a path with special characters; /dev/null may stand on one side only.
+_GIT_HEADER_RE = re.compile(
+    r'diff --git (?:"a/(?:[^"\\\n]|\\.)*"|a/[^"\n]*) "?b/'
+    r'|--- "?a/.*\n\+\+\+ (?:"?b/|/dev/null(?:\s|$))'
+    r'|--- /dev/null(?:\s.*)?\n\+\+\+ "?b/')
+
+
+def has_git_prefixes(diff: "str | bytes") -> bool:
+    """True for a/ and b/ headers: -p0 would then name paths that do not exist,
+    and create a new file under b/ while reporting success."""
+    text = diff if isinstance(diff, str) else diff.decode("utf-8", errors="replace")
+    old_left = new_left = 0
+    prev = ""
+    for line in text.split("\n"):
+        if old_left > 0 or new_left > 0:  # a hunk body can look like a header
+            if not line.startswith("\\"):
+                old_left -= not line.startswith("+")
+                new_left -= not line.startswith("-")
+            continue
+        hunk = _HUNK_RE.match(line)
+        if hunk:
+            old_left, new_left = (int(n or 1) for n in hunk.groups())
+        elif _GIT_HEADER_RE.match(line) or _GIT_HEADER_RE.match(f"{prev}\n{line}"):
+            return True
+        prev = line
+    return False
 
 
 def fallback_command(strip: int = 1, python: str = "python3") -> str:

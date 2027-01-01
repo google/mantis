@@ -247,7 +247,17 @@ def _make_adapter(args) -> Any:
         from evals.sweep import parse_seeds
         return MantisEvalAdapter(seeds=parse_seeds(args.eval_seeds), size=args.eval_size, workflow_path=args.workflow,
                                  runs_root=Path(args.out) / "runs", settings=settings, domain="generated")
-    targets = {Path(t).name or f"task{i}": Path(t) for i, t in enumerate(args.target or [])}
+    targets: dict[str, Path] = {}
+    for i, t in enumerate(args.target or []):
+        path = Path(t)
+        if path in targets.values():
+            continue
+        base = name = path.name or f"task{i}"
+        n = 2
+        while name in targets:  # repo_a/src and repo_b/src are two tasks
+            name = f"{base}-{n}"
+            n += 1
+        targets[name] = path
     return MantisRepoAdapter(targets=targets, workflow_path=args.workflow, runs_root=Path(args.out) / "runs",
                              settings=settings, domain=args.domain or (Path(args.target[0]).name if args.target else "repo"))
 

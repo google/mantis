@@ -4773,6 +4773,14 @@ class TestMantisConfigureAndLaunch(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 parse_token_budget(bad_val)
 
+        # Below one token would round to 0, which means unlimited.
+        for bad_val in ("0.5", "0.0001k", "0.0000001M", 0.5):
+            with self.subTest(budget=bad_val), self.assertRaises(ValueError):
+                parse_token_budget(bad_val)
+        for unlimited in ("0", "0.0", 0, "unlimited"):
+            self.assertEqual(parse_token_budget(unlimited), 0)
+        self.assertEqual(parse_token_budget("0.5k"), 500)
+
         # BudgetConfig.from_dict preserves defaults for omitted, but raises on invalid
         cfg = BudgetConfig.from_dict({"max_time": "1d", "token_budget": "1B"})
         self.assertEqual(cfg.max_wall_clock_seconds, 86400.0)
