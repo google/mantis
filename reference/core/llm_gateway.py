@@ -384,18 +384,23 @@ def safe_markdown_span(text: str) -> str:
     return _neutralize_raw_html(SecretScrubber.scrub(collapsed))
 
 
+_INVISIBLE_EGRESS_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u00ad]")
+
+
 def sanitize_egress_text(text: str) -> str:
     """THE advisory egress boundary sanitizer for human-readable output.
 
     Applied unconditionally to every string an advisory consumer prints, after any
     structural (heading-demotion / span) sanitization has been applied at
-    interpolation time. Removes terminal control sequences and scrubs credentials.
-    Idempotent and safe on trusted text: it never rewrites markdown structure, so
-    first-party headings survive intact.
+    interpolation time. Removes terminal control sequences and invisible characters
+    before scrubbing credentials, so a secret split by a zero-width character is
+    still redacted. Idempotent and safe on trusted text: it never rewrites markdown
+    structure, so first-party headings survive intact.
     """
     if not text:
         return ""
-    return SecretScrubber.scrub(strip_terminal_control(str(text)))
+    clean = _INVISIBLE_EGRESS_RE.sub("", str(text))
+    return SecretScrubber.scrub(strip_terminal_control(clean))
 
 
 # Fields whose value is a byte-exact payload that a consumer re-applies rather than

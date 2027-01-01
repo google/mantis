@@ -140,8 +140,8 @@ def _scrub(text: Any, limit: int = MAX_TEXT_CHARS) -> str:
 
         out = sanitize_egress_text(str(text))
     except Exception:
-        out = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", str(text))
-    out = _INVISIBLE_RE.sub("", out)
+        raw = _INVISIBLE_RE.sub("", str(text))
+        out = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", raw)
     return out[:limit]
 
 

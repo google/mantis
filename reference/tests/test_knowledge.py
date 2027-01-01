@@ -128,6 +128,9 @@ class TestExport(unittest.TestCase):
         self.assertEqual(manifest["schema_version"], K.SCHEMA_VERSION)
         self.assertNotIn("exported_at", manifest)
 
+    def test_scrub_strips_invisible_characters_before_credential_scrubbing(self):
+        self.assertEqual(K._scrub("AKIA\u200bABCDEFGHIJKLMNOP"), "[REDACTED_AWS_KEY_ID]")
+
     def test_json_exports_are_scrubbed_like_the_findings(self):
         text = 'settings.py has DB_PASSWORD = "examplepassword" for the ledger'
         for kind, path in (("threat_model", "threat_model.json"), ("summary", "summary.json")):
