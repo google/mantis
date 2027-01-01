@@ -7775,6 +7775,71 @@ class TestLeadsFromOneAreaReachAnother(unittest.TestCase):
                     leads = self._leads_in_run(root, origin, area)
                     self.assertEqual([h["subject"] for h in leads], expected)
 
+    def test_an_area_without_a_run_is_not_placed_by_the_working_directory(self):
+        """With no target root to compare against, the working directory and a
+        `/workspace` prefix must not stand in for one: each of these areas holds the
+        finding, wherever the process was started."""
+        from core.correlator import generate_hypotheses
+
+        self.addCleanup(os.chdir, os.getcwd())
+        token = current_run_context.set(None)
+        self.addCleanup(current_run_context.reset, token)
+        own = "svc/auth/token.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(os.path.realpath(tmp))
+            (parent / "repo/svc/auth").mkdir(parents=True)
+            for origin, area, cwd in (
+                (own, "/workspace/repo/svc/auth", parent),
+                (own, str(parent / "repo/svc/auth"), parent),
+                (own, str(parent / "repo/svc/auth"), parent / "repo/svc"),
+                (own, "/repo/svc/auth", "/"),
+                ("/repo/" + own, "svc/auth", "/"),
+            ):
+                with self.subTest(origin=origin, area=area, cwd=cwd):
+                    os.chdir(cwd)
+                    memory = self._memory([self._entry(origin, symbols=["parse_token"])])
+                    self.assertEqual(generate_hypotheses(memory, area), [])
+
+    def test_a_symlinked_scan_root_holds_the_resolved_paths(self):
+        """The scan root or a stored path can name the repository through a symlink, while
+        the scanned area names it through its real path."""
+        self.addCleanup(os.chdir, os.getcwd())
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(os.path.realpath(tmp))
+            repo, link = parent / "repo", parent / "link"
+            (repo / "services/billing/src").mkdir(parents=True)
+            (repo / "svc/auth").mkdir(parents=True)
+            link.symlink_to(repo, target_is_directory=True)
+            own = "svc/auth/token.py"
+            for root, origin, area, cwd, expected in (
+                (link, "src/token.py", "services/billing/src", repo / "svc", ["parse_token"]),
+                (link, own, "svc/auth", parent, []),
+                (repo, str(link / own), "svc/auth", repo / "svc", []),
+                (link, "/workspace/" + own, "svc/auth", repo / "svc", []),
+            ):
+                with self.subTest(root=root.name, origin=origin, area=area):
+                    os.chdir(cwd)
+                    leads = self._leads_in_run(root, origin, repo / area)
+                    self.assertEqual([h["subject"] for h in leads], expected)
+
+    def test_a_relative_area_is_looked_up_in_the_scan_root(self):
+        """`services/billing/src` is a directory of the repository, not of the working
+        directory, so the ending `src` is not enough to call it the same place."""
+        from core.correlator import generate_hypotheses
+
+        self.addCleanup(os.chdir, os.getcwd())
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(os.path.realpath(tmp))
+            (repo / "services/billing/src").mkdir(parents=True)
+            token = current_run_context.set(RunContext(jail_dir=str(repo), db_path=""))
+            self.addCleanup(current_run_context.reset, token)
+            os.chdir("/")
+            leads = generate_hypotheses(
+                self._memory([self._entry("src", symbols=["parse_token"])]),
+                "services/billing/src",
+            )
+            self.assertEqual([h["subject"] for h in leads], ["parse_token"])
+
     def test_a_call_site_in_a_directory_of_the_same_name_is_not_in_this_area(self):
         """Only the call inside the scanned `src` is named, not the one in the other."""
         from core.structural_index import build_structural_index, state_dir_for_db
