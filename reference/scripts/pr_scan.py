@@ -1610,7 +1610,8 @@ def build_report(state: MantisState, diff: str, changed: Dict[str, List[int]],
                  fail_closed: bool = False,
                  knowledge: Optional[Dict[str, Any]] = None,
                  post_diff_min_id: Optional[int] = None,
-                 ignored: Optional[List[str]] = None) -> Dict[str, Any]:
+                 ignored: Optional[List[str]] = None,
+                 moved_rows: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
     """check_change over the change set, plus what this run failed to cover.
 
     The gate gets both views: the diff text for changed lines, and the
@@ -1629,7 +1630,7 @@ def build_report(state: MantisState, diff: str, changed: Dict[str, List[int]],
     report = check_change(state, files=list(changed), diff=diff,
                           renamed=moves.get("renamed"), deleted=moves.get("deleted"),
                           include_coverage=False,
-                          post_diff_min_id=post_diff_min_id)
+                          post_diff_min_id=post_diff_min_id, moved_rows=moved_rows)
     report.setdefault("reasons", [])
     report.setdefault("next_actions", [])
     report["findings_verdict"] = report["verdict"]
@@ -2390,7 +2391,7 @@ def _main_body(
     # findings and coverage, and handed to every scan so the model starts from
     # the threat model and architecture. The pull request's own edits to it are
     # a finding.
-    from core.knowledge import KNOWLEDGE_DIR, KnowledgeImportError, import_knowledge, read_head
+    from core.knowledge import KNOWLEDGE_DIR, KnowledgeImportError, _clean_rel_path, import_knowledge, read_head
 
     kb_rev = knowledge_rev or args.base
     knowledge: Dict[str, Any] = {"dir": KNOWLEDGE_DIR, "source": None, "imported": None,
@@ -2417,10 +2418,20 @@ def _main_body(
     post_diff_min_id = 1
     prior_open: List[Dict[str, Any]] = []
     first_new_id = 0
+    moved_rows: Dict[int, str] = {}
     if state.db_exists():
-        from core.database import read_findings
+        from core.database import move_findings, read_findings
         from scripts.mcp_server import OPEN_FINDING_STATUSES
 
+        if args.export_knowledge and moves.get("renamed"):
+            # The export becomes the next base, which no longer sees this rename. A
+            # name the gate refuses is not moved to: check_change names it instead.
+            renames = {state.rel(o): _clean_rel_path(state.rel(n)) for o, n in moves["renamed"].items()}
+            moved_rows = move_findings(state.db_path, {o: n for o, n in renames.items() if o and n and o != n})
+            if moved_rows and knowledge_dir:
+                # Imported above. The scans import this directory again, which would
+                # bring a finding without a lineage back at the old path.
+                (Path(knowledge_dir) / "findings.jsonl").unlink(missing_ok=True)
         rows = read_findings(state.db_path)
         post_diff_min_id = max([int(r.get("id") or 0) for r in rows] + [0]) + 1
         if args.export_knowledge and knowledge_dir:
@@ -2485,7 +2496,7 @@ def _main_body(
                 args.fail_on, max_tokens=run_budget, daily=daily,
                 moves=moves, fail_closed=args.fail_closed,
                 knowledge=knowledge,
-                post_diff_min_id=post_diff_min_id, ignored=ignored)
+                post_diff_min_id=post_diff_min_id, ignored=ignored, moved_rows=moved_rows)
             fv = auth_report.get("findings_verdict")
             keep = fv == VERDICT_BLOCK or exit_code_for(fv, args.fail_on) != EXIT_OK
             if args.fail_closed and exit_code_for(fv, args.fail_on) == EXIT_OK:
@@ -2585,7 +2596,7 @@ def _main_body(
             args.fail_on, max_tokens=run_budget, daily=daily,
             moves=moves, fail_closed=args.fail_closed,
             knowledge=knowledge,
-            post_diff_min_id=post_diff_min_id, ignored=ignored)
+            post_diff_min_id=post_diff_min_id, ignored=ignored, moved_rows=moved_rows)
         if not changed_all and not moves.get("deleted"):
             report["reasons"].insert(0, "The pull request changes no scannable files.")
     report["ignored"] = ignored

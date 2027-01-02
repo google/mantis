@@ -1084,7 +1084,8 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
                  diff: str = "", renamed: Optional[Dict[str, str]] = None,
                  deleted: Optional[List[str]] = None,
                  include_coverage: bool = True,
-                 post_diff_min_id: Optional[int] = None) -> Dict[str, Any]:
+                 post_diff_min_id: Optional[int] = None,
+                 moved_rows: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
     """The deterministic gate: what Mantis knows about this change, as a verdict.
 
     BLOCK  -- an open HIGH/CRITICAL finding intersects the change.
@@ -1100,7 +1101,9 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
     the finding did not go away. A finding at a deleted path is a REVIEW:
     the code may have moved somewhere a rename could not be detected.
     Without these, renaming a file would take its findings out of the
-    gate's sight, and renaming is cheaper than fixing.
+    gate's sight, and renaming is cheaper than fixing. `moved_rows` ({row id:
+    old path}) names findings the caller already stored at the new path: they
+    are judged as renamed too.
 
     `include_coverage=False` keeps the coverage checks -- never scanned,
     index or database missing, paths outside the repository, ledger
@@ -1333,7 +1336,7 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
             # A finding at a path this change renamed belongs to the new
             # path now, and to every changed line of it: the lines it was
             # recorded at mean nothing after the move.
-            via_rename = ""
+            via_rename = (moved_rows or {}).get(int(f.get("id") or 0), "") if matched_files else ""
             to_refused = False
             if not matched_files:
                 for old, new in moved.items():
