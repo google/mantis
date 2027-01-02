@@ -65,7 +65,7 @@ from core.environments.staging import get_vetted_staging_files
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-_EXTRACTOR_SCHEMA_VERSION = 7
+_EXTRACTOR_SCHEMA_VERSION = 8
 EXTRACTOR_NAME = "tree-sitter"
 STATE_DIRNAME = "structural_index"
 
@@ -289,6 +289,12 @@ _FUNCTION_VALUE_TYPES = frozenset({
     "arrow_function", "function_expression", "generator_function",  # js/ts
 })
 
+# `class A { handle = () => {...} }`: a class field is named the same way.
+_CLASS_FIELD_TYPES = frozenset({
+    "field_definition",         # javascript
+    "public_field_definition",  # typescript, whatever the accessibility
+})
+
 _CALL_TYPES = frozenset({
     "call",                      # python, ruby, elixir
     "call_expression",           # js/ts, go, c, cpp, rust, kotlin, swift, objc, solidity, scala
@@ -451,6 +457,8 @@ def _node_name(node) -> str:
                 if leaf:
                     return leaf
     named = node.child_by_field_name("name")
+    if named is None and node.type == "field_definition":
+        named = node.child_by_field_name("property")  # javascript class field
     if named is None:
         # C/C++ bury the identifier inside the declarator chain.
         decl = node.child_by_field_name("declarator")
@@ -949,6 +957,10 @@ def extract_unit(rel_path: str, source: bytes, language: str, parser) -> Dict[st
             value = node.child_by_field_name("value")
             if value is not None and value.type in _FUNCTION_VALUE_TYPES:
                 kind = "function"  # named `const f = () => ...` (js/ts)
+        if kind is None and node.type in _CLASS_FIELD_TYPES:
+            value = node.child_by_field_name("value")
+            if value is not None and value.type in _FUNCTION_VALUE_TYPES:
+                kind = "method"  # `handle = () => ...` in a class body (js/ts)
         if kind is None and language == "zig" and node.type == "Decl":
             if any(ch.type == "FnProto" for ch in node.named_children):
                 kind = "function"
