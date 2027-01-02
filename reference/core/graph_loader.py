@@ -125,6 +125,7 @@ class AgentNode(_Base):
     skill: Optional[str] = None
     system_prompt: Optional[str] = None
     model: Optional[str] = None
+    sdk: Optional[Literal["adk", "antigravity"]] = None
     api_base: Optional[str] = None
     timeout: Optional[float] = Field(default=None, gt=0)
     reasoning_effort: Optional[str] = None
@@ -179,6 +180,7 @@ class GlobalConfig(_Base):
     db_path: str = "knowledge.db"
     default_model: str = DEFAULT_MODEL
     fast_model: Optional[str] = None
+    sdk: Literal["adk", "antigravity"] = "adk"
     api_base: Optional[str] = None
     timeout: Optional[float] = Field(default=None, gt=0)
     reasoning_effort: Optional[str] = None
@@ -1281,10 +1283,16 @@ def compute_harness_fingerprint(
             "model": str(raw.get("model") or ""),
             "tools": sorted(str(t) for t in (raw.get("tools") or [])),
         }
+        node_sdk = str(raw.get("sdk") or "adk").strip()
+        if node_sdk != "adk":
+            entry["sdk"] = node_sdk
         # A fork changes what the stage sees, so it is part of what the
         # harness can find; only present when set, so graphs without one
-        # keep the fingerprint they had.
-        if enable_fork and raw.get("fork_from"):
+        # keep the fingerprint they had. Antigravity stages always run
+        # fresh (no fork_from inheritance in v1).
+        if node_sdk == "antigravity":
+            entry["fork_enabled"] = False
+        elif enable_fork and raw.get("fork_from"):
             entry["fork_from"] = str(raw["fork_from"])
         if raw.get("prefix_group"):
             entry["prefix_group"] = str(raw["prefix_group"])
@@ -4932,6 +4940,7 @@ def load_raw_workflow_with_overlay(json_path: str, load_local: bool = True) -> t
                     "sandbox",
                     "default_model",
                     "fast_model",
+                    "sdk",
                     "api_base",
                     "timeout",
                     "reasoning_effort",
@@ -5193,6 +5202,55 @@ def validate_stage_overrides(
     return cleaned
 
 
+_SUPPORTED_SDKS = ("adk", "antigravity")
+
+
+def _is_calibrator_node(item: Any) -> bool:
+    if isinstance(item, Mapping):
+        nid = item.get("id")
+        skill = item.get("skill")
+    else:
+        nid = getattr(item, "id", None)
+        skill = getattr(item, "skill", None)
+    return nid == "calibrator" or bool(isinstance(skill, str) and "mantis-calibrate" in skill)
+
+
+def _validate_sdk_name(value: Any, *, label: str) -> str:
+    if not isinstance(value, str) or value.strip() not in _SUPPORTED_SDKS:
+        raise ValueError(
+            f"{label}: unsupported sdk {value!r}; expected one of: {', '.join(_SUPPORTED_SDKS)}."
+        )
+    return value.strip()
+
+
+def validate_stage_sdk_overrides(
+    overrides: Optional[Mapping[str, str]],
+    nodes: Sequence[Any],
+    *,
+    label: str = "stage_sdk_overrides",
+) -> dict[str, str]:
+    """Validates per-stage ``{node_id: sdk}`` overrides against workflow nodes."""
+    cleaned = validate_stage_overrides(
+        overrides, nodes, label=label, value_name="sdk"
+    )
+    if not cleaned:
+        return {}
+    calibrator_ids = {
+        str(item.get("id") if isinstance(item, Mapping) else getattr(item, "id", ""))
+        for item in (nodes or ())
+        if _is_calibrator_node(item)
+    }
+    for node_id, sdk_val in cleaned.items():
+        _validate_sdk_name(sdk_val, label=f"{label} (node '{node_id}')")
+        if node_id in calibrator_ids and sdk_val == "antigravity":
+            raise ValueError(
+                f"{label}: node '{node_id}' is a single-shot direct LiteLLM call "
+                "and does not support sdk='antigravity'. Use sdk='adk' or omit "
+                "the override for this stage."
+            )
+    return cleaned
+
+
 def _resolve_fast_tier_default(
     default_model: str,
     fast_model: Optional[str],
@@ -5223,6 +5281,8 @@ def load_workflow_from_json(
     depth_reasoning_effort: Optional[str] = None,
     stage_model_overrides: Optional[dict[str, str]] = None,
     enable_fork: Optional[bool] = None,
+    sdk_override: Optional[str] = None,
+    stage_sdk_overrides: Optional[dict[str, str]] = None,
 ) -> tuple[Workflow, dict]:
     raw_json, base_dir = load_raw_workflow_with_overlay(json_path, load_local=load_local)
     overlay_meta = raw_json.pop("_overlay_meta", {}) if isinstance(raw_json, dict) else {}
@@ -5272,6 +5332,27 @@ def load_workflow_from_json(
         spec.nodes,
         label="stage_model_overrides",
         value_name="model",
+    )
+    clean_sdk_override: Optional[str] = (
+        _validate_sdk_name(sdk_override, label="sdk_override")
+        if sdk_override is not None
+        else None
+    )
+    validated_stage_sdks = validate_stage_sdk_overrides(
+        stage_sdk_overrides,
+        spec.nodes,
+        label="stage_sdk_overrides",
+    )
+    base_config_sdk = spec.config.sdk
+    if clean_sdk_override is not None:
+        spec.config.sdk = clean_sdk_override  # type: ignore[assignment]
+    explicit_compaction_threshold: Optional[int] = (
+        spec.config.compaction_token_threshold
+        if (
+            "compaction_token_threshold" in spec.config.model_fields_set
+            and spec.config.compaction_token_threshold is not None
+        )
+        else None
     )
     if sandbox_override:
         base_sb_dump = spec.config.sandbox.model_dump()
@@ -5354,13 +5435,45 @@ def load_workflow_from_json(
     # Pre-resolve per-node model IDs, shared tool unions, and canonical reasoning_effort
     # for prefix_group nodes (Vertex Gemini binds thinkingLevel into its implicit KV-cache key).
     pre_resolved_models: dict[str, str] = {}
+    pre_resolved_sdks: dict[str, str] = {}
+    calibrator_sdk_notices: set[str] = set()
     prefix_group_tool_names: dict[str, list[str]] = {}
     prefix_group_nodes: dict[str, list[AgentNode]] = {}
     prefix_group_root_ids: dict[str, str] = {}
     prefix_group_reasoning_effort: dict[str, Optional[str]] = {}
     for n_pre in spec.nodes:
-        if not isinstance(n_pre, AgentNode) or n_pre.id == "structural_index":
+        if not isinstance(n_pre, AgentNode):
             continue
+        if n_pre.id in _NON_LLM_AGENT_NODE_IDS:
+            if n_pre.sdk is not None and n_pre.sdk != "adk":
+                raise ValueError(
+                    f"Node '{n_pre.id}' is a deterministic non-LLM stage and "
+                    f"cannot set sdk='{n_pre.sdk}'."
+                )
+            continue
+        if n_pre.id in validated_stage_sdks:
+            n_sdk = validated_stage_sdks[n_pre.id]
+        elif clean_sdk_override is not None:
+            n_sdk = clean_sdk_override
+        elif n_pre.sdk is not None:
+            n_sdk = n_pre.sdk
+        else:
+            n_sdk = base_config_sdk
+        if _is_calibrator_node(n_pre):
+            if (
+                n_pre.sdk == "antigravity"
+                and n_pre.id not in validated_stage_sdks
+                and clean_sdk_override != "adk"
+            ):
+                raise ValueError(
+                    f"Node '{n_pre.id}' is a single-shot direct LiteLLM call and "
+                    "does not support sdk='antigravity'. Remove node sdk or set "
+                    'sdk: "adk".'
+                )
+            if n_sdk == "antigravity":
+                calibrator_sdk_notices.add(n_pre.id)
+                n_sdk = "adk"
+        pre_resolved_sdks[n_pre.id] = n_sdk
         n_model_override = validated_stage_models.get(n_pre.id) or model_override
         n_def_model = (
             _resolve_fast_tier_default(
@@ -5414,6 +5527,7 @@ def load_workflow_from_json(
     # the final instruction text exists.
     harness_nodes: list[dict] = []
     resolved_node_models: list[str] = []
+    resolved_node_sdks: dict[str, str] = {}
 
     for node_cfg in spec.nodes:
         node_id = node_cfg.id
@@ -5474,15 +5588,18 @@ def load_workflow_from_json(
             )
             if node_model_id not in resolved_node_models:
                 resolved_node_models.append(node_model_id)
+            node_sdk = pre_resolved_sdks.get(node_id, "adk")
+            resolved_node_sdks[node_id] = node_sdk
             node_pg = None if node_cfg.system_prompt else ((node_cfg.prefix_group or "").strip() or None)
             effective_reasoning_effort = node_cfg.reasoning_effort
             if node_pg and node_pg in prefix_group_reasoning_effort:
                 pg_root_id = prefix_group_root_ids.get(node_pg)
                 # Normalize only when this node can share the root's provider
-                # KV cache (same resolved model; per-node backend checks belong here).
+                # KV cache (same resolved model and SDK backend).
                 shares_pg_root_cache = bool(
                     pg_root_id
                     and pre_resolved_models.get(node_id) == pre_resolved_models.get(pg_root_id)
+                    and pre_resolved_sdks.get(node_id, "adk") == pre_resolved_sdks.get(pg_root_id, "adk")
                 )
                 if shares_pg_root_cache:
                     pg_effort = prefix_group_reasoning_effort[node_pg]
@@ -5502,6 +5619,15 @@ def load_workflow_from_json(
             # Freezing the arguments NOW matters: spec/node config is loop
             # state that must not be re-read later through a stale closure.
             effective_node_api_base = api_base_override or node_cfg.api_base
+            resolved_node_api_base = (
+                effective_node_api_base or os.environ.get("LLM_API_BASE") or spec.config.api_base
+            )
+            if node_sdk == "antigravity":
+                from core import antigravity_backend
+
+                antigravity_backend.classify_antigravity_model(
+                    node_model_id, api_base=resolved_node_api_base, node_id=node_id
+                )
             effective_node_timeout = (
                 timeout_override if timeout_override is not None else node_cfg.timeout
             )
@@ -5618,8 +5744,15 @@ def load_workflow_from_json(
             if node_has_error:
                 continue
 
-            effective_fork_from = node_cfg.fork_from if fork_enabled else None
-            effective_ancestor_chain = ancestor_chain if fork_enabled else []
+            if node_sdk == "antigravity" and node_cfg.fork_from and fork_enabled:
+                print(
+                    f"[graph_loader] node '{node_id}': ignoring fork_from='{node_cfg.fork_from}' "
+                    "because sdk='antigravity' runs a fresh conversation per stage (no fork_from in v1).",
+                    file=sys.stderr,
+                )
+            node_fork_enabled = fork_enabled and node_sdk == "adk"
+            effective_fork_from = node_cfg.fork_from if node_fork_enabled else None
+            effective_ancestor_chain = ancestor_chain if node_fork_enabled else []
 
             prefix_group = None if node_cfg.system_prompt else ((node_cfg.prefix_group or "").strip() or None)
             is_prefix_group = bool(prefix_group)
@@ -5652,7 +5785,9 @@ def load_workflow_from_json(
             # carries the frozen resolver and runs it (fail-closed) on the
             # first real LLM call; the model string passed at construction is
             # only a display placeholder until then.
-            if deferred_env:
+            if node_sdk == "antigravity":
+                model_inst = None
+            elif deferred_env:
                 model_inst = DeferredEnvLiteLlm(
                     model=str(node_model_override or node_cfg.model or spec.config.default_model or DEFAULT_MODEL),
                     env_resolver=llm_kwargs_resolver,
@@ -5662,6 +5797,12 @@ def load_workflow_from_json(
                 model_inst = LiteLlm(**llm_kwargs, **model_extra_kwargs)
 
             if node_id == "calibrator" or (node_cfg.skill and "mantis-calibrate" in node_cfg.skill):
+                if node_id in calibrator_sdk_notices:
+                    print(
+                        f"[graph_loader] node '{node_id}': keeping single-shot calibrator on "
+                        "direct LiteLLM (sdk='adk') despite global sdk='antigravity'.",
+                        file=sys.stderr,
+                    )
                 if guard_text not in instruction:
                     instruction = f"{instruction.rstrip()}\n\n{guard_text}"
                 nodes[node_id] = create_calibrator_node(
@@ -5700,7 +5841,18 @@ def load_workflow_from_json(
                 instruction = f"{instruction.rstrip()}\n{INHERITED_STEM_NEUTRALITY_RULE.strip()}"
 
             if schema_cls:
-                if is_prefix_group:
+                if node_sdk == "antigravity":
+                    instruction = (
+                        f"{instruction.rstrip()}\n\n"
+                        f"CRITICAL TERMINATION CONTRACT: When your analysis for this stage is complete, "
+                        f"submit your final verdict using the 'finish' tool conforming to '{node_cfg.output_schema}' "
+                        f"(or emit it directly as raw JSON response text, e.g. {{\"route\": \"...\", \"reason\": \"...\"}}, "
+                        f"if 'finish' is unavailable). "
+                        f"Do NOT call write_file, run_sandbox, set_model_response, or any other general tool to signal completion, "
+                        f"and do NOT write dummy marker or verdict files (e.g. do NOT write 'verdict.json', 'done.txt', or 'status.json'). "
+                        f"Also do NOT run probe shell commands (e.g. do NOT run 'echo done', 'echo 1', 'true', or 'exit 0')."
+                    )
+                elif is_prefix_group:
                     instruction = (
                         f"{instruction.rstrip()}\n\n"
                         f"CRITICAL TERMINATION CONTRACT: When your analysis for this stage is complete, "
@@ -5758,13 +5910,21 @@ def load_workflow_from_json(
             stage_role_prompt = instruction
             if is_prefix_group:
                 allowed_sorted_str = ", ".join(sorted(str(t) for t in node_cfg.tools))
-                stage_role_prompt = (
-                    f"{stage_role_prompt.rstrip()}\n\n"
-                    f"STAGE TOOL PERMISSIONS: In stage '{node_id}', you may ONLY call: [{allowed_sorted_str}]. "
-                    f"Any other tool in the shared schema is forbidden for this stage."
-                )
+                if node_sdk == "antigravity" and schema_cls is not None:
+                    stage_role_prompt = (
+                        f"{stage_role_prompt.rstrip()}\n\n"
+                        f"STAGE TOOL PERMISSIONS: In stage '{node_id}', you may ONLY call: [{allowed_sorted_str}], "
+                        f"plus 'finish' to submit your final verdict. "
+                        f"Any other tool is forbidden for this stage."
+                    )
+                else:
+                    stage_role_prompt = (
+                        f"{stage_role_prompt.rstrip()}\n\n"
+                        f"STAGE TOOL PERMISSIONS: In stage '{node_id}', you may ONLY call: [{allowed_sorted_str}]. "
+                        f"Any other tool in the shared schema is forbidden for this stage."
+                    )
                 reminder_suffix = ResilientLiteLlm.render_stage_turn_reminder(
-                    schema_cls,
+                    None if node_sdk == "antigravity" else schema_cls,
                     has_set_model_response=False,
                     has_report_findings=("report_findings" in node_cfg.tools),
                 )
@@ -5790,6 +5950,8 @@ def load_workflow_from_json(
                 "instruction": stage_role_prompt if is_prefix_group else instruction,
                 "fork_from": effective_fork_from or "",
             }
+            if node_sdk != "adk":
+                harness_entry["sdk"] = node_sdk
             if prefix_group:
                 harness_entry["prefix_group"] = prefix_group
             if node_cfg.skip_when_static:
@@ -5911,11 +6073,12 @@ def load_workflow_from_json(
                     and all(
                         (agent_nodes_by_id[a].prefix_group or "").strip() == prefix_group
                         and pre_resolved_models.get(a) == node_model_id
+                        and pre_resolved_sdks.get(a, "adk") == node_sdk
                         for a in effective_ancestor_chain
                     )
                 )
                 enable_stem_cache = bool(
-                    fork_enabled
+                    node_fork_enabled
                     and same_prefix_and_model
                     and node_id not in pg_parent_ids
                 )
@@ -5990,20 +6153,48 @@ def load_workflow_from_json(
                     # callbacks below measure and trim.
                     agent_kwargs["before_model_callback"].insert(
                         0, _make_fork_before_model_callback(node_id, effective_fork_from))
-            if node_id == "reflector" or (
-                node_cfg.skill and "mantis-reflect" in node_cfg.skill
-            ):
+            is_reflector = bool(
+                node_id == "reflector" or (
+                    node_cfg.skill and "mantis-reflect" in node_cfg.skill
+                )
+            )
+            if is_reflector:
                 agent_kwargs["after_model_callback"] = (
                     _make_reflector_after_model_callback(node_id)
                 )
 
-            agent_cls = (
-                _BarrierAgent
-                if unconditional_in_edges.get(node_id, 0) > 1
+            requires_all_predecessors = (
+                unconditional_in_edges.get(node_id, 0) > 1
                 and conditional_in_edges.get(node_id, 0) == 0
-                else adk.Agent
             )
-            agent = agent_cls(**agent_kwargs)
+            if node_sdk == "antigravity":
+                from core import antigravity_backend
+
+                agent = antigravity_backend.build_antigravity_agent(
+                    name=node_id,
+                    model_id=node_model_id,
+                    api_base=resolved_node_api_base,
+                    llm_kwargs=llm_kwargs,
+                    llm_kwargs_resolver=llm_kwargs_resolver,
+                    deferred_env=deferred_env,
+                    reasoning_effort=effective_node_effort or spec.config.reasoning_effort,
+                    workflow_config=spec.config.model_dump(),
+                    instruction=agent_kwargs["instruction"],
+                    stage_role_prompt=stage_role_prompt if is_prefix_group else None,
+                    is_prefix_group=is_prefix_group,
+                    tools=agent_tools,
+                    allowed_tools=node_cfg.tools,
+                    output_schema=schema_cls,
+                    output_key=node_cfg.output_key,
+                    before_agent_callback=agent_kwargs.get("before_agent_callback"),
+                    after_agent_callback=agent_kwargs.get("after_agent_callback"),
+                    is_reflector=is_reflector,
+                    explicit_compaction_threshold=explicit_compaction_threshold,
+                    requires_all_predecessors=requires_all_predecessors,
+                )
+            else:
+                agent_cls = _BarrierAgent if requires_all_predecessors else adk.Agent
+                agent = agent_cls(**agent_kwargs)
             fast_discard_retry = _is_discard_loopback_api_base(
                 effective_node_api_base or os.environ.get("LLM_API_BASE") or spec.config.api_base
             )
@@ -6141,10 +6332,15 @@ def load_workflow_from_json(
     # because it is part of the config contract main.py reads unconditionally.
     cfg["on_enter_status"] = {}
     cfg["resolved_node_models"] = list(resolved_node_models)
+    cfg["resolved_node_sdks"] = dict(resolved_node_sdks)
     if model_override:
         cfg["_cli_model_override"] = model_override
     if validated_stage_models:
         cfg["_cli_stage_model_overrides"] = dict(validated_stage_models)
+    if clean_sdk_override is not None:
+        cfg["_cli_sdk_override"] = clean_sdk_override
+    if validated_stage_sdks:
+        cfg["_cli_stage_sdk_overrides"] = dict(validated_stage_sdks)
     if api_base_override:
         cfg["_cli_api_base"] = api_base_override
     if timeout_override is not None:

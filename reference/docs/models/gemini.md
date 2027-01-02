@@ -143,12 +143,16 @@ cd reference
 ## Runtime Behavior & Tuning
 
 - **Reasoning / thinking levels (`reasoning_effort`):** Mantis recognizes
-  `gemini-2.5` and `gemini-3+`/`gemini-4+` in `is_versioned_reasoning_model` and
-  whitelists `reasoning_effort` through LiteLLM's parameter filter so per-stage
-  thinking levels from `workflow.json` and `--depth` stay active even for newly
-  released or unlisted Gemini 4 variants. Override globally with
-  `--reasoning-effort low|medium|high` (`xhigh` and `max` clamp safely to `high`
-  on Gemini routes for compatibility across model revisions).
+  `gemini-2.5`, `gemini-3+`/`gemini-4+`, and `gemini-helium` in
+  `is_versioned_reasoning_model` and whitelists `reasoning_effort` through
+  LiteLLM's parameter filter so per-stage thinking levels from `workflow.json`
+  and `--depth` stay active even for newly released or unlisted Gemini variants.
+  Override globally with `--reasoning-effort low|medium|high|xhigh`: models that
+  support `xhigh` (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-helium`,
+  including `-cyber` / `-cyber-permissive` variants, and any Gemini entry marked
+  `supports_xhigh_reasoning_effort` in LiteLLM's local cost map) keep `xhigh`
+  and clamp `max` to `xhigh`; other Gemini models (such as `gemini-4-carbon`,
+  `gemini-4-argon`, and Gemini 2.x/3.x) clamp `xhigh` and `max` to `high`.
 - **Prompt caching:**
   - **Gemini 4 (`gemini-4-*`):** Uses automatic **implicit prompt caching**
     across Mantis's shared `audit_stem` prefix (`architect` -> `threat_modeler`

@@ -1,0 +1,5 @@
+# Optional Antigravity SDK backend (not required for the default ADK runtime).
+# Constrained to requirements.txt so shared dependencies match the core install.
+# Install with: pip install --require-hashes -r requirements-antigravity.txt
+-c requirements.txt
+google-antigravity==0.1.24

@@ -111,6 +111,23 @@ def parse_stage_overrides(
     return overrides
 
 
+_SUPPORTED_SDKS = ("adk", "antigravity")
+
+
+def parse_stage_sdk_overrides(raw_items: Optional[list[str]]) -> dict[str, str]:
+    """Parses repeatable ``--stage-sdk NODE=SDK`` flags (last value wins)."""
+    overrides = parse_stage_overrides(
+        raw_items, flag_name="--stage-sdk", value_name="sdk"
+    )
+    for node_id, sdk_val in overrides.items():
+        if sdk_val not in _SUPPORTED_SDKS:
+            raise ValueError(
+                f"--stage-sdk: unsupported sdk {sdk_val!r} for node '{node_id}'; "
+                f"expected one of: {', '.join(_SUPPORTED_SDKS)}"
+            )
+    return overrides
+
+
 def _preflight_config_with_stage_models(
     cfg: dict,
     nodes: list,
@@ -135,6 +152,105 @@ def _preflight_config_with_stage_models(
         if m not in merged:
             merged.append(m)
     return {**cfg, "resolved_node_models": merged}
+
+
+def _effective_antigravity_stages(
+    cfg: dict,
+    nodes: list,
+    *,
+    sdk_override: Optional[str] = None,
+    stage_sdk_overrides: Optional[dict[str, str]] = None,
+) -> list[str]:
+    """Returns sorted agent node IDs that effectively select ``sdk='antigravity'``.
+
+    Matches ``core.graph_loader`` precedence (``--stage-sdk`` > ``--sdk`` >
+    node ``sdk`` > ``config.sdk``), skipping non-agent, deterministic, and
+    single-shot ``calibrator`` nodes. When ``cfg`` already carries
+    ``resolved_node_sdks`` from ``load_workflow_from_json``, uses that map
+    directly.
+    """
+    if isinstance(cfg, dict):
+        resolved = cfg.get("resolved_node_sdks")
+        if isinstance(resolved, dict):
+            return sorted(
+                str(nid)
+                for nid, val in resolved.items()
+                if isinstance(val, str) and val.strip() == "antigravity"
+            )
+        base_sdk = str(cfg.get("sdk") or "adk").strip()
+    else:
+        base_sdk = "adk"
+
+    clean_override = (
+        sdk_override.strip()
+        if isinstance(sdk_override, str) and sdk_override.strip()
+        else None
+    )
+    stage_map = stage_sdk_overrides or {}
+    node_items = nodes if isinstance(nodes, (list, tuple)) else ()
+
+    candidates: list[tuple[str, Any]] = []
+    for item in node_items:
+        if isinstance(item, dict):
+            nid = item.get("id")
+            ntype = item.get("type")
+            node_sdk = item.get("sdk")
+        else:
+            nid = getattr(item, "id", None)
+            ntype = getattr(item, "type", None)
+            node_sdk = getattr(item, "sdk", None)
+        if ntype != "agent" or not isinstance(nid, str) or not nid:
+            continue
+        if nid in stage_map:
+            n_sdk = str(stage_map[nid] or "").strip()
+        elif clean_override is not None:
+            n_sdk = clean_override
+        elif node_sdk is not None:
+            n_sdk = str(node_sdk).strip()
+        else:
+            n_sdk = base_sdk
+        if n_sdk == "antigravity":
+            candidates.append((nid, item))
+
+    if not candidates:
+        return []
+
+    from core.graph_loader import _NON_LLM_AGENT_NODE_IDS, _is_calibrator_node
+
+    return sorted(
+        nid
+        for nid, item in candidates
+        if nid not in _NON_LLM_AGENT_NODE_IDS and not _is_calibrator_node(item)
+    )
+
+
+def _check_optional_sdk_preflight(
+    cfg: dict,
+    nodes: list,
+    *,
+    sdk_override: Optional[str] = None,
+    stage_sdk_overrides: Optional[dict[str, str]] = None,
+) -> tuple[bool, Optional[str]]:
+    """Checks ``google-antigravity`` availability only when an active stage opts in."""
+    selected = _effective_antigravity_stages(
+        cfg,
+        nodes,
+        sdk_override=sdk_override,
+        stage_sdk_overrides=stage_sdk_overrides,
+    )
+    if not selected:
+        return True, None
+
+    from core import antigravity_backend
+
+    try:
+        antigravity_backend.require_antigravity_sdk()
+    except antigravity_backend.AntigravityUnavailableError as exc:
+        return False, f"[SDK PREFLIGHT] ❌ FAILED: {exc}"
+    return True, (
+        "[SDK PREFLIGHT] ✅ PASSED: optional 'google-antigravity' SDK "
+        f"available for {len(selected)} stage(s)."
+    )
 
 
 class _ExplicitPassesAction(argparse.Action):
@@ -176,6 +292,27 @@ def build_parser() -> argparse.ArgumentParser:
             "model; last value wins when a node is repeated)."
         ),
     )
+    parser.add_argument(
+        "--sdk",
+        choices=list(_SUPPORTED_SDKS),
+        default=None,
+        help=(
+            "Global agent runtime backend override ('adk' default, or optional "
+            "'antigravity' in tool-parity mode; requires "
+            "reference/requirements-antigravity.txt)."
+        ),
+    )
+    parser.add_argument(
+        "--stage-sdk",
+        action="append",
+        default=None,
+        metavar="NODE=SDK",
+        help=(
+            "Override the agent runtime backend ('adk' or 'antigravity') for one "
+            "LLM-backed agent stage (repeatable; takes precedence over --sdk and "
+            "workflow sdk; last value wins when a node is repeated)."
+        ),
+    )
     parser.add_argument("--api-base", type=str, help="Custom LLM API Base URL for OpenAI-compatible models")
     parser.add_argument(
         "--reasoning-effort",
@@ -183,8 +320,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["low", "medium", "high", "xhigh", "max"],
         help=(
             "Reasoning effort override for every node (low, medium, high; xhigh and max "
-            "where the model offers them, as current Anthropic models do -- a model "
-            "without them is sent the nearest level it has)."
+            "where the model offers them, such as current Anthropic models and "
+            "xhigh-capable Gemini models -- a model without them is sent the nearest "
+            "level it has)."
         ),
     )
     parser.add_argument("--timeout", type=float, help="LLM request timeout in seconds")
@@ -637,8 +775,16 @@ def run_launch(
     intra_run_learning: bool = False,
     stage_model_overrides: Optional[dict[str, str]] = None,
     no_fork: bool = False,
+    sdk: Optional[str] = None,
+    stage_sdk_overrides: Optional[dict[str, str]] = None,
 ) -> int:
     """Core launch workflow: auto-configures, preflights, and executes the Mantis pipeline."""
+    if sdk is not None and sdk not in _SUPPORTED_SDKS:
+        print(
+            f"❌ Error: --sdk: unsupported sdk {sdk!r}; expected one of: {', '.join(_SUPPORTED_SDKS)}",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
     if flex:
         os.environ["VERTEX_FLEX"] = "1"
     if max_input_tokens is not None and max_input_tokens > 0:
@@ -702,12 +848,25 @@ def run_launch(
             except ValueError as exc:
                 print(f"❌ Error: {exc}", file=sys.stderr)
                 return EXIT_USAGE
+        if stage_sdk_overrides:
+            from core.graph_loader import validate_stage_sdk_overrides
+            try:
+                stage_sdk_overrides = validate_stage_sdk_overrides(
+                    stage_sdk_overrides,
+                    wf_data.get("nodes") or [],
+                    label="--stage-sdk",
+                )
+            except ValueError as exc:
+                print(f"❌ Error: {exc}", file=sys.stderr)
+                return EXIT_USAGE
         cfg = wf_data.get("config", {})
         overrides = {}
         if sandbox:
             overrides["sandbox"] = {"type": sandbox, "options": {}}
         if model:
             overrides["default_model"] = model
+        if sdk:
+            overrides["sdk"] = sdk
         if api_base:
             overrides["api_base"] = api_base
         if reasoning_effort:
@@ -732,6 +891,15 @@ def run_launch(
             else cfg
         )
         ok, messages = run_preflight_checks(preflight_cfg, target_path=str(target_path), probe_llm=probe_llm)
+        sdk_ok, sdk_msg = _check_optional_sdk_preflight(
+            cfg,
+            wf_data.get("nodes") or [],
+            sdk_override=sdk,
+            stage_sdk_overrides=stage_sdk_overrides,
+        )
+        if sdk_msg is not None:
+            messages = [*messages, sdk_msg]
+            ok = ok and sdk_ok
         if not ok:
             print("\n❌ Preflight Verification Failed:", file=sys.stderr)
             for msg in messages:
@@ -846,6 +1014,17 @@ def run_launch(
                 except ValueError as exc:
                     print(f"❌ Error: {exc}", file=sys.stderr)
                     return EXIT_USAGE
+            if stage_sdk_overrides:
+                from core.graph_loader import validate_stage_sdk_overrides
+                try:
+                    stage_sdk_overrides = validate_stage_sdk_overrides(
+                        stage_sdk_overrides,
+                        spec.nodes,
+                        label="--stage-sdk",
+                    )
+                except ValueError as exc:
+                    print(f"❌ Error: {exc}", file=sys.stderr)
+                    return EXIT_USAGE
             print("\n" + "=" * 80)
             print("🔍 Synthesized Research Graph Preview:")
             print("=" * 80)
@@ -857,6 +1036,11 @@ def run_launch(
             if stage_model_overrides:
                 pairs = ", ".join(f"{k}={v}" for k, v in sorted(stage_model_overrides.items()))
                 print(f"  • Stage Models: {pairs}")
+            if sdk and sdk != "adk":
+                print(f"  • SDK:         {sdk}")
+            if stage_sdk_overrides:
+                pairs = ", ".join(f"{k}={v}" for k, v in sorted(stage_sdk_overrides.items()))
+                print(f"  • Stage SDKs:  {pairs}")
             if no_fork:
                 print("  • Fork:        disabled (--no-fork)")
             print("=" * 80)
@@ -872,6 +1056,17 @@ def run_launch(
                 wf_data.get("nodes") or [],
                 label="--stage-model",
                 value_name="model",
+            )
+        except ValueError as exc:
+            print(f"❌ Error: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+    if stage_sdk_overrides:
+        from core.graph_loader import validate_stage_sdk_overrides
+        try:
+            stage_sdk_overrides = validate_stage_sdk_overrides(
+                stage_sdk_overrides,
+                wf_data.get("nodes") or [],
+                label="--stage-sdk",
             )
         except ValueError as exc:
             print(f"❌ Error: {exc}", file=sys.stderr)
@@ -898,6 +1093,8 @@ def run_launch(
         overrides["sandbox"] = {"type": sandbox, "options": {}}
     if model:
         overrides["default_model"] = model
+    if sdk:
+        overrides["sdk"] = sdk
     if api_base:
         overrides["api_base"] = api_base
     if reasoning_effort:
@@ -974,6 +1171,16 @@ def run_launch(
                 file=sys.stderr,
             )
 
+    sdk_ok, sdk_msg = _check_optional_sdk_preflight(
+        cfg,
+        wf_data.get("nodes") or [],
+        sdk_override=sdk,
+        stage_sdk_overrides=stage_sdk_overrides,
+    )
+    if sdk_msg is not None:
+        messages = [*messages, sdk_msg]
+        ok = ok and sdk_ok
+
     if not ok:
         print("\n❌ Preflight Verification Failed:", file=sys.stderr)
         for msg in messages:
@@ -1000,6 +1207,12 @@ def run_launch(
         if stage_model_overrides:
             pairs = ", ".join(f"{k}={v}" for k, v in sorted(stage_model_overrides.items()))
             print(f"  • Stage Models:  {pairs}")
+        effective_sdk = sdk or cfg.get("sdk") or "adk"
+        if effective_sdk != "adk":
+            print(f"  • SDK:           {effective_sdk}")
+        if stage_sdk_overrides:
+            pairs = ", ".join(f"{k}={v}" for k, v in sorted(stage_sdk_overrides.items()))
+            print(f"  • Stage SDKs:    {pairs}")
         if no_fork:
             print("  • Fork:          disabled (--no-fork)")
         print(f"  • Knowledge DB:  {db_path or cfg.get('db_path', 'knowledge.db')}")
@@ -1093,6 +1306,8 @@ def run_launch(
                 intra_run_learning=intra_run_learning,
                 stage_model_overrides=stage_model_overrides or None,
                 enable_fork=False if no_fork else None,
+                sdk_override=sdk,
+                stage_sdk_overrides=stage_sdk_overrides or None,
                 # Already paid for above. Surveying chromium costs ~65s; the pipeline
                 # would otherwise repeat it to answer the same question.
                 precomputed_astm=survey_astm,
@@ -1181,6 +1396,12 @@ def main() -> int:
             )
         except ValueError as exc:
             parser.error(str(exc))
+    stage_sdk_overrides: Optional[dict[str, str]] = None
+    if args.stage_sdk:
+        try:
+            stage_sdk_overrides = parse_stage_sdk_overrides(args.stage_sdk)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     # The spend report is written however the run ended -- a driver that
     # allotted this process a budget needs the number even when the process
@@ -1253,6 +1474,8 @@ def main() -> int:
             intra_run_learning=args.intra_run_learning,
             stage_model_overrides=stage_model_overrides,
             no_fork=args.no_fork,
+            sdk=args.sdk,
+            stage_sdk_overrides=stage_sdk_overrides,
         )
     except MantisAuthError as ae:
         print(f"\n{ae}", file=sys.stderr)

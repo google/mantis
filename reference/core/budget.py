@@ -569,20 +569,24 @@ class BudgetController:
     def record_tokens(self, count: int, cached_count: int = 0,
                       cache_discount: Optional[float] = None,
                       prompt_count: int = 0, output_count: int = 0,
-                      reasoning_count: int = 0) -> None:
+                      reasoning_count: int = 0,
+                      llm_calls: int = 1) -> None:
         """Records token consumption from an LLM call or stage. Cached input
         tokens are weighted by `cache_discount` (the config's when omitted:
         0.1 by default, a 90% discount, matching a provider's cache-hit price).
         `prompt_count` / `output_count` split the same call's usage for the
         spend report, and `reasoning_count` is the reasoning part of
-        `output_count`; they do not change what the budget is charged."""
-        self.llm_calls += 1
+        `output_count`; they do not change what the budget is charged.
+        `llm_calls` defaults to 1; backends that emit one aggregated usage
+        event per multi-step turn pass the number of internal model calls."""
+        call_delta = max(0, int(llm_calls))
+        self.llm_calls += call_delta
         # Per-campaign twin of the observer above, reset by begin_campaign().
         # Enforcement of max_llm_calls stays with the ADK RunConfig, which is
         # handed to each campaign's run_async separately and is therefore
         # already per-campaign scoped; this counter exists so the controller
         # can report how deep into ITS campaign allowance a campaign got.
-        self.campaign_llm_calls += 1
+        self.campaign_llm_calls += call_delta
         self.prompt_tokens += max(0, int(prompt_count or 0))
         self.output_tokens += max(0, int(output_count or 0))
         self.reasoning_tokens += max(0, int(reasoning_count or 0))
@@ -892,7 +896,8 @@ class CampaignBudgetScope(BudgetController):
     def record_tokens(self, count: int, cached_count: int = 0,
                       cache_discount: Optional[float] = None,
                       prompt_count: int = 0, output_count: int = 0,
-                      reasoning_count: int = 0) -> None:
+                      reasoning_count: int = 0,
+                      llm_calls: int = 1) -> None:
         """Records tokens against this campaign AND the shared run ledger.
 
         Deliberately does not call parent.record_tokens(): that would also
@@ -900,9 +905,10 @@ class CampaignBudgetScope(BudgetController):
         parallel mode, turning the per-campaign runaway guards back into the
         accidental run ceilings begin_campaign() exists to prevent.
         """
-        self.llm_calls += 1
-        self.campaign_llm_calls += 1
-        self._parent.llm_calls += 1
+        call_delta = max(0, int(llm_calls))
+        self.llm_calls += call_delta
+        self.campaign_llm_calls += call_delta
+        self._parent.llm_calls += call_delta
         prompt_count = max(0, int(prompt_count or 0))
         output_count = max(0, int(output_count or 0))
         reasoning_count = max(0, int(reasoning_count or 0))

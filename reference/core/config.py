@@ -556,7 +556,7 @@ def _is_discard_loopback_api_base(api_base: Any) -> bool:
 
 _VERSIONED_REASONING_FAMILY_RE = re.compile(
     r"(?:^|[/:_-])(?:"
-    r"gemini-(?:2\.5|[3-9](?:\.\d+|[-_]|$))"
+    r"gemini-(?:2\.5|[3-9](?:\.\d+|[-_]|$)|helium(?:[-_@]|$))"
     r"|glm-5(?:\.\d+|[-_]|$)"
     r"|deepseek-(?:r1|reasoner|v3\.[1-9]|v[4-9](?:\.\d+)?)(?:[-_.]|$)"
     r"|qwen3(?:[-_.]|$)"
@@ -573,6 +573,108 @@ def is_versioned_reasoning_model(model: Any) -> bool:
     """True for versioned reasoning model families whose `reasoning_effort`
     must pass through `litellm.drop_params = True` even when unlisted."""
     return bool(_VERSIONED_REASONING_FAMILY_RE.search(str(model or "").strip()))
+
+
+_GEMINI_CYBER_SUFFIX_RE = re.compile(r"^(.+?)-cyber(?:-permissive)?$", re.IGNORECASE)
+# Confirmed Gemini families supporting thinkingLevel="xhigh" (gemini-4-carbon,
+# gemini-4-argon, and Gemini 2.x/3.x cap at "high").
+_GEMINI_XHIGH_FAMILY_RE = re.compile(
+    r"^gemini-(?:4-hydrogen|4-neon|helium)"
+    r"(?:-cyber(?:-permissive)?)?"
+    r"(?:-(?:preview|latest))?"
+    r"(?:-\d+)*$",
+    re.IGNORECASE,
+)
+
+
+def gemini_supports_xhigh(model: Any) -> bool:
+    """True when a Gemini model supports ``reasoning_effort='xhigh'``.
+
+    Matches confirmed ``xhigh``-capable Gemini families (``gemini-4-hydrogen``,
+    ``gemini-4-neon``, ``gemini-helium``, including ``-cyber`` /
+    ``-cyber-permissive`` and version/date suffixes) and also returns True when
+    LiteLLM's local ``model_cost`` map marks ``supports_xhigh_reasoning_effort``
+    as True (including after stripping ``-cyber`` / ``-cyber-permissive``).
+    """
+    raw = str(model or "").strip()
+    if not raw:
+        return False
+    bare = raw.rsplit("/", 1)[-1].split("@", 1)[0].strip().lower()
+    if not bare.startswith("gemini-"):
+        return False
+    if _GEMINI_XHIGH_FAMILY_RE.match(bare):
+        return True
+    m_cyber = _GEMINI_CYBER_SUFFIX_RE.match(bare)
+    bare_base = m_cyber.group(1) if m_cyber else None
+    if bare_base and _GEMINI_XHIGH_FAMILY_RE.match(bare_base):
+        return True
+
+    try:
+        import litellm
+
+        model_cost = getattr(litellm, "model_cost", None)
+    except Exception:
+        model_cost = None
+    if not isinstance(model_cost, Mapping):
+        return False
+
+    raw_no_rev = raw.split("@", 1)[0].strip()
+    candidates = [
+        raw,
+        raw_no_rev,
+        raw_no_rev.lower(),
+        bare,
+        f"vertex_ai/{bare}",
+        f"gemini/{bare}",
+    ]
+    if bare_base:
+        m_raw_cyber = _GEMINI_CYBER_SUFFIX_RE.match(raw_no_rev)
+        if m_raw_cyber:
+            candidates.append(m_raw_cyber.group(1))
+        candidates.extend((bare_base, f"vertex_ai/{bare_base}", f"gemini/{bare_base}"))
+    seen: set[str] = set()
+    for cand in candidates:
+        if not cand or cand in seen:
+            continue
+        seen.add(cand)
+        entry = model_cost.get(cand)
+        if isinstance(entry, Mapping) and entry.get("supports_xhigh_reasoning_effort") is True:
+            return True
+    return False
+
+
+def _install_gemini_xhigh_patch() -> None:
+    """Allows LiteLLM to emit ``thinkingLevel: 'xhigh'`` for ``xhigh``-capable
+    Gemini models absent from its bundled local ``model_cost`` map.
+
+    ``GoogleAIStudioGeminiConfig`` inherits ``VertexGeminiConfig``'s
+    ``_map_reasoning_effort_to_thinking_level``, which calls
+    ``VertexGeminiConfig._supports_xhigh_thinking_level`` for both
+    ``vertex_ai/`` and ``gemini/`` routes.
+    """
+    try:
+        from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import (
+            VertexGeminiConfig,
+        )
+    except Exception:
+        return
+    current = getattr(VertexGeminiConfig, "_supports_xhigh_thinking_level", None)
+    if current is None:
+        return
+    orig = getattr(current, "_mantis_orig", current)
+
+    def _supports_xhigh_thinking_level(model: str) -> bool:
+        if gemini_supports_xhigh(model):
+            return True
+        return bool(orig(model))
+
+    _supports_xhigh_thinking_level._mantis_orig = orig  # type: ignore[attr-defined]
+    VertexGeminiConfig._supports_xhigh_thinking_level = staticmethod(  # type: ignore[assignment]
+        _supports_xhigh_thinking_level
+    )
+
+
+_install_gemini_xhigh_patch()
 
 
 def normalize_model_id(model_id: str) -> str:
@@ -1968,7 +2070,7 @@ def resolve_context_limit(model: Any) -> Optional[int]:
         and model_name not in model_cost
         and "gemini-" in model_name.lower()
     ):
-        m_cyber = re.match(r"^(.+?)-cyber(?:-permissive)?$", model_name, re.IGNORECASE)
+        m_cyber = _GEMINI_CYBER_SUFFIX_RE.match(model_name)
         if m_cyber:
             base_full = m_cyber.group(1)
             base_bare = base_full.rsplit("/", 1)[-1]
@@ -2696,38 +2798,83 @@ def apply_expected_error_filter() -> None:
 
 apply_expected_error_filter()
 
-# Disable ADK node retry on unrecoverable authentication errors or budget pauses
+# Disable ADK node retry on unrecoverable authentication errors or budget pauses,
+# and keep NodeContextExhausted continuations independent of max_attempts.
+def _mantis_node_retry_override(
+    exception: BaseException,
+    *,
+    has_retry_config: bool,
+) -> Optional[bool]:
+    if is_auth_error(exception) or isinstance(exception, MantisAuthError):
+        return False
+    exc_cls_name = getattr(getattr(exception, "__class__", None), "__name__", "")
+    # A stage continuing in a fresh context (core.graph_loader
+    # .NodeContextExhausted): retried for as long as the stage's own
+    # continuation budget says so, whatever the node's attempt count --
+    # the continuation IS the recovery, not a retry of a failure. The
+    # exception carries the verdict so this module need not import the
+    # graph loader.
+    if exc_cls_name == "NodeContextExhausted":
+        return has_retry_config and bool(getattr(exception, "retryable", False))
+    if exc_cls_name in _NON_RETRYABLE_EXC_NAMES:
+        return False
+    cause = getattr(exception, "__cause__", None) or getattr(exception, "__context__", None)
+    if cause is not None and (
+        is_auth_error(cause)
+        or isinstance(cause, MantisAuthError)
+        or getattr(getattr(cause, "__class__", None), "__name__", "") in _NON_RETRYABLE_EXC_NAMES
+    ):
+        return False
+    return None
+
+
+try:
+    # ADK 2.17's NodeRunner calls RetryConfig.should_retry directly instead of
+    # _retry_utils._should_retry_node.
+    from google.adk.workflow._retry_config import RetryConfig as _AdkRetryConfig
+    if hasattr(_AdkRetryConfig, "should_retry"):
+        _orig_adk_retry_config_should_retry = getattr(
+            _AdkRetryConfig.should_retry, "_mantis_orig", _AdkRetryConfig.should_retry
+        )
+
+        def _non_retryable_retry_config_should_retry(
+            self: Any,
+            exception: BaseException,
+            attempt_count: int,
+        ) -> bool:
+            override = _mantis_node_retry_override(exception, has_retry_config=True)
+            if override is not None:
+                return override
+            return _orig_adk_retry_config_should_retry(self, exception, attempt_count)
+
+        _non_retryable_retry_config_should_retry._mantis_orig = (  # type: ignore[attr-defined]
+            _orig_adk_retry_config_should_retry
+        )
+        _AdkRetryConfig.should_retry = _non_retryable_retry_config_should_retry  # type: ignore[method-assign]
+except Exception:
+    pass
+
 try:
     import google.adk.workflow.utils._retry_utils as _adk_retry_utils
-    _orig_adk_should_retry_node = _adk_retry_utils._should_retry_node
+    _orig_adk_should_retry_node = getattr(
+        _adk_retry_utils._should_retry_node,
+        "_mantis_orig",
+        _adk_retry_utils._should_retry_node,
+    )
 
     def _non_retryable_should_retry_node(
         exception: BaseException,
         retry_config: Any,
         node_state: Any,
     ) -> bool:
-        if is_auth_error(exception) or isinstance(exception, MantisAuthError):
-            return False
-        exc_cls_name = getattr(getattr(exception, "__class__", None), "__name__", "")
-        # A stage continuing in a fresh context (core.graph_loader
-        # .NodeContextExhausted): retried for as long as the stage's own
-        # continuation budget says so, whatever the node's attempt count --
-        # the continuation IS the recovery, not a retry of a failure. The
-        # exception carries the verdict so this module need not import the
-        # graph loader.
-        if exc_cls_name == "NodeContextExhausted":
-            return retry_config is not None and bool(getattr(exception, "retryable", False))
-        if exc_cls_name in _NON_RETRYABLE_EXC_NAMES:
-            return False
-        cause = getattr(exception, "__cause__", None) or getattr(exception, "__context__", None)
-        if cause is not None and (
-            is_auth_error(cause)
-            or isinstance(cause, MantisAuthError)
-            or getattr(getattr(cause, "__class__", None), "__name__", "") in _NON_RETRYABLE_EXC_NAMES
-        ):
-            return False
+        override = _mantis_node_retry_override(
+            exception, has_retry_config=(retry_config is not None)
+        )
+        if override is not None:
+            return override
         return _orig_adk_should_retry_node(exception, retry_config, node_state)
 
+    _non_retryable_should_retry_node._mantis_orig = _orig_adk_should_retry_node  # type: ignore[attr-defined]
     _adk_retry_utils._should_retry_node = _non_retryable_should_retry_node
 except Exception:
     pass
@@ -5745,10 +5892,12 @@ def get_llm_kwargs(
     if effort:
         clean_effort = str(effort).lower().strip()
         if not is_claude_model(resolved_model) and clean_effort in ("xhigh", "max"):
-            # Non-Claude providers (e.g. Gemini) top out at "high"; clamp
-            # "xhigh"/"max" so high-depth profiles degrade gracefully instead
-            # of triggering UnsupportedParamsError.
-            clean_effort = "high"
+            # xhigh-capable Gemini models (e.g. gemini-4-hydrogen,
+            # gemini-4-neon, gemini-helium) keep "xhigh" and clamp "max" to
+            # "xhigh"; other non-Claude models clamp to "high" so high-depth
+            # profiles degrade gracefully instead of triggering
+            # UnsupportedParamsError.
+            clean_effort = "xhigh" if gemini_supports_xhigh(resolved_model) else "high"
         llm_kwargs["reasoning_effort"] = clean_effort
         if not is_claude_model(resolved_model) and (
             is_versioned_reasoning_model(resolved_model)

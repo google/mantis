@@ -143,12 +143,32 @@ class DepthProfileContractTest(unittest.TestCase):
                 model_id="gemini/gemini-2.5-pro",
                 reasoning_effort="xhigh",
             )
+            _, carbon_xhigh = get_llm_kwargs(
+                model_id="gemini/gemini-4-carbon",
+                reasoning_effort="xhigh",
+            )
+            _, neon_xhigh = get_llm_kwargs(
+                model_id="gemini/gemini-4-neon",
+                reasoning_effort="xhigh",
+            )
+            _, neon_max = get_llm_kwargs(
+                model_id="gemini/gemini-4-neon",
+                reasoning_effort="max",
+            )
+            _, helium_max = get_llm_kwargs(
+                model_id="gemini/gemini-helium",
+                reasoning_effort="max",
+            )
             _, claude_max = get_llm_kwargs(
                 model_id="anthropic/claude-opus-5-5",
                 reasoning_effort="max",
             )
         self.assertEqual(gem_max.get("reasoning_effort"), "high")
         self.assertEqual(gem_xhigh.get("reasoning_effort"), "high")
+        self.assertEqual(carbon_xhigh.get("reasoning_effort"), "high")
+        self.assertEqual(neon_xhigh.get("reasoning_effort"), "xhigh")
+        self.assertEqual(neon_max.get("reasoning_effort"), "xhigh")
+        self.assertEqual(helium_max.get("reasoning_effort"), "xhigh")
         self.assertEqual(claude_max.get("reasoning_effort"), "max")
 
 

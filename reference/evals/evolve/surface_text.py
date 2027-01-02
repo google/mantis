@@ -67,8 +67,9 @@ THREE RULES THAT DISCARD THE WHOLE PROPOSAL. Validation runs before any rollout,
 harness that fails it is thrown away entire:
 
 1. THE TOOL SET IS CLOSED. Every tool on every stage must be in the registry; the error
-   names the registry. Global `config` (including `config.sandbox`, `evidence_sources`,
-   `api_base`, and `sarif_output`), per-node `api_base`, and `budget` are locked to the base
+   names the registry. Global `config` (including `config.sandbox`, `config.sdk`,
+   `evidence_sources`, `api_base`, and `sarif_output`), per-node `api_base` and `sdk`,
+   and `budget` are locked to the base
    workflow -- what the pipeline may execute, spend, and contact is the operator's decision,
    not the harness's.
 2. `{WORKFLOW_FILE}` MUST STAY VALID. It is parsed by a strict schema: unknown keys, a

@@ -18,7 +18,7 @@ Harness2 edits a harness as files under ``context/harness/``. For Mantis the
 harness is the ADK reference pipeline's configuration, so the tree is:
 
     workflow.json          nodes, edges, per-node tools (closed allowlist),
-                           per-node model/effort (config, budget, sandbox locked)
+                           per-node model/effort (config, budget, sandbox, sdk locked)
     prompts/<node_id>.md   the system instruction of each agent node
     tool_guidance.md       text appended to every agent node's instruction
 
@@ -284,6 +284,13 @@ def validate_tree(tree: Dict[str, str], base: Dict[str, str]) -> Dict[str, Any]:
             f"config.sandbox.type changed from {base_sb!r} to {new_sb!r}; a proposal may not change the "
             "sandbox tier -- what the pipeline may execute is the operator's decision, not the harness's"
         )
+    base_sdk = base_cfg.get("sdk")
+    new_sdk = new_cfg.get("sdk")
+    if new_sdk != base_sdk:
+        errs.append(
+            f"config.sdk changed from {base_sdk!r} to {new_sdk!r}; a proposal may not change the "
+            "agent runtime SDK -- which runtime executes a stage is the operator's decision, not the harness's"
+        )
     if base_workflow:
         changed_cfg = sorted(
             k for k in (set(base_cfg) | set(new_cfg)) if base_cfg.get(k) != new_cfg.get(k)
@@ -291,11 +298,15 @@ def validate_tree(tree: Dict[str, str], base: Dict[str, str]) -> Dict[str, Any]:
         other_sb_changed = {k: v for k, v in base_sb_dict.items() if k != "type"} != {
             k: v for k, v in new_sb_dict.items() if k != "type"
         }
-        non_sb_type_cfg = [k for k in changed_cfg if k != "sandbox" or other_sb_changed or new_sb == base_sb]
+        non_sb_type_cfg = [
+            k
+            for k in changed_cfg
+            if k != "sdk" and (k != "sandbox" or other_sb_changed or new_sb == base_sb)
+        ]
         if non_sb_type_cfg:
             errs.append(
                 f"config keys {non_sb_type_cfg} changed from the base workflow; global config "
-                "(sandbox options, api_base, evidence_sources, sarif_output, etc.) is operator-owned and locked"
+                "(sandbox options, sdk, api_base, evidence_sources, sarif_output, etc.) is operator-owned and locked"
             )
         if workflow.get("budget") != base_workflow.get("budget"):
             errs.append(
@@ -303,6 +314,7 @@ def validate_tree(tree: Dict[str, str], base: Dict[str, str]) -> Dict[str, Any]:
             )
 
     base_node_api_bases = {str(n.get("id")): n.get("api_base") for n in _agent_nodes(base_workflow)}
+    base_node_sdks = {str(n.get("id")): n.get("sdk") for n in _agent_nodes(base_workflow)}
     for node in _agent_nodes(workflow):
         node_id = str(node.get("id") or "")
         expected_api_base = base_node_api_bases.get(node_id, None)
@@ -310,6 +322,12 @@ def validate_tree(tree: Dict[str, str], base: Dict[str, str]) -> Dict[str, Any]:
             errs.append(
                 f"node '{node_id}': api_base changed from {expected_api_base!r} to {node.get('api_base')!r}; "
                 "a proposal may not redirect LLM traffic to another endpoint"
+            )
+        expected_sdk = base_node_sdks.get(node_id, None)
+        if node.get("sdk") != expected_sdk:
+            errs.append(
+                f"node '{node_id}': sdk changed from {expected_sdk!r} to {node.get('sdk')!r}; "
+                "a proposal may not change a node's runtime SDK"
             )
 
     try:

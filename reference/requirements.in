@@ -1,4 +1,4 @@
-google-adk==2.14.1
+google-adk==2.17.1
 litellm==1.110.1
 pydantic>=2.14.4
 microsandbox==0.7.16
