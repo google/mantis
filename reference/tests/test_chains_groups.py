@@ -206,6 +206,55 @@ class TestChainLifecycle(unittest.TestCase):
         ):
             self.assertEqual(chains._component_touches(component, path), want, (component, path))
 
+    def test_same_basename_in_other_directory_does_not_refute_qualified_link(self):
+        """A dismissal on /repo/billing/upload.py or /repo/other/app must not
+        refute a link that names app/upload.py: the directory qualifier is part
+        of what the planner named, and closing the chain hides app/upload.py
+        before any campaign examines it."""
+        group = {"targets": ["/repo/app/upload.py"], "chain": {
+            "description": "upload to users query",
+            "links": [{"source_component": "app/upload.py", "sink_component": "db/users.py",
+                       "claim": "unvalidated upload filename reaches query"}]}}
+        cid = chains.open_chains(self.db, "run1", [group])[0]
+        for unrelated in (
+            "/repo/billing/upload.py",
+            "/repo/other/app",
+            "/repo/my-app/upload.py",
+            "/repo/app/upload.py.bak",
+        ):
+            chains.update_chain_from_campaign(
+                self.db, cid, "dismissal", {"target": unrelated, "findings": 0}
+            )
+            self.assertEqual(
+                self._links_of(cid),
+                {"unvalidated upload filename reaches query": "open"},
+                f"Unrelated target {unrelated!r} falsely settled app/upload.py",
+            )
+        chains.update_chain_from_campaign(
+            self.db, cid, "dismissal", {"target": "/repo/app/upload.py", "findings": 0}
+        )
+        self.assertIsNone(self._links_of(cid))
+        self.assertEqual(_raw_chain_row(self.db, cid)[2], "refuted")
+
+    def test_component_touches_respects_directory_qualifiers(self):
+        for component, path, want in (
+            ("app/upload.py", "/repo/billing/upload.py", False),
+            ("app/upload.py", "/repo/other/app", False),
+            ("app/upload.py", "/repo/my-app/upload.py", False),
+            ("app/upload.py", "/repo/app/upload.py.bak", False),
+            ("services/auth", "/repo/legacy/auth", False),
+            ("services/auth", "/repo/services/auth/tokens.py", True),
+            ("the app/upload.py handler", "/repo/billing/upload.py", False),
+            ("the app/upload.py handler", "/repo/app/upload.py", True),
+            ("./app/upload.py", "/repo/app/upload.py", True),
+            ("./app/upload.py", "/repo/billing/upload.py", False),
+            ("app\\upload.py", "/repo/app/upload.py", True),
+            ("app\\upload.py", "/repo/billing/upload.py", False),
+            ("the ./auth.py module", "/repo/lib/auth.py", True),
+            ("upload / download handler", "/repo/lib/upload", True),
+        ):
+            self.assertEqual(chains._component_touches(component, path), want, (component, path))
+
     # ----------------------------------------------------- supported rules
 
     def test_findings_plus_touch_supports_the_touched_link_only(self):

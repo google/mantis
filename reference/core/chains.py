@@ -177,6 +177,21 @@ def _ensure_table(conn: sqlite3.Connection) -> None:
     )
 
 
+_LEADING_DOTSLASH_RE = re.compile(r"(?:^|(?<=[\s(\[\"'`]))(?:\./)+")
+_INNER_MULTI_SLASH_RE = re.compile(r"(?<=[a-z0-9_.-])/+(?=[a-z0-9_.-])")
+_QUALIFIED_PATH_RE = re.compile(r"[a-z0-9_.-]+(?:/[a-z0-9_.-]+)+")
+
+
+def _norm_rel_subpath(raw: str) -> str:
+    s = raw.strip().strip("/")
+    while s.startswith("./"):
+        s = s[2:].lstrip("/")
+    if not s:
+        return ""
+    norm = posixpath.normpath(s)
+    return "" if norm == "." else norm
+
+
 def _has_word(haystack: str, needle: str) -> bool:
     """Whether `needle` appears in `haystack` as a whole token: not inside a longer
     run of letters or digits ("io" is in "io/", "lib/io.py" and "the io layer", not in
@@ -184,26 +199,61 @@ def _has_word(haystack: str, needle: str) -> bool:
     return bool(re.search(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])", haystack))
 
 
+def _has_unqualified_word(haystack: str, needle: str) -> bool:
+    """Whether `needle` appears in `haystack` as an unqualified prose/file token,
+    not attached to a parent or child path segment (`app/upload.py`)."""
+    return bool(
+        re.search(
+            r"(?<![a-z0-9])(?<![a-z0-9_.-]/)"
+            + re.escape(needle)
+            + r"(?![a-z0-9])(?!/[a-z0-9_.-])",
+            haystack,
+        )
+    )
+
+
+def _has_path(path: str, rel_subpath: str) -> bool:
+    """Whether `rel_subpath` matches contiguous `/`-delimited segments of `path`."""
+    return bool(
+        rel_subpath
+        and re.search(r"(?:^|/)" + re.escape(rel_subpath) + r"(?:$|/)", path)
+    )
+
+
 def _component_touches(component: str, path: str) -> bool:
     """Whether a campaign path plausibly covers a link component.
 
     Case-insensitive, both directions, on whole tokens: the component appears in
-    the path, or the path's basename appears in the component. A link names a
-    COMPONENT the planner described in prose ("the upload handler", "auth.py"),
-    not a validated path, so the match is loose about wording but not about
-    letters: a substring match let a campaign on `lib/io` refute a link through
-    "session store", and a false touch is the unsafe direction here, because it
-    can settle a link nobody examined (see update_chain_from_campaign).
+    the path, or the path's basename appears in the component as an unqualified
+    token. Directory-qualified components (`app/upload.py`, `services/auth`)
+    must match on `/`-delimited path segments so an unrelated file sharing only
+    the basename (`/repo/billing/upload.py`) cannot falsely settle a link.
     Empty strings never match anything.
     """
-    c = str(component or "").strip().lower()
+    c = str(component or "").strip().lower().replace("\\", "/")
     p = str(path or "").strip().lower().replace("\\", "/")
-    if not c or not p:
+    if not c or not p or not p.strip("/"):
         return False
-    if _has_word(p, c):
+    p_norm = posixpath.normpath(p)
+    if p_norm in ("", ".", "/"):
+        return False
+    c = _LEADING_DOTSLASH_RE.sub("", c)
+    c = _INNER_MULTI_SLASH_RE.sub("/", c)
+
+    c_rel = _norm_rel_subpath(c)
+    if "/" in c_rel:
+        if _has_path(p_norm, c_rel):
+            return True
+    elif c_rel and _has_word(p_norm, c_rel):
         return True
-    base = posixpath.basename(p.rstrip("/"))
-    return bool(base) and _has_word(c, base)
+
+    for match in _QUALIFIED_PATH_RE.finditer(c):
+        tok = _norm_rel_subpath(match.group(0).rstrip("."))
+        if "/" in tok and _has_path(p_norm, tok):
+            return True
+
+    base = posixpath.basename(p_norm.rstrip("/"))
+    return bool(base) and _has_unqualified_word(c, base)
 
 
 def open_chains(db_path: str, run_id: str, groups: list[dict]) -> dict[int, str]:
