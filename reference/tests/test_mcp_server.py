@@ -775,6 +775,19 @@ class TestPathContainment(unittest.TestCase):
         out = mcp_server.scan_change(self.state, ["link.py"])
         self.assertIn("error", out)
 
+    def test_file_sha256_does_not_follow_a_symlink_out_of_the_repo(self):
+        secret = Path(self.tmp) / "secret.py"
+        secret.write_text("x = 1\n", encoding="utf-8")
+        (self.repo / "link.py").symlink_to(secret)
+        self.assertEqual(self.state.rel("link.py"), "link.py")
+        self.assertEqual(mcp_server._file_sha256(self.state.repo, "link.py"), "")
+        # Files inside the repo, and in-repo symlinks to them, are still hashed.
+        app_sha = mcp_server._file_sha256(self.state.repo, "app.py")
+        self.assertEqual(len(app_sha), 64)
+        (self.repo / "inside.py").symlink_to(self.repo / "app.py")
+        self.assertEqual(mcp_server._file_sha256(self.state.repo, "inside.py"), app_sha)
+        self.assertEqual(mcp_server._file_sha256(self.state.repo, ""), "")
+
     def test_check_change_names_outside_paths(self):
         out = mcp_server.check_change(
             self.state, files=["../outside.py", "app.py"])

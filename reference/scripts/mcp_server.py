@@ -436,11 +436,18 @@ _TERMINAL_CLOSED_STATUSES = frozenset({
 })
 
 
-def _file_sha256(path: Path) -> str:
+def _file_sha256(repo: Path, rel_fp: str) -> str:
+    """SHA-256 of the repo file at `rel_fp`, or "" when it is not a file that
+    resolves inside `repo`: an in-repo symlink whose target lives outside the
+    checkout is not read or hashed."""
+    if not rel_fp:
+        return ""
     try:
+        path = (repo / rel_fp).resolve()
+        path.relative_to(Path(repo).resolve())
         if path.is_file():
             return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
+    except (OSError, ValueError):
         pass
     return ""
 
@@ -544,7 +551,7 @@ def resolve_finding(state: MantisState, finding_id: int, resolution: str,
                     state.db_path, int(sib_id), str(sib.get("run_id") or ""), res
                 )
         rel_fp = state.rel(str(row.get("filepath") or ""))
-        file_sha = _file_sha256(state.repo / rel_fp) if rel_fp else ""
+        file_sha = _file_sha256(state.repo, rel_fp)
         record_finding_resolution(
             state.db_path,
             lineage_id=lineage_id,
@@ -1209,7 +1216,7 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
             "Run mantis_scan_change on the changed files.")
 
     disk_shas: Dict[str, str] = {
-        rel_fp: _file_sha256(state.repo / rel_fp) for rel_fp in changed
+        rel_fp: _file_sha256(state.repo, rel_fp) for rel_fp in changed
     }
 
     # Blast radius: changed lines -> enclosing functions -> direct callers.
@@ -1311,7 +1318,7 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
                 elif res_kind == "mitigated" and f_status != "dynamic_confirmed":
                     res_sha = str(res_rec.get("resolved_file_sha256") or "")
                     f_rel = state.rel(str(f.get("filepath") or ""))
-                    cur_sha = disk_shas.get(f_rel) or (_file_sha256(state.repo / f_rel) if f_rel else "")
+                    cur_sha = disk_shas.get(f_rel) or _file_sha256(state.repo, f_rel)
                     if not res_sha or (cur_sha and cur_sha == res_sha):
                         continue
             if lid:
