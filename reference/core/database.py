@@ -3980,7 +3980,8 @@ def _okf_slug(concept_id: str) -> str:
     """
     from core.llm_gateway import sanitize_egress_text
 
-    raw = str(concept_id or "concept").replace("\\", "/")
+    orig = str(concept_id or "concept")
+    raw = orig.replace("\\", "/")
     if raw.endswith(".md"):
         raw = raw[: -len(".md")]
     raw = raw.removeprefix("workspace/kb/")
@@ -3999,7 +4000,18 @@ def _okf_slug(concept_id: str) -> str:
         segments[-1] = f"{segments[-1]}-{h}"
         return "/".join(segments) + ".md"
 
-    rel_file = _build(sanitize_egress_text(raw))
+    # Strip .md and scrub before rewriting backslashes to slashes so OSC
+    # terminators (\x1b\\) and escaped newlines (\\n in PEM blocks) still match
+    # sanitize_egress_text(); keep the scrub before _build so backslash-written
+    # URLs with credentials stay redacted.
+    slug_src = orig[:-len(".md")] if orig.endswith(".md") else orig
+    slug_src = (
+        sanitize_egress_text(slug_src)
+        .replace("\\", "/")
+        .removeprefix("workspace/kb/")
+    )
+
+    rel_file = _build(sanitize_egress_text(slug_src))
     # Re-scrub if slugification or appending `-{h}` formed a pattern that
     # sanitize_egress_text() would later rewrite when sanitizing index.md.
     for _ in range(2):
@@ -4007,6 +4019,8 @@ def _okf_slug(concept_id: str) -> str:
         if scrubbed_rel == rel_file:
             break
         rel_file = _build(scrubbed_rel.removesuffix(".md").removesuffix(f"-{h}"))
+    if sanitize_egress_text(rel_file) != rel_file:
+        return f"concept-{h}.md"
     return rel_file
 
 
