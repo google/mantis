@@ -332,6 +332,16 @@ class TestFindingMatches(unittest.TestCase):
             mcp_server._finding_matches(self.state, "a/bgone.py", "gone.py")
         )
 
+    def test_broken_symlink_requires_exact_match(self):
+        (self.state.repo / "0").mkdir()
+        (self.state.repo / "0" / "util.h").symlink_to("nonexistent")
+        self.assertFalse(
+            mcp_server._finding_matches(self.state, "util.h", "0/util.h")
+        )
+        self.assertTrue(
+            mcp_server._finding_matches(self.state, "0/util.h", "0/util.h")
+        )
+
     def test_empty_sides_never_match(self):
         self.assertFalse(mcp_server._finding_matches(self.state, "", "foo/util.h"))
         self.assertFalse(mcp_server._finding_matches(self.state, "foo/util.h", ""))
@@ -431,6 +441,131 @@ class TestGateVerdicts(unittest.TestCase):
         out = mcp_server.check_change(self.state, diff=DIFF_IN_HELPER)
         self.assertEqual(out["verdict"], "BLOCK")
         self.assertEqual(out["findings"][0]["relationship"], "direct")
+
+    def test_broken_symlink_suffix_entry_before_real_file_still_blocks(self):
+        # Regression for issue #275: a non-file suffix match (e.g. broken symlink
+        # `0/app.py`) listed before `app.py` in the diff must not shadow `app.py`'s
+        # hunks/SHAs and downgrade BLOCK to REVIEW.
+        old_lines = [f"v{i} = {i}\n" for i in range(1, 20)] + [
+            "res = eval(inp)\n", "end1 = 1\n", "end2 = 2\n",
+        ]
+        added = [f"pad{i} = {i}\n" for i in range(1, 11)]
+        new_lines = added + old_lines[:19] + ["res = eval(user_inp)\n", "end1 = 1\n", "end2 = 2\n"]
+        (self.repo / "app.py").write_text("".join(new_lines), encoding="utf-8")
+        (self.repo / "0").mkdir()
+        (self.repo / "0" / "app.py").symlink_to("nonexistent")
+        mcp_server.reindex(self.state)
+        self._write_finding("HIGH", status="dynamic_confirmed", filepath="app.py", line_numbers=[20])
+
+        diff_app = (
+            "diff --git a/app.py b/app.py\n"
+            "--- a/app.py\n"
+            "+++ b/app.py\n"
+            "@@ -1,2 +1,12 @@\n"
+            + "".join(f"+{ln}" for ln in added)
+            + " v1 = 1\n"
+            + " v2 = 2\n"
+            + "@@ -19,3 +29,3 @@\n"
+            + " v19 = 19\n"
+            + "-res = eval(inp)\n"
+            + "+res = eval(user_inp)\n"
+            + " end1 = 1\n"
+        )
+        diff_symlink = (
+            "diff --git a/0/app.py b/0/app.py\n"
+            "new file mode 120000\n"
+            "--- /dev/null\n"
+            "+++ b/0/app.py\n"
+            "@@ -0,0 +1 @@\n"
+            "+nonexistent\n"
+        )
+
+        out_alone = mcp_server.check_change(self.state, diff=diff_app)
+        self.assertEqual(out_alone["verdict"], "BLOCK", out_alone["reasons"])
+        self.assertEqual(out_alone["findings"][0]["relationship"], "direct")
+
+        out_with_symlink = mcp_server.check_change(self.state, diff=diff_symlink + diff_app)
+        self.assertEqual(out_with_symlink["verdict"], "BLOCK", out_with_symlink["reasons"])
+        self.assertEqual(out_with_symlink["findings"][0]["relationship"], "direct")
+
+        # Also when the preceding suffix entry does not exist on disk at all
+        # (no lexists match), exact-match preference still selects `app.py`.
+        diff_missing_prefix = diff_symlink.replace("0/app.py", "missing/app.py")
+        out_with_missing = mcp_server.check_change(self.state, diff=diff_missing_prefix + diff_app)
+        self.assertEqual(out_with_missing["verdict"], "BLOCK", out_with_missing["reasons"])
+        self.assertEqual(out_with_missing["findings"][0]["relationship"], "direct")
+
+    def test_multiple_suffix_matches_evaluate_each_matched_file(self):
+        # When no exact match exists and multiple diff paths match a finding via
+        # suffix fallback, every matched file's hunks are evaluated (strongest
+        # verdict wins), not just matched_files[0].
+        added = [f"pad{i} = {i}\n" for i in range(1, 11)]
+        self._write_finding("HIGH", status="dynamic_confirmed", filepath="sub.py", line_numbers=[20])
+        diff = (
+            "diff --git a/0/sub.py b/0/sub.py\n"
+            "--- /dev/null\n"
+            "+++ b/0/sub.py\n"
+            "@@ -0,0 +1 @@\n"
+            "+x = 1\n"
+            "diff --git a/1/sub.py b/1/sub.py\n"
+            "--- a/1/sub.py\n"
+            "+++ b/1/sub.py\n"
+            "@@ -1,2 +1,12 @@\n"
+            + "".join(f"+{ln}" for ln in added)
+            + " v1 = 1\n"
+            + " v2 = 2\n"
+            + "@@ -19,3 +29,3 @@\n"
+            + " v19 = 19\n"
+            + "-res = eval(inp)\n"
+            + "+res = eval(user_inp)\n"
+            + " end1 = 1\n"
+        )
+        out = mcp_server.check_change(self.state, diff=diff)
+        self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+        self.assertEqual(out["findings"][0]["relationship"], "direct")
+
+    def test_absolute_stored_path_outside_repo_does_not_drop_suffix_match(self):
+        # An absolute stored path outside the repo must not strip its leading
+        # slash and count as an exact repo-relative match, which would drop
+        # other suffix matches in the diff.
+        write_findings(
+            self.state.db_path,
+            str(self.repo),
+            [{
+                "title": "HIGH issue in /old/root/pkg/app.py",
+                "description": "test finding",
+                "severity": "HIGH",
+                "filepath": "/old/root/pkg/app.py",
+                "line_numbers": [20],
+            }],
+            run_id="run-t",
+            status="dynamic_confirmed",
+        )
+        diff_pkg = (
+            "diff --git a/pkg/app.py b/pkg/app.py\n"
+            "--- a/pkg/app.py\n"
+            "+++ b/pkg/app.py\n"
+            "@@ -19,3 +19,3 @@\n"
+            " v19 = 19\n"
+            "-res = eval(inp)\n"
+            "+res = eval(user_inp)\n"
+            " end1 = 1\n"
+        )
+        diff_old = (
+            "diff --git a/old/root/pkg/app.py b/old/root/pkg/app.py\n"
+            "--- /dev/null\n"
+            "+++ b/old/root/pkg/app.py\n"
+            "@@ -0,0 +1 @@\n"
+            "+x = 1\n"
+        )
+        for label, combined in (
+            ("pkg_first", diff_pkg + diff_old),
+            ("old_first", diff_old + diff_pkg),
+        ):
+            with self.subTest(order=label):
+                out = mcp_server.check_change(self.state, diff=combined)
+                self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+                self.assertEqual(out["findings"][0]["relationship"], "direct")
 
     def test_finding_from_a_scan_of_the_edited_file_keeps_its_lines(self):
         """The scan already read the edited file, so its line numbers are the new ones:

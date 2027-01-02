@@ -970,18 +970,20 @@ def _paths_match(a: str, b: str) -> bool:
 
 def _finding_matches(state, stored: str, query: str) -> bool:
     """Strict matching for the gate layer. Findings store canonical
-    root-relative paths, so when `query` names a real file in the repo both
-    sides are canonical and only exact equality is a match — otherwise
-    duplicate basenames cross-match (an edit to foo/util.h gets BLOCKed by
-    findings on bar/util.h; ubiquitous in C/C++ trees). Component-aligned
-    suffix matching (_paths_match) stays as the fallback for absolute,
-    historical, or deleted paths, where exactness is unknowable."""
+    root-relative paths, so when `query` names an existing path in the repo
+    (including non-file entries such as broken symlinks) both sides are
+    canonical and only exact equality is a match — otherwise duplicate
+    basenames cross-match (an edit to foo/util.h gets BLOCKed by findings on
+    bar/util.h; ubiquitous in C/C++ trees) and a non-file suffix entry can
+    shadow a real file. Component-aligned suffix matching (_paths_match)
+    stays as the fallback for absolute, historical, or deleted paths, where
+    exactness is unknowable."""
     s = str(stored or "").replace("\\", "/").strip("/")
     q = str(query or "").replace("\\", "/").strip("/")
     if not s or not q:
         return False
     try:
-        if (state.repo / q).is_file():
+        if os.path.lexists(state.repo / q):
             return s == q
     except OSError:
         pass
@@ -1333,6 +1335,15 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
         for f in candidate_open:
             f_fp = str(f.get("filepath") or "")
             matched_files = [c for c in changed if _finding_matches(state, f_fp, c)]
+            if len(matched_files) > 1:
+                f_norm = f_fp.replace("\\", "/").rstrip("/")
+                f_rel = state.rel(f_fp)
+                exact_matches = [
+                    c for c in matched_files
+                    if (f_rel and c == f_rel) or c.replace("\\", "/").strip("/") == f_norm
+                ]
+                if exact_matches:
+                    matched_files = exact_matches
             # A finding at a path this change renamed belongs to the new
             # path now, and to every changed line of it: the lines it was
             # recorded at mean nothing after the move.
@@ -1374,52 +1385,55 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
             # side fails closed to "direct".
             direct = bool(via_rename)
             if in_file and not via_rename:
-                primary_rel = matched_files[0]
-                file_hunks = hunks_by_file.get(primary_rel) or []
-                diff_lines = sorted({
-                    ln for c in matched_files for ln in (changed.get(c) or [])
-                })
                 f_lines = [
                     int(x) for x in (f.get("line_numbers") or [])
                     if isinstance(x, int) and not isinstance(x, bool)
                 ]
-                if not diff_lines or not f_lines:
+                if not f_lines:
                     direct = True
                 else:
                     f_id = int(f.get("id") or 0)
                     f_run = str(f.get("run_id") or "")
-                    cur_disk_sha = disk_shas.get(primary_rel, "")
-                    # The ledger keeps a prefix of the hash (core.cost.CONTENT_HASH_CHARS).
-                    covered_sha = run_shas.get((f_run, primary_rel), "")
-                    is_post_diff = (
-                        (post_diff_min_id is not None and f_id >= post_diff_min_id)
-                        or bool(covered_sha and cur_disk_sha.startswith(covered_sha))
-                    )
-                    effective_lines: List[int] = []
-                    if file_hunks and not is_post_diff:
-                        for fl in f_lines:
-                            mapped_ln, was_mod = translate_line_through_hunks(fl, file_hunks)
-                            if was_mod:
-                                direct = True
-                            effective_lines.append(mapped_ln)
-                    else:
-                        effective_lines = list(f_lines)
-                    if not direct and any(
-                        abs(fl - cl) <= DIFF_LINE_PROXIMITY
-                        for fl in effective_lines
-                        for cl in diff_lines
-                    ):
-                        direct = True
-                    if not direct:
-                        for b in blast:
-                            b_file = str(b.get("file") or "")
-                            b_start = b.get("start_line")
-                            b_end = b.get("end_line")
-                            if (isinstance(b_start, int) and isinstance(b_end, int)
-                                    and any(_finding_matches(state, b_file, c) for c in matched_files)
-                                    and any(b_start <= fl <= b_end for fl in effective_lines)):
-                                direct = True
-                                break
+                    for rel_fp in matched_files:
+                        diff_lines = changed.get(rel_fp) or []
+                        if not diff_lines:
+                            direct = True
+                            break
+                        file_hunks = hunks_by_file.get(rel_fp) or []
+                        cur_disk_sha = disk_shas.get(rel_fp, "")
+                        # The ledger keeps a prefix of the hash (core.cost.CONTENT_HASH_CHARS).
+                        covered_sha = run_shas.get((f_run, rel_fp), "")
+                        is_post_diff = (
+                            (post_diff_min_id is not None and f_id >= post_diff_min_id)
+                            or bool(covered_sha and cur_disk_sha.startswith(covered_sha))
+                        )
+                        effective_lines: List[int] = []
+                        if file_hunks and not is_post_diff:
+                            for fl in f_lines:
+                                mapped_ln, was_mod = translate_line_through_hunks(fl, file_hunks)
+                                if was_mod:
+                                    direct = True
+                                effective_lines.append(mapped_ln)
+                        else:
+                            effective_lines = list(f_lines)
+                        if not direct and any(
+                            abs(fl - cl) <= DIFF_LINE_PROXIMITY
+                            for fl in effective_lines
+                            for cl in diff_lines
+                        ):
+                            direct = True
+                        if not direct:
+                            for b in blast:
+                                b_file = str(b.get("file") or "")
+                                b_start = b.get("start_line")
+                                b_end = b.get("end_line")
+                                if (isinstance(b_start, int) and isinstance(b_end, int)
+                                        and _finding_matches(state, b_file, rel_fp)
+                                        and any(b_start <= fl <= b_end for fl in effective_lines)):
+                                    direct = True
+                                    break
+                        if direct:
+                            break
 
             view = _finding_view(f)
             if direct:
