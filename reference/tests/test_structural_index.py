@@ -909,6 +909,25 @@ class LanguageCoverageTest(unittest.TestCase):
         self.assertNotIn("num", syms)
         self.assertNotIn("setTimeout", syms)
 
+    def test_solidity_receive_and_fallback_own_their_calls(self):
+        import core.structural_index as sidx
+
+        for entry, name in (
+            ("receive() external payable", "receive"),
+            ("fallback() external", "fallback"),
+            ("function () external payable", "fallback"),  # before solidity 0.6
+        ):
+            with self.subTest(entry=entry):
+                src = f"contract Vault {{\n  {entry} {{ pay(); }}\n}}\n"
+                unit = sidx.extract_unit("v.sol", src.encode(), "solidity", sidx._load_parser("solidity"))
+                syms = {s["qualified_name"]: s for s in unit["symbols"]}
+                self.assertIn(f"Vault.{name}", syms)
+                self.assertEqual(syms[f"Vault.{name}"]["kind"], "method")
+                self.assertEqual(
+                    [(e["caller_id"], e["callee_name"]) for e in unit["edges"]],
+                    [(syms[f"Vault.{name}"]["symbol_id"], "pay")],
+                )
+
     def test_java_type_declarations_without_declarator_noise(self):
         syms = self._syms("j.java", (
             "enum Status { OK }\n"
