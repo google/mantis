@@ -909,6 +909,42 @@ class LanguageCoverageTest(unittest.TestCase):
         self.assertNotIn("num", syms)
         self.assertNotIn("setTimeout", syms)
 
+    def test_class_fields_that_hold_a_function_own_their_calls(self):
+        import core.structural_index as sidx
+
+        for fname, lang, src in (
+            ("a.js", "javascript", (
+                "class A {\n"
+                "  handle = () => { load(); };\n"
+                "  static run = function () { load(); };\n"
+                "  #hidden = async () => { load(); };\n"
+                "  count = 5;\n"
+                "  wrapped = memo(() => 1);\n"
+                "}\n"
+            )),
+            ("a.ts", "typescript", (
+                "class A {\n"
+                "  private handle = async (e: E): Promise<void> => { load(); };\n"
+                "  static run = function (): void { load(); };\n"
+                "  #hidden = () => load();\n"
+                "  count: number = 5;\n"
+                "  wrapped = memo(() => 1);\n"
+                "}\n"
+            )),
+        ):
+            with self.subTest(lang=lang):
+                unit = sidx.extract_unit(fname, src.encode(), lang, sidx._load_parser(lang))
+                syms = {s["qualified_name"]: s["kind"] for s in unit["symbols"]}
+                self.assertEqual(syms, {
+                    "<module>": "module", "A": "class",
+                    "A.handle": "method", "A.run": "method", "A.#hidden": "method",
+                })
+                owners = {s["symbol_id"]: s["qualified_name"] for s in unit["symbols"]}
+                self.assertEqual(
+                    [(owners[e["caller_id"]], e["callee_name"]) for e in unit["edges"]],
+                    [("A.handle", "load"), ("A.run", "load"), ("A.#hidden", "load"), ("A", "memo")],
+                )
+
     def test_java_type_declarations_without_declarator_noise(self):
         syms = self._syms("j.java", (
             "enum Status { OK }\n"
