@@ -118,6 +118,70 @@ class TestParseUnifiedDiff(unittest.TestCase):
         )
         self.assertEqual(mcp_server.parse_unified_diff(diff), {})
 
+    def test_files_without_a_plus_line_are_listed(self):
+        diff = (
+            "diff --git a/data b/x.bin b/data b/x.bin\n"
+            "index 1111111..2222222 100644\n"
+            "Binary files a/data b/x.bin and b/data b/x.bin differ\n"
+            'diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\n'
+            "old mode 100644\n"
+            "new mode 100755\n"
+            "diff --git a/empty.py b/empty.py\n"
+            "new file mode 100644\n"
+            "index 0000000..e69de29\n"
+            "diff --git a/app.py b/copy.py\n"
+            "similarity index 100%\n"
+            "copy from app.py\n"
+            "copy to copy.py\n"
+            'diff --git "a/g\\303\\251.bin" "b/g\\303\\251.bin"\n'
+            "deleted file mode 100644\n"
+            "index 1111111..0000000\n"
+            'Binary files "a/g\\303\\251.bin" and /dev/null differ\n'
+            "diff --git a/x.py b/x.py\n"
+            "--- a/x.py\n"
+            "+++ b/x.py\n"
+            "@@ -1 +1 @@\n"
+            "-a\n"
+            "+b\n"
+        )
+        self.assertEqual(
+            mcp_server.parse_unified_diff(diff),
+            {"data b/x.bin": [], "caf\u00e9.py": [], "empty.py": [], "copy.py": [], "x.py": [1]},
+        )
+        self.assertEqual(
+            mcp_server.parse_diff_moves(diff), {"renamed": {}, "deleted": ["g\u00e9.bin"]}
+        )
+
+    def test_a_header_line_after_the_header_does_not_drop_the_file(self):
+        head = "diff --git a/app.py b/app.py\n"
+        body = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a\n+b\n"
+        late = "deleted file mode 100644\n"
+        for diff, expected in (
+            (head + body + late, {"app.py": [1]}),
+            (head + body + late + "@@ -5 +5 @@\n-a\n+b\n", {"app.py": [1, 5]}),
+            (head + body + "--- a/clean.py\n+++ b/clean.py\n" + late, {"app.py": [1], "clean.py": []}),
+            (head + "Binary files a/app.py and b/app.py differ\n" + late, {"app.py": []}),
+            (head + "@@ -1 +1 @@\n-a\n+b\n" + late, {"app.py": []}),
+            (head + "old mode 100644\n" + late, {}),
+        ):
+            with self.subTest(diff=diff):
+                self.assertEqual(mcp_server.parse_unified_diff(diff), expected)
+
+    def test_a_deletion_without_a_mode_line_is_not_listed(self):
+        gone = "--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
+        head = "diff --git a/gone.py b/gone.py\n"
+        self.assertEqual(mcp_server.parse_unified_diff(head + gone), {})
+        # another file's deletion under this header, or a file listed earlier, stays
+        self.assertEqual(
+            mcp_server.parse_unified_diff("diff --git a/app.py b/app.py\n" + gone), {"app.py": []}
+        )
+        edit = "--- a/gone.py\n+++ b/gone.py\n@@ -1 +1 @@\n-a\n+b\n"
+        self.assertEqual(mcp_server.parse_unified_diff(edit + head + gone), {"gone.py": [1]})
+
+    def test_a_header_naming_two_files_or_no_copy_target_lists_nothing(self):
+        for diff in ("diff --git a/xXb/x\n", "copy to \n"):
+            self.assertEqual(mcp_server.parse_unified_diff(diff), {})
+
     def test_multiple_files_and_hunks(self):
         diff = (
             "--- a/x.py\n"
@@ -397,6 +461,15 @@ class TestGateVerdicts(unittest.TestCase):
             "b/app.py", '"b/caf\\303\\251.py"')
         out = mcp_server.check_change(self.state, diff=diff)
         self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+
+    def test_block_on_open_high_in_a_file_without_hunks(self):
+        self._write_finding("HIGH")
+        diff = (
+            "diff --git a/app.py b/app.py\n"
+            "index 1111111..2222222 100644\n"
+            "Binary files a/app.py and b/app.py differ\n"
+        )
+        self.assertEqual(mcp_server.check_change(self.state, diff=diff)["verdict"], "BLOCK")
 
     def test_unrelated_finding_in_same_file_reviews_not_blocks(self):
         # A HIGH finding at line 20 (outside helper's 1..2 extent and past
