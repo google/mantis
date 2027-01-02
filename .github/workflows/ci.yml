@@ -112,3 +112,196 @@ jobs:
           LITELLM_LOCAL_MODEL_COST_MAP: "True"
           LITELLM_MODE: PRODUCTION
         run: no_proxy="127.0.0.1,localhost" python -P scripts/mutation_test.py --jobs 4
+
+  proxy-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # Pinned in lockstep with proxy/rust-toolchain.toml (1.100.1),
+      # proxy/gatekeeper_core/Cargo.toml, and proxy/Cargo.lock.
+      VERUS_RELEASE_TAG: "release/0.2026.12.20.7c69201"
+      VERUS_SHA256: "eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Require pinned Verus release, toolchain, and lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${VERUS_RELEASE_TAG}" || "${VERUS_RELEASE_TAG}" == TODO* ]]; then
+            echo "ERROR: VERUS_RELEASE_TAG is not pinned." >&2
+            exit 1
+          fi
+          if [[ ! "${VERUS_RELEASE_TAG}" =~ ^[A-Za-z0-9._/-]+$ || "${VERUS_RELEASE_TAG}" == *".."* ]]; then
+            echo "ERROR: VERUS_RELEASE_TAG has an invalid format." >&2
+            exit 1
+          fi
+          if [[ ! "${VERUS_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: VERUS_SHA256 must be a 64-char lowercase hex digest." >&2
+            exit 1
+          fi
+          if [[ -e proxy/rust-toolchain || -L proxy/rust-toolchain ]]; then
+            echo "ERROR: extensionless proxy/rust-toolchain is forbidden (use proxy/rust-toolchain.toml)." >&2
+            exit 1
+          fi
+          if [[ -L proxy/rust-toolchain.toml || ! -f proxy/rust-toolchain.toml || ! -r proxy/rust-toolchain.toml ]]; then
+            echo "ERROR: proxy/rust-toolchain.toml must be a readable non-symlink file." >&2
+            exit 1
+          fi
+          if grep -q 'TODO' proxy/rust-toolchain.toml; then
+            echo "ERROR: proxy/rust-toolchain.toml still contains a TODO placeholder." >&2
+            exit 1
+          fi
+          python3 -P - <<'PY'
+          import pathlib, re, sys, tomllib
+          data = tomllib.loads(pathlib.Path("proxy/rust-toolchain.toml").read_text(encoding="utf-8"))
+          tc = data.get("toolchain")
+          ch = tc.get("channel") if isinstance(tc, dict) else None
+          if not isinstance(ch, str) or not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", ch):
+              print(f"ERROR: proxy/rust-toolchain.toml channel must be exact semver (got {ch!r}).", file=sys.stderr)
+              sys.exit(1)
+          PY
+          if [[ -L proxy/Cargo.lock || ! -f proxy/Cargo.lock || ! -r proxy/Cargo.lock ]]; then
+            echo "ERROR: proxy/Cargo.lock is missing, unreadable, or a symlink." >&2
+            exit 1
+          fi
+
+      - name: Install pinned Rust toolchain
+        shell: bash
+        working-directory: proxy
+        run: |
+          set -euo pipefail
+          unset RUSTUP_TOOLCHAIN
+          rustup toolchain install --no-self-update
+          rustc --version
+          cargo --version
+
+      - name: Download and verify Verus release
+        shell: bash
+        run: |
+          set -euo pipefail
+          verus_dir="${RUNNER_TEMP}/verus"
+          verus_ver="${VERUS_RELEASE_TAG#release/}"
+          mkdir -p "${verus_dir}"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            -o "${verus_dir}/verus.zip" \
+            "https://github.com/verus-lang/verus/releases/download/${VERUS_RELEASE_TAG}/verus-${verus_ver}-x86-linux.zip"
+          printf '%s  %s\n' "${VERUS_SHA256}" "${verus_dir}/verus.zip" | sha256sum -c -
+          unzip -q "${verus_dir}/verus.zip" -d "${verus_dir}"
+          rm -f "${verus_dir}/verus.zip"
+          test -d "${verus_dir}/verus-x86-linux"
+          test ! -L "${verus_dir}/verus-x86-linux"
+          for verus_bin in cargo-verus verus; do
+            test -f "${verus_dir}/verus-x86-linux/${verus_bin}"
+            test ! -L "${verus_dir}/verus-x86-linux/${verus_bin}"
+            test -x "${verus_dir}/verus-x86-linux/${verus_bin}"
+          done
+
+      - name: Audit Verus sources and dependency closure
+        shell: bash
+        env:
+          PYTHONSAFEPATH: "1"
+        run: |
+          set -euo pipefail
+          python3 -P proxy/scripts/audit_verus.py
+
+      - name: Verify gatekeeper_core with Verus
+        shell: bash
+        working-directory: proxy
+        env:
+          PYTHONSAFEPATH: "1"
+          CARGO_TERM_COLOR: "never"
+        run: |
+          set -euo pipefail
+          unset RUSTUP_TOOLCHAIN
+          verus_bin_dir="$(cd "${RUNNER_TEMP}/verus/verus-x86-linux" && pwd -P)"
+          # Invoke the verified cargo-verus binary directly (which invokes its
+          # sibling verus by path) instead of relying on Cargo subcommand/PATH
+          # lookup, so CARGO_ALIAS_VERUS, $CARGO_HOME/bin, or PATH cannot shadow it.
+          for verus_bin in cargo-verus verus; do
+            test -f "${verus_bin_dir}/${verus_bin}"
+            test ! -L "${verus_bin_dir}/${verus_bin}"
+            test -x "${verus_bin_dir}/${verus_bin}"
+          done
+          log_file="${RUNNER_TEMP}/verus-verify.log"
+          # --release matches the shipped release profile (debug_assertions off).
+          # --fwd-verus-args-to roots is required because `verify` defaults to
+          # `all`, and vstd rejects `--no-cheating` alongside `--is-vstd`.
+          "${verus_bin_dir}/cargo-verus" verus verify --release --locked --check-toolchain --fwd-verus-args-to roots -p gatekeeper_core -- --no-cheating 2>&1 | tee "${log_file}"
+          # `cargo verus verify` prints an unlabelled `verification results::`
+          # line for vstd before `Checking gatekeeper_core v...`, then one for
+          # gatekeeper_core. Require every summary line to match the exact
+          # column-0 full-verification format with > 0 verified and 0 errors,
+          # reject the no-opt-in warning, and require exactly one
+          # gatekeeper_core header followed by exactly one summary line (so
+          # vstd alone or an indented warning can never satisfy it).
+          python3 -P - "${log_file}" <<'PY'
+          import pathlib, re, sys
+          text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+          if "did not find any crates that opted into verification" in text:
+              print("ERROR: cargo-verus found no crates opted into verification", file=sys.stderr)
+              sys.exit(1)
+          lines = text.split("\n")
+          summary_re = re.compile(r"^verification results::\s*(\d+)\s+verified,\s*(\d+)\s+errors\s*$")
+          core_re = re.compile(r"^\s*(?:Checking|Compiling)\s+gatekeeper_core\s+v")
+          summaries = []
+          core_indices = []
+          for idx, line in enumerate(lines):
+              if core_re.search(line):
+                  core_indices.append(idx)
+              if "verification results::" in line:
+                  m = summary_re.match(line)
+                  if m is None:
+                      print(f"ERROR: unexpected Verus summary line format: {line!r}", file=sys.stderr)
+                      sys.exit(1)
+                  summaries.append((idx, int(m.group(1)), int(m.group(2))))
+          if not summaries:
+              print("ERROR: missing Verus verification summary line", file=sys.stderr)
+              sys.exit(1)
+          if any(err != 0 for _, _, err in summaries):
+              print(f"ERROR: Verus reported verification errors: {summaries}", file=sys.stderr)
+              sys.exit(1)
+          if not all(v > 0 for _, v, _ in summaries):
+              print(f"ERROR: Verus reported a non-positive verified count: {summaries}", file=sys.stderr)
+              sys.exit(1)
+          if len(core_indices) != 1:
+              print(
+                  f"ERROR: expected exactly 1 Checking/Compiling gatekeeper_core line, "
+                  f"got {len(core_indices)} (lines={[i + 1 for i in core_indices]})",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          core_summaries = [(v, e) for idx, v, e in summaries if idx > core_indices[0]]
+          if len(core_summaries) != 1 or core_summaries[0][0] <= 0:
+              print(
+                  f"ERROR: expected exactly 1 positive gatekeeper_core summary after "
+                  f"line {core_indices[0] + 1}, got {core_summaries} (all={summaries})",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          core_verified = core_summaries[0][0]
+          total_verified = sum(v for _, v, _ in summaries)
+          print(
+              f"Verified gatekeeper_core: {core_verified} item(s) "
+              f"(total across {len(summaries)} summary line(s): {total_verified}) with 0 errors."
+          )
+          PY
+
+      - name: Build, test, and lint proxy workspace
+        shell: bash
+        working-directory: proxy
+        run: |
+          set -euo pipefail
+          unset RUSTUP_TOOLCHAIN
+          cargo fmt --all -- --check
+          cargo build --release --locked --workspace
+          cargo test --locked --workspace
+          cargo clippy --locked --workspace --all-targets -- -D warnings

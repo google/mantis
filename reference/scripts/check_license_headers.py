@@ -47,12 +47,12 @@ HEADER_LINES = (
 COPYRIGHT_RE = re.compile(r"Copyright (\d{4})(-\d{4})? Google LLC")
 
 # Which tracked files are "code". Only files a person wrote and another
-# person might copy out on their own: Python and shell. Not data (JSON),
+# person might copy out on their own: Python, shell, and Rust. Not data (JSON),
 # prose (Markdown), configuration (YAML, TOML, requirements), generated
 # lockfiles, vendored third-party trees, or the sample targets the pipeline
 # audits -- those are read into model prompts verbatim, and a copyright
 # banner there costs tokens on every read and misstates their provenance.
-SOURCE_SUFFIXES = {".py", ".sh"}
+SOURCE_SUFFIXES = {".py", ".sh", ".rs"}
 SOURCE_BASENAMES: set[str] = set()
 EXCLUDE_PREFIXES = (
     "reference/third_party/",
@@ -88,7 +88,7 @@ def has_header(path: Path) -> bool:
         head = path.read_text(encoding="utf-8", errors="replace").splitlines()[:HEADER_WINDOW]
     except OSError:
         return False
-    text = "\n".join(line.lstrip("#").strip() for line in head)
+    text = "\n".join(line.lstrip("#/").strip() for line in head)
     if not COPYRIGHT_RE.search(text):
         return False
     return all(line in text for line in HEADER_LINES)

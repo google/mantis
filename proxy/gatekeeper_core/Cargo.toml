@@ -1,0 +1,20 @@
+[package]
+name = "gatekeeper_core"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata.verus]
+verify = true
+
+[dependencies]
+# Pinned in lockstep with proxy/rust-toolchain.toml, VERUS_RELEASE_TAG, and proxy/Cargo.lock.
+vstd = "=0.0.0-2026-12-20-0236"
+verus_builtin = "=0.0.0-2026-12-13-1030"
+verus_builtin_macros = "=0.0.0-2026-12-20-0236"
+
+[lints.rust]
+unsafe_code = "forbid"
+non_ascii_idents = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

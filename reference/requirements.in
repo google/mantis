@@ -3,6 +3,7 @@ litellm==1.110.1
 pydantic>=2.14.4
 microsandbox==0.7.16
 pyyaml==6.0.3
+httpx[http2]==0.28.1
 google-cloud-aiplatform==2.10.0
 anthropic
 tree-sitter==0.26.1

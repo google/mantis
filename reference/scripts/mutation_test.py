@@ -1422,6 +1422,80 @@ MUTANTS = {
          "    if True:  # MUTATED: only cross-functional campaigns share the prefix\n"
          "        return False\n"),
     ],
+    # ---- Whole-harness PR 1a ----
+    "wh_pr1a_fwd_trust_env_enabled": [
+        ("core/llm_forwarder.py",
+         "            trust_env=False,\n",
+         "            trust_env=True,  # MUTATED: honor ambient proxy/TLS env\n"),
+    ],
+    "wh_pr1a_fwd_follow_redirects_enabled": [
+        ("core/llm_forwarder.py",
+         "            trust_env=False,\n"
+         "            follow_redirects=False,\n",
+         "            trust_env=False,\n"
+         "            follow_redirects=True,  # MUTATED: follow upstream redirects\n"),
+        ("core/llm_forwarder.py",
+         "                        timeout=req_timeout,\n"
+         "                        follow_redirects=False,\n",
+         "                        timeout=req_timeout,\n"
+         "                        follow_redirects=True,  # MUTATED: follow upstream redirects\n"),
+    ],
+    "wh_pr1a_fwd_mtls_check_skipped": [
+        ("core/llm_forwarder.py",
+         "        check_no_mtls_env()\n",
+         "        pass  # MUTATED: skip mTLS/ECP fail-closed check\n"),
+    ],
+    "wh_pr1a_fwd_retryable_401_on_api_key": [
+        ("core/llm_forwarder_config.py",
+         "        if self.retryable_401 and self.auth_kind != \"vertex_adc\":\n",
+         "        if False:  # MUTATED: allow retryable_401 on api_key routes\n"),
+    ],
+    "wh_pr1a_fwd_url_allows_key_query": [
+        ("core/llm_forwarder_config.py",
+         "    if any(\n"
+         "        urllib.parse.unquote_plus(seg.split(\"=\", 1)[0]).lower() in _FORBIDDEN_QUERY_PARAMS\n"
+         "        for seg in re.split(r\"[&;]\", parts.query)\n"
+         "        if seg\n"
+         "    ):\n",
+         "    if False:  # MUTATED: allow key= query parameter in route URL\n"),
+    ],
+    "wh_pr1a_fwd_is_retry_flag_unchecked": [
+        ("core/llm_forwarder.py",
+         "                        or (is_retry and not route.retryable_401)\n",
+         "                        or False  # MUTATED: allow is_retry on non-retryable route\n"),
+    ],
+    "wh_pr1a_fwd_body_len_cap_removed": [
+        ("core/llm_forwarder.py",
+         "                        or not (1 <= body_len <= MAX_APPROVED_BODY_BYTES)\n",
+         "                        or not (1 <= body_len)  # MUTATED: drop pre-alloc body cap\n"),
+    ],
+    "wh_pr1a_fwd_max_in_flight_removed": [
+        ("core/llm_forwarder.py",
+         "        if self._closed or self._in_flight >= MAX_IN_FLIGHT:\n",
+         "        if self._closed:  # MUTATED: drop MAX_IN_FLIGHT cap\n"),
+    ],
+    "wh_pr1a_fwd_wrong_ct_streams_body": [
+        ("core/llm_forwarder.py",
+         "        if ct_kind == expected_ct:\n",
+         "        if True:  # MUTATED: stream body on mismatched content-type\n"),
+    ],
+    "wh_pr1a_fwd_error_log_unscrubbed": [
+        ("core/llm_forwarder_protocol.py",
+         "        scrubbed = strip_terminal_control(SecretScrubber.scrub(raw_text))\n",
+         "        scrubbed = raw_text  # MUTATED: skip error log scrubbing\n"),
+    ],
+    "wh_pr1a_fwd_error_log_follows_symlink": [
+        ("core/llm_forwarder_protocol.py",
+         "        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK\n",
+         "        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK  # MUTATED: follow symlinks\n"),
+    ],
+    "wh_pr1a_fwd_final_401_skips_auth_latch": [
+        ("core/llm_forwarder.py",
+         "        if not route.retryable_401 or is_retry:\n"
+         "            self._latch_auth_failed()\n",
+         "        if not route.retryable_401 or is_retry:\n"
+         "            pass  # MUTATED: drop auth_failed latch on final 401\n"),
+    ],
 }
 
 
@@ -1639,6 +1713,19 @@ KILLER_TESTS: dict[str, str] = {
     "prefix_reuse_producer_pin_removed": "tests.test_prefix_reuse.ChangedRunReuseTest.test_the_producers_artifact_is_reused_not_a_later_one",
     "prefix_reuse_empty_proof_accepted": "tests.test_prefix_reuse.ChangedRunReuseTest.test_an_empty_summary_is_not_a_reuse_proof",
     "prefix_reuse_changed_runs_unshared": "tests.test_prefix_reuse.ChangedRunEndToEndTest.test_the_second_campaign_reuses_the_first_campaigns_prefix",
+    # ---- Whole-harness PR 1a ----
+    "wh_pr1a_fwd_trust_env_enabled": "tests.test_llm_forwarder.TestLlmForwarderConfig.test_default_client_disables_trust_env_redirects_and_retries",
+    "wh_pr1a_fwd_follow_redirects_enabled": "tests.test_llm_forwarder.TestLlmForwarderConfig.test_default_client_disables_trust_env_redirects_and_retries",
+    "wh_pr1a_fwd_mtls_check_skipped": "tests.test_llm_forwarder.TestLlmForwarderProtocol.test_start_rejects_mtls_env_and_binds_0600",
+    "wh_pr1a_fwd_retryable_401_on_api_key": "tests.test_llm_forwarder.TestLlmForwarderConfig.test_forward_route_validation_and_repr",
+    "wh_pr1a_fwd_url_allows_key_query": "tests.test_llm_forwarder.TestLlmForwarderConfig.test_forward_route_validation_and_repr",
+    "wh_pr1a_fwd_is_retry_flag_unchecked": "tests.test_llm_forwarder.TestLlmForwarderProtocol.test_invalid_headers_rejected_before_body_read",
+    "wh_pr1a_fwd_body_len_cap_removed": "tests.test_llm_forwarder.TestLlmForwarderProtocol.test_invalid_headers_rejected_before_body_read",
+    "wh_pr1a_fwd_max_in_flight_removed": "tests.test_llm_forwarder.TestLlmForwarderProtocol.test_max_in_flight_cap_rejects_ninth_connection",
+    "wh_pr1a_fwd_wrong_ct_streams_body": "tests.test_llm_forwarder.TestLlmForwarderProtocol.test_non_200_and_wrong_ct_emit_zero_chunks_and_clamp_retry_after",
+    "wh_pr1a_fwd_error_log_unscrubbed": "tests.test_llm_forwarder.TestLlmForwarderProtocol.test_error_log_scrubs_secrets_controls_caps_and_refuses_symlink",
+    "wh_pr1a_fwd_error_log_follows_symlink": "tests.test_llm_forwarder.TestLlmForwarderProtocol.test_error_log_scrubs_secrets_controls_caps_and_refuses_symlink",
+    "wh_pr1a_fwd_final_401_skips_auth_latch": "tests.test_llm_forwarder.TestLlmForwarderProtocol.test_401_non_retryable_retry_and_refresh_failure_latch_auth_failed",
 }
 
 
@@ -1651,6 +1738,8 @@ _ALL_MUTATION_SUITES = (
     "tests.test_budget_planner",
     "tests.test_campaign_scoping",
     "tests.test_prefix_reuse",
+    # ---- Whole-harness PR 1a ----
+    "tests.test_llm_forwarder",
 )
 
 _PINNED_TEST_FILES = frozenset({
@@ -1662,6 +1751,8 @@ _PINNED_TEST_FILES = frozenset({
     "tests/test_structural_index.py",
     "tests/test_symbol_grounding.py",
     "tests/test_prefix_reuse.py",
+    # ---- Whole-harness PR 1a ----
+    "tests/test_llm_forwarder.py",
 })
 
 _META_SELF_CHECK_METHODS = frozenset({

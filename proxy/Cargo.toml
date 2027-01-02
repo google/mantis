@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["gatekeeper_core"]
+exclude = ["fuzz"]
+
+[profile.release]
+overflow-checks = true

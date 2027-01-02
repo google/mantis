@@ -35,9 +35,9 @@ repos:
         pass_filenames: true
 
       - id: check-license-headers
-        name: Ensure every code file (.py, .sh) carries the Apache-2.0 header
+        name: Ensure every code file (.py, .sh, .rs) carries the Apache-2.0 header
         entry: python3 reference/scripts/check_license_headers.py
         language: system
-        files: \.(py|sh)$
+        files: \.(py|sh|rs)$
         pass_filenames: false
 
