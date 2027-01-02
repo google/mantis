@@ -626,6 +626,21 @@ def _unescape_git_path(raw: str, *, strip_prefix: bool = True) -> str:
     return text
 
 
+def _git_header_path(raw: str) -> str:
+    """The path of a `diff --git a/X b/X` line, or "" when the two sides differ.
+
+    Both halves are equally long when they name the same file, so a space or
+    " b/" inside the name does not matter. A rename or copy names its paths on
+    lines of its own.
+    """
+    rest = raw[len("diff --git "):]
+    half = len(rest) // 2
+    if len(rest) % 2 == 0 or rest[half] != " ":
+        return ""
+    old = _unescape_git_path(rest[:half])
+    return old if old == _unescape_git_path(rest[half + 1:]) else ""
+
+
 def _diff_lines(diff_text: str) -> List[str]:
     """Lines of a diff split the way git writes them: at "\\n" (or "\\r\\n") only.
 
@@ -826,10 +841,7 @@ def parse_diff_moves(diff_text: str) -> Dict[str, Any]:
 
         if raw.startswith("diff --git "):
             _flush_section()
-            rest = raw[len("diff --git "):].rstrip("\r\n")
-            m_ab = re.match(r"^a/(.+?) b/(.+)$", rest)
-            if m_ab:
-                sec_git_old = m_ab.group(1)
+            sec_git_old = _git_header_path(raw)
             continue
         if raw.startswith("rename from "):
             sec_rename_from = _unescape_git_path(raw[len("rename from "):], strip_prefix=False)
@@ -858,6 +870,12 @@ def parse_diff_moves(diff_text: str) -> Dict[str, Any]:
     return {"renamed": renamed, "deleted": deleted}
 
 
+# Lines that may stand between a `diff --git` line and the line that says the
+# file is deleted, renamed or copied.
+_GIT_HEADER_LINES = ("old mode ", "new mode ", "similarity index ", "dissimilarity index ",
+                     "index ", "rename from ", "copy from ", "--- ")
+
+
 def parse_unified_diff(diff_text: str) -> Dict[str, List[int]]:
     """New-side changed line numbers per file from a unified diff. Never raises.
 
@@ -867,9 +885,14 @@ def parse_unified_diff(diff_text: str) -> Dict[str, List[int]]:
     that reads `+++ b/other.py`, which the author of the diffed file
     controls. Treating such a line as a header would re-attribute the rest
     of the file's hunks to another path, or to nothing.
+
+    A binary file, a mode change, an empty new file and an exact copy have no
+    `+++` line. They are listed without line numbers.
     """
     changed: Dict[str, List[int]] = {}
     current = ""
+    header_only = ""  # added by the `diff --git` line of the open header
+    old_path = ""  # the `--- ` path of that header
     new_line = 0
     old_left = 0  # old-side lines still owed by the open hunk
     new_left = 0  # new-side lines still owed by the open hunk
@@ -897,12 +920,36 @@ def parse_unified_diff(diff_text: str) -> Dict[str, List[int]]:
                 old_left -= 1
                 new_left -= 1
             continue
+        if raw.startswith("diff --git "):
+            path = _git_header_path(raw)
+            header_only = path if path not in changed else ""
+            old_path = ""
+            if header_only:
+                changed[path] = []
+            continue
+        if raw.startswith("copy to "):
+            path = _unescape_git_path(raw[len("copy to "):], strip_prefix=False)
+            if path:
+                changed.setdefault(path, [])
+            header_only = ""
+            continue
+        if raw.startswith("deleted file mode ") and header_only:
+            del changed[header_only]
+            header_only = ""
+            continue
         if raw.startswith("+++ "):
             path = _unescape_git_path(raw[4:], strip_prefix=True)
             current = "" if path == "/dev/null" else path
             if current:
                 changed.setdefault(current, [])
+            elif header_only and old_path == header_only:
+                del changed[header_only]  # deleted, without a `deleted file mode` line
+            header_only = ""
             continue
+        if raw.startswith("--- "):
+            old_path = _unescape_git_path(raw[4:], strip_prefix=True)
+        elif not raw.startswith(_GIT_HEADER_LINES):
+            header_only = ""  # the header is over: a later line is not about this file
         m = _HUNK_RE.match(raw)
         if m:
             old_left = int(m.group(1)) if m.group(1) is not None else 1
