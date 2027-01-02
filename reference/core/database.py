@@ -4006,30 +4006,60 @@ def _okf_slug(concept_id: str) -> str:
 
     SECURITY: the concept_id originates in model output about untrusted code. Rather
     than validate a path built from it (the previous approach: normpath + commonpath,
-    a containment check layered on top of attacker-chosen path structure), each path
+    a containment check layered on top of attacker-chosen path structure), credentials
+    and terminal control sequences are scrubbed via sanitize_egress_text(), each path
     segment is independently slugified, every '..', '.', empty and absolute-root
-    segment is dropped, and a short deterministic SHA-256 hash of the normalized concept_id
-    is appended to the leaf segment. This ensures injectivity across distinct concepts,
-    prevents collisions between files and directories during export/import, and preserves
-    the bundle's legitimate directory layout.
+    segment is dropped, and a short deterministic SHA-256 hash of the normalized
+    concept_id is appended to the leaf segment. This ensures injectivity across
+    distinct concepts (including those differing only by a scrubbed credential),
+    prevents raw credentials from landing in filenames, keeps index.md links aligned
+    with files written on disk, prevents collisions between files and directories
+    during export/import, and preserves the bundle's legitimate directory layout.
     """
-    raw = str(concept_id or "concept").replace("\\", "/")
+    from core.llm_gateway import sanitize_egress_text
+
+    orig = str(concept_id or "concept")
+    raw = orig.replace("\\", "/")
     if raw.endswith(".md"):
         raw = raw[: -len(".md")]
     raw = raw.removeprefix("workspace/kb/")
 
     h = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
 
-    segments = []
-    for segment in raw.split("/"):
-        if segment in ("", ".", ".."):
-            continue
-        slug = _OKF_SLUG_RE.sub("-", segment).strip("-.")
-        if slug:
-            segments.append(slug[:80])
-    segments = segments[:_OKF_MAX_DEPTH] or ["concept"]
-    segments[-1] = f"{segments[-1]}-{h}"
-    return "/".join(segments) + ".md"
+    def _build(text: str) -> str:
+        segments = []
+        for segment in text.split("/"):
+            if segment in ("", ".", ".."):
+                continue
+            slug = _OKF_SLUG_RE.sub("-", segment).strip("-.")
+            if slug:
+                segments.append(slug[:80])
+        segments = segments[:_OKF_MAX_DEPTH] or ["concept"]
+        segments[-1] = f"{segments[-1]}-{h}"
+        return "/".join(segments) + ".md"
+
+    # Strip .md and scrub before rewriting backslashes to slashes so OSC
+    # terminators (\x1b\\) and escaped newlines (\\n in PEM blocks) still match
+    # sanitize_egress_text(); keep the scrub before _build so backslash-written
+    # URLs with credentials stay redacted.
+    slug_src = orig[:-len(".md")] if orig.endswith(".md") else orig
+    slug_src = (
+        sanitize_egress_text(slug_src)
+        .replace("\\", "/")
+        .removeprefix("workspace/kb/")
+    )
+
+    rel_file = _build(sanitize_egress_text(slug_src))
+    # Re-scrub if slugification or appending `-{h}` formed a pattern that
+    # sanitize_egress_text() would later rewrite when sanitizing index.md.
+    for _ in range(2):
+        scrubbed_rel = sanitize_egress_text(rel_file)
+        if scrubbed_rel == rel_file:
+            break
+        rel_file = _build(scrubbed_rel.removesuffix(".md").removesuffix(f"-{h}"))
+    if sanitize_egress_text(rel_file) != rel_file:
+        return f"concept-{h}.md"
+    return rel_file
 
 
 def export_okf_bundle(db_path: str, output_dir: str, run_id: Optional[str] = None) -> List[str]:

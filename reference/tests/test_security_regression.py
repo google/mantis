@@ -2906,6 +2906,178 @@ class TestThirdRoundAuditRegressions(unittest.TestCase):
             self.assertNotIn("..", Path(f).name)
         self.assertFalse(Path("/tmp/mantis_okf_escape.md").exists())
 
+    def test_okf_export_scrubs_credentials_in_concept_id_and_keeps_index_links_valid(self):
+        """Credentials in concept_id must not land in exported filenames or break index.md links (#279)."""
+        import hashlib
+        from core.database import _okf_slug, export_okf_bundle, init_db, record_okf_concept
+
+        db_path = str(self.tmp_path / "okf_creds.db")
+        init_db(db_path)
+
+        aws_key_a = "AKIA" + "A" * 16
+        aws_key_b = "AKIA" + "B" * 16
+        concepts = [
+            {
+                "concept_id": f"entities/{aws_key_a}",
+                "type": "Component Entity",
+                "title": "AWS Key A Entity",
+                "body_markdown": "Body A",
+            },
+            {
+                "concept_id": f"entities/{aws_key_b}",
+                "type": "Component Entity",
+                "title": "AWS Key B Entity",
+                "body_markdown": "Body B",
+            },
+            {
+                # Slugification/suffix lengthening can turn near-matches into scrubber patterns.
+                "concept_id": "entities/sk!ant!12345678901234567890",
+                "type": "Component Entity",
+                "title": "Synthesized Token Entity",
+                "body_markdown": "Body C",
+            },
+            {
+                "concept_id": "entities/sk-ant-123456789012345",
+                "type": "Component Entity",
+                "title": "Hash-Lengthened Token Entity",
+                "body_markdown": "Body D",
+            },
+            {
+                "concept_id": "entities/crypto_vault",
+                "type": "Component Entity",
+                "title": "Normal Entity",
+                "body_markdown": "Body Normal",
+            },
+        ]
+        for c in concepts:
+            record_okf_concept(db_path, "r_creds", c)
+
+        out_dir = self.tmp_path / "bundle_creds"
+        exported = export_okf_bundle(db_path, str(out_dir))
+        out_real = out_dir.resolve()
+        rel_exported = {
+            os.path.relpath(f, str(out_real)).replace("\\", "/") for f in exported
+        }
+
+        # All 5 concepts plus index.md must be written as distinct files (no collision
+        # between two concept_ids differing only by credential).
+        concept_rel_files = rel_exported - {"index.md"}
+        self.assertEqual(len(concept_rel_files), len(concepts), sorted(concept_rel_files))
+
+        # Raw credentials must never appear in any exported path or in index.md.
+        index_text = (out_real / "index.md").read_text(encoding="utf-8")
+        for secret in (aws_key_a, aws_key_b):
+            self.assertNotIn(secret, index_text)
+            for rel_path in rel_exported:
+                self.assertNotIn(secret, rel_path, f"Raw credential leaked into filename: {rel_path}")
+
+        # Every link in index.md must resolve to an exported file on disk.
+        linked = re.findall(r"^\* \[[^\]]+\]\(([^)]+)\)", index_text, flags=re.MULTILINE)
+        self.assertEqual(len(linked), len(concepts), index_text)
+        self.assertEqual(set(linked), concept_rel_files)
+        for rel_link in linked:
+            self.assertTrue((out_real / rel_link).is_file(), f"Broken index.md link: {rel_link}")
+
+        # Normal concept_ids keep their exact existing filename for round-trip compatibility.
+        expected_normal_hash = hashlib.sha256(b"entities/crypto_vault").hexdigest()[:8]
+        self.assertEqual(_okf_slug("entities/crypto_vault"), f"entities/crypto_vault-{expected_normal_hash}.md")
+        self.assertIn(f"entities/crypto_vault-{expected_normal_hash}.md", concept_rel_files)
+
+    def test_okf_export_scrubs_backslash_and_multi_pass_edge_cases(self):
+        """Backslash-sensitive patterns and >2-pass chained tokens must stay scrubbed and linked (#279)."""
+        import hashlib
+        from core.database import _okf_slug, export_okf_bundle, init_db, record_okf_concept
+        from core.llm_gateway import sanitize_egress_text
+
+        db_path = str(self.tmp_path / "okf_creds_edges.db")
+        init_db(db_path)
+
+        ghp_tail = "A" * 36
+        osc_ghp_id = "entities/\x1b]0;x\x1b\\ghp_" + ghp_tail
+        pem_body = "A" * 32
+        pem_id = "-----BEGIN " + "PRIVATE KEY-----\\n" + pem_body
+        pem_md_id = pem_id + ".md"
+        ya29_id = "entities/" + "ya29." * 3 + "a" * 16
+        url_secret = "supersecret9876"
+        backslash_url_id = f"entities\\https:\\\\user:{url_secret}@example.com\\path"
+
+        concepts = [
+            {
+                "concept_id": osc_ghp_id,
+                "type": "Component Entity",
+                "title": "OSC ST GitHub Token",
+                "body_markdown": "Body OSC",
+            },
+            {
+                "concept_id": pem_id,
+                "type": "Component Entity",
+                "title": "Escaped PEM Key",
+                "body_markdown": "Body PEM",
+            },
+            {
+                "concept_id": ya29_id,
+                "type": "Component Entity",
+                "title": "Chained Google OAuth Token",
+                "body_markdown": "Body YA29",
+            },
+            {
+                "concept_id": backslash_url_id,
+                "type": "Component Entity",
+                "title": "Backslash URL Credential",
+                "body_markdown": "Body URL",
+            },
+        ]
+        for c in concepts:
+            record_okf_concept(db_path, "r_edges", c)
+
+        out_dir = self.tmp_path / "bundle_edges"
+        exported = export_okf_bundle(db_path, str(out_dir))
+        out_real = out_dir.resolve()
+        rel_exported = {
+            os.path.relpath(f, str(out_real)).replace("\\", "/") for f in exported
+        }
+        concept_rel_files = rel_exported - {"index.md"}
+        self.assertEqual(len(concept_rel_files), len(concepts), sorted(concept_rel_files))
+
+        # Hashes remain computed from the normalized, unscrubbed raw concept_id.
+        def _expected_hash(cid: str) -> str:
+            raw = cid.replace("\\", "/")
+            if raw.endswith(".md"):
+                raw = raw[: -len(".md")]
+            raw = raw.removeprefix("workspace/kb/")
+            return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+
+        osc_slug = _okf_slug(osc_ghp_id)
+        pem_slug = _okf_slug(pem_id)
+        pem_md_slug = _okf_slug(pem_md_id)
+        ya29_slug = _okf_slug(ya29_id)
+
+        self.assertTrue(osc_slug.endswith(f"-{_expected_hash(osc_ghp_id)}.md"), osc_slug)
+        self.assertNotIn(ghp_tail, osc_slug)
+        self.assertNotIn("hp_", osc_slug)
+
+        self.assertEqual(pem_md_slug, pem_slug)
+        self.assertTrue(pem_slug.endswith(f"-{_expected_hash(pem_id)}.md"), pem_slug)
+        self.assertNotIn(pem_body, pem_slug)
+        self.assertNotIn("BEGIN-PRIVATE-KEY", pem_slug)
+
+        self.assertEqual(ya29_slug, f"concept-{_expected_hash(ya29_id)}.md")
+
+        index_text = (out_real / "index.md").read_text(encoding="utf-8")
+        for leaked in (ghp_tail, pem_body, "ya29.", url_secret):
+            self.assertNotIn(leaked, index_text)
+            for rel_path in concept_rel_files:
+                self.assertNotIn(leaked, rel_path, f"Leaked secret fragment into filename: {rel_path}")
+
+        # Every link in index.md must stay stable under egress sanitization and exist on disk.
+        for rel_path in concept_rel_files:
+            self.assertEqual(sanitize_egress_text(rel_path), rel_path)
+        linked = re.findall(r"^\* \[[^\]]+\]\(([^)]+)\)", index_text, flags=re.MULTILINE)
+        self.assertEqual(len(linked), len(concepts), index_text)
+        self.assertEqual(set(linked), concept_rel_files)
+        for rel_link in linked:
+            self.assertTrue((out_real / rel_link).is_file(), f"Broken index.md link: {rel_link}")
+
     # --- 6. Seed-prompt format-spec DoS -------------------------------------------
 
     def test_seed_prompt_validator_never_formats(self):
