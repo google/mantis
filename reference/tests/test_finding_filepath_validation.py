@@ -737,14 +737,25 @@ class DotSlashPathNormalizationTests(unittest.TestCase):
 
         self.assertEqual(_strip_leading_dotslash(".//app.py"), "app.py")
         self.assertEqual(canonical_filepath(".//etc/passwd"), "etc/passwd")
-        self.assertNotEqual(
-            _canonical_query_filepath(".//etc/passwd", "/tmp/repo", {}),
-            "",
-        )
-        self.assertNotEqual(
-            _canonical_query_filepath("file:///etc/passwd", "/tmp/repo", {}),
-            "",
-        )
+        self.assertEqual(_canonical_query_filepath(".//etc/passwd", "/tmp/repo", {}), "etc/passwd")
+        self.assertTrue(_canonical_query_filepath("file:///etc/passwd", "/tmp/repo", {}))
+        self.assertEqual(canonical_filepath("/workspace/.//etc/passwd"), "etc/passwd")
+
+    def test_strip_scheme_only_once(self):
+        from core.database import _canonical_query_filepath
+
+        self.assertEqual(canonical_filepath("file://file:///etc/passwd"), "file:/etc/passwd")
+        for path in ("./file:///etc/passwd", "file:// /etc/passwd", "./ /etc/passwd", "./file://"):
+            with self.subTest(path=path):
+                self.assertTrue(_canonical_query_filepath(path, "/tmp/repo", {}))
+
+    def test_uri_and_directory_scope(self):
+        from core.database import _canonical_query_filepath
+
+        for path, expected in (("file://", "file://"), ("file:///tmp/repo/src/app.py", "src/app.py"),
+                               ("./", ""), (".//", ""), ("/tmp", "")):
+            with self.subTest(path=path):
+                self.assertEqual(_canonical_query_filepath(path, "/tmp/repo", {}), expected)
 
 
 if __name__ == "__main__":

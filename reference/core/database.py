@@ -252,15 +252,8 @@ def canonical_filepath(fp: str, target_file: str = "") -> str:
     """Normalizes finding and risk score filepaths to a consistent repo-relative canonical representation."""
     if not fp and not target_file:
         return ""
-    raw = (fp or target_file).strip().replace("\\", "/")
-    if raw.startswith("file://"):
-        raw = raw[7:]
-    raw = _strip_leading_dotslash(raw)
-
-    tf_clean = (target_file or "").strip().replace("\\", "/")
-    if tf_clean.startswith("file://"):
-        tf_clean = tf_clean[7:]
-    tf_clean = _strip_leading_dotslash(tf_clean)
+    raw = _strip_leading_dotslash(fp or target_file)
+    tf_clean = _strip_leading_dotslash(target_file)
 
     # Retrieve active context jail_dir / path_root / sandbox workdir if available
     jail_dir = ""
@@ -334,7 +327,7 @@ def canonical_filepath(fp: str, target_file: str = "") -> str:
             # continue through relative normalization and target_file anchoring.
             raw = raw[len(workdir):].lstrip("/")
             while raw.startswith("./"):
-                raw = raw[2:]
+                raw = raw[2:].lstrip("/")
             if not raw:
                 return posixpath.normpath(tf_rel) if (tf_rel and not tf_is_dir) else ""
         else:
@@ -1438,14 +1431,15 @@ def _canonical_query_filepath(
     """Normalizes a query `filepath` relative to its matched recorded `target_root`
     (or `eff_root`), preventing an absolute file path outside `RunContext` from
     collapsing to `""` (whole-repository scope)."""
-    raw = str(filepath or "").strip()
-    if not raw:
-        return ""
-    raw = _strip_leading_dotslash(raw)
+    orig = str(filepath or "").strip()
+    # Preserve a bare scheme so it cannot widen a query to the whole repo.
+    if orig.replace("\\", "/") == "file://":
+        return "file://"
+    raw = _strip_leading_dotslash(orig)
     if not raw:
         return ""
     if not os.path.isabs(raw):
-        return canonical_filepath(raw, target_file=raw)
+        return canonical_filepath(orig, target_file=orig)
     real_raw = os.path.realpath(raw)
     if os.path.isdir(real_raw):
         return ""
