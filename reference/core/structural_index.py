@@ -65,7 +65,7 @@ from core.environments.staging import get_vetted_staging_files
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-_EXTRACTOR_SCHEMA_VERSION = 7
+_EXTRACTOR_SCHEMA_VERSION = 8
 EXTRACTOR_NAME = "tree-sitter"
 STATE_DIRNAME = "structural_index"
 
@@ -254,6 +254,7 @@ _DEF_KINDS = {
     "library_declaration": "module",       # solidity `library Math`
     "modifier_definition": "function",     # solidity `modifier onlyOwner`
     "constructor_definition": "method",    # solidity `constructor()`
+    "fallback_receive_definition": "method",  # solidity `receive()`, `fallback()`
     "object_definition": "class",          # scala `object Main`
     "trait_definition": "interface",       # scala `trait Service`
     "function_statement": "function",      # powershell `function Invoke-Foo`
@@ -444,6 +445,9 @@ def _node_name(node) -> str:
                 except Exception:
                     return ""
         return ""
+    if node.type == "fallback_receive_definition":
+        # The keyword is the name. Before solidity 0.6 the fallback was `function ()`.
+        return "receive" if any(c.type == "receive" for c in node.children) else "fallback"
     if node.type in ("create_function", "create_procedure", "create_table", "create_view"):
         for child in node.named_children:
             if child.type == "object_reference":
