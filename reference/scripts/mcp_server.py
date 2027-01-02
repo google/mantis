@@ -1286,7 +1286,7 @@ def check_change(state: MantisState, files: Optional[List[str]] = None,
             f_fp = str(f.get("filepath") or "")
             matched_files = [c for c in changed if _finding_matches(state, f_fp, c)]
             if len(matched_files) > 1:
-                f_norm = f_fp.replace("\\", "/").strip("/")
+                f_norm = f_fp.replace("\\", "/").rstrip("/")
                 f_rel = state.rel(f_fp)
                 exact_matches = [
                     c for c in matched_files

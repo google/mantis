@@ -460,6 +460,49 @@ class TestGateVerdicts(unittest.TestCase):
         self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
         self.assertEqual(out["findings"][0]["relationship"], "direct")
 
+    def test_absolute_stored_path_outside_repo_does_not_drop_suffix_match(self):
+        # An absolute stored path outside the repo must not strip its leading
+        # slash and count as an exact repo-relative match, which would drop
+        # other suffix matches in the diff.
+        write_findings(
+            self.state.db_path,
+            str(self.repo),
+            [{
+                "title": "HIGH issue in /old/root/pkg/app.py",
+                "description": "test finding",
+                "severity": "HIGH",
+                "filepath": "/old/root/pkg/app.py",
+                "line_numbers": [20],
+            }],
+            run_id="run-t",
+            status="dynamic_confirmed",
+        )
+        diff_pkg = (
+            "diff --git a/pkg/app.py b/pkg/app.py\n"
+            "--- a/pkg/app.py\n"
+            "+++ b/pkg/app.py\n"
+            "@@ -19,3 +19,3 @@\n"
+            " v19 = 19\n"
+            "-res = eval(inp)\n"
+            "+res = eval(user_inp)\n"
+            " end1 = 1\n"
+        )
+        diff_old = (
+            "diff --git a/old/root/pkg/app.py b/old/root/pkg/app.py\n"
+            "--- /dev/null\n"
+            "+++ b/old/root/pkg/app.py\n"
+            "@@ -0,0 +1 @@\n"
+            "+x = 1\n"
+        )
+        for label, combined in (
+            ("pkg_first", diff_pkg + diff_old),
+            ("old_first", diff_old + diff_pkg),
+        ):
+            with self.subTest(order=label):
+                out = mcp_server.check_change(self.state, diff=combined)
+                self.assertEqual(out["verdict"], "BLOCK", out["reasons"])
+                self.assertEqual(out["findings"][0]["relationship"], "direct")
+
     def test_finding_from_a_scan_of_the_edited_file_keeps_its_lines(self):
         """The scan already read the edited file, so its line numbers are the new ones:
         moving them through the diff again puts the finding outside the change."""
